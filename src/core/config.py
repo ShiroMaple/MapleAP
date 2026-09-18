@@ -29,14 +29,21 @@ class ConfigManager:
         self.reload()
 
     def reload(self) -> None:
-        """Reload configuration from disk, merging default, active profile, and user settings."""
+        """Reload configuration from disk, merging default, user settings, and active profile."""
         with self._lock:
             base_config = self._load_file(self.default_path)
             if not base_config:
                 logger.warning(f"Default config at {self.default_path} is empty or missing.")
                 base_config = {}
 
-            # 1. Merge active profile if specified
+            # 1. Merge user custom configuration if exists
+            if os.path.exists(self.user_path):
+                user_config = self._load_file(self.user_path)
+                if user_config:
+                    self._deep_update(base_config, user_config)
+                    logger.info(f"Merged user config from {self.user_path}")
+
+            # 2. Merge active target profile (profile takes precedence over stale user keys)
             active_profile = base_config.get("active_profile", "")
             if active_profile:
                 profile_path = os.path.join(os.path.dirname(self.default_path), "profiles", f"{active_profile}.yaml")
@@ -47,13 +54,6 @@ class ConfigManager:
                         logger.info(f"Loaded target profile '{active_profile}' from {profile_path}")
                 else:
                     logger.debug(f"Target profile file not found at {profile_path}")
-
-            # 2. Merge user custom configuration if exists
-            if os.path.exists(self.user_path):
-                user_config = self._load_file(self.user_path)
-                if user_config:
-                    self._deep_update(base_config, user_config)
-                    logger.info(f"Merged user config from {self.user_path}")
 
             self._config = base_config
 
@@ -66,15 +66,16 @@ class ConfigManager:
 
         with self._lock:
             base_config = self._load_file(self.default_path)
-            base_config["active_profile"] = profile_name
-            profile_config = self._load_file(profile_path)
-            if profile_config:
-                self._deep_update(base_config, profile_config)
 
             if os.path.exists(self.user_path):
                 user_config = self._load_file(self.user_path)
                 if user_config:
                     self._deep_update(base_config, user_config)
+
+            base_config["active_profile"] = profile_name
+            profile_config = self._load_file(profile_path)
+            if profile_config:
+                self._deep_update(base_config, profile_config)
 
             self._config = base_config
 

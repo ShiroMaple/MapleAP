@@ -34,7 +34,15 @@ class RuneSolver:
         self._load_templates()
 
     def _load_templates(self) -> None:
-        template_dir = "assets/templates/rune"
+        from src.core.config import config
+        templates_dir = config.get("vision.templates_dir", "")
+        profile_rune_dir = os.path.join(templates_dir, "rune") if templates_dir else ""
+        legacy_rune_dir = "assets/templates/legacy/rune"
+
+        template_dir = profile_rune_dir if (profile_rune_dir and os.path.exists(profile_rune_dir)) else legacy_rune_dir
+        if template_dir == legacy_rune_dir and os.path.exists(legacy_rune_dir):
+            logger.warning(f"Profile rune templates not found, using legacy fallback from: {legacy_rune_dir}")
+
         for direction in ["left", "right", "up", "down"]:
             pattern = os.path.join(template_dir, f"arrow_{direction}_*.png")
             files = glob.glob(pattern)

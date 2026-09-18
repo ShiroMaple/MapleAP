@@ -17,7 +17,7 @@ window:
 
 # Visual Perception & Template Assets
 vision:
-  templates_dir: "assets/templates/mscw"
+  templates_dir: "assets/templates/profiles/mscw"
   minimap:
     auto_detect: true
     manual_bounds: [10, 35, 200, 150]

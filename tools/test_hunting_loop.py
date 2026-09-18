@@ -34,6 +34,7 @@ from src.core.context import context, DetectionBox
 from src.input.humanizer import Humanizer
 from src.input.windows import WindowsDirectInput
 from src.navigation.routine import Routine
+from src.safety.focus_guard import FocusGuard
 from src.vision.detector import OnnxYoloDetector
 from src.vision.health import HealthBarReader
 from src.vision.minimap import MinimapTracker
@@ -149,7 +150,8 @@ def patrol_and_combat_worker(
     input_ctrl: WindowsDirectInput,
     hwnd: int,
     routine: Routine,
-    cb: any
+    cb: any,
+    guard: FocusGuard,
 ) -> None:
     """Autonomous navigation loop with dynamic hunting and health protection."""
     global g_running, g_current_action
@@ -157,7 +159,7 @@ def patrol_and_combat_worker(
     time.sleep(1.0)
     # Countdown 3s
     for sec in range(3, 0, -1):
-        if not g_running:
+        if not g_running or guard.is_terminated():
             return
         g_current_action = f"准备就绪 (倒计时 {sec} 秒，置顶游戏中...)"
         activate_window(hwnd)
@@ -169,7 +171,13 @@ def patrol_and_combat_worker(
     patrol_points = [38.0, 55.0]  # Left and right boundary X on minimap
     target_idx = 0
 
-    while g_running:
+    while g_running and not guard.is_terminated():
+        # Check if paused (either by user pressing F9 or by losing foreground focus)
+        if guard.is_paused():
+            g_current_action = guard.get_status_text()
+            time.sleep(0.1)
+            continue
+
         activate_window(hwnd)
 
         # 1. Safety Check: Emergency HP Drink
@@ -264,9 +272,10 @@ def draw_live_hud(
     player_pos: Optional[Tuple[float, float]],
     hp: float,
     mp: float,
-    mobs: List[DetectionBox]
+    mobs: List[DetectionBox],
+    guard: Optional[FocusGuard] = None,
 ) -> np.ndarray:
-    """Render rich monitor view with HUD and bounding boxes."""
+    """Render rich monitor view with HUD, bounding boxes, and safety pause banners."""
     h, w = frame.shape[:2]
     disp_w = 1024
     disp_h = int(h * (disp_w / w))
@@ -305,11 +314,24 @@ def draw_live_hud(
         act_color = (0, 50, 255)
     elif "巡航" in action_text:
         act_color = (0, 255, 200)
+    elif "PAUSED" in action_text or "暂停" in action_text:
+        act_color = (0, 140, 255)
 
     cv2.putText(img, f"Action: {action_text}", (12, 48), cv2.FONT_HERSHEY_SIMPLEX, 0.52, act_color, 1, cv2.LINE_AA)
 
+    # Prominent Safety Pause Banner (if paused or terminated)
+    if guard is not None:
+        show_banner, banner_msg, banner_color = guard.get_banner_info()
+        if show_banner:
+            y1, y2 = 72, 118
+            banner_bg = img.copy()
+            cv2.rectangle(banner_bg, (0, y1), (disp_w, y2), (10, 10, 15), -1)
+            cv2.addWeighted(banner_bg, 0.85, img, 0.15, 0, img)
+            cv2.rectangle(img, (0, y1), (disp_w, y2), banner_color, 2)
+            cv2.putText(img, banner_msg, (20, y1 + 32), cv2.FONT_HERSHEY_SIMPLEX, 0.72, banner_color, 2, cv2.LINE_AA)
+
     # Bottom exit hint
-    cv2.putText(img, "Press [q] or [ESC] to Exit", (disp_w - 200, disp_h - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (160, 160, 160), 1, cv2.LINE_AA)
+    cv2.putText(img, "Global Hotkeys: [F9] Pause/Resume | [F10] Emergency Stop | [q] Exit", (12, disp_h - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (160, 160, 160), 1, cv2.LINE_AA)
     return img
 
 
@@ -331,10 +353,20 @@ def main() -> None:
 
     input_ctrl = WindowsDirectInput()
 
+    # Initialize Global Safety FocusGuard (F9 Pause/Resume, F10 Emergency Stop, Auto Pause on Focus Lost)
+    guard = FocusGuard(
+        target_hwnd=hwnd,
+        release_keys_callback=input_ctrl.release_all,
+        sound_feedback=config.get("safety.focus_guard.sound_feedback", True),
+    )
+    guard.start()
+    print("🛡️ 全局安全看门狗已启动: [F9] 暂停/恢复 | [F10] 紧急终止 | 失焦自动安全释放并暂停")
+
     # Load Beginner CommandBook & Routine
     cb = CommandBookLoader.load("resources/command_books/beginner.py", input_controller=input_ctrl)
     if not cb:
         print("❌ 无法加载 beginner.py 技能书")
+        guard.stop()
         sys.exit(1)
 
     routine = Routine("snail_hunting_ground")
@@ -358,7 +390,7 @@ def main() -> None:
     # 2. Start Autonomous Patrol & Hunting Thread
     action_thread = threading.Thread(
         target=patrol_and_combat_worker,
-        args=(input_ctrl, hwnd, routine, cb),
+        args=(input_ctrl, hwnd, routine, cb, guard),
         name="PatrolThread",
         daemon=True
     )
@@ -370,6 +402,10 @@ def main() -> None:
 
     try:
         while g_running:
+            if guard.is_terminated():
+                print("\n[!] 触发全局 F10 紧急终止，正在安全退出...")
+                break
+
             with g_frame_lock:
                 frame = g_latest_frame.copy() if g_latest_frame is not None else None
                 act = g_current_action
@@ -380,7 +416,7 @@ def main() -> None:
                 mobs = list(g_latest_mobs)
 
             if frame is not None:
-                disp = draw_live_hud(frame, act, fps, pos, hp, mp, mobs)
+                disp = draw_live_hud(frame, act, fps, pos, hp, mp, mobs, guard=guard)
                 cv2.imshow(win_name, disp)
 
             key = cv2.waitKey(20) & 0xFF
@@ -392,6 +428,7 @@ def main() -> None:
         print("\n[!] 中断信号退出。")
     finally:
         g_running = False
+        guard.stop()
         input_ctrl.release_all()
         cv2.destroyAllWindows()
         print("\n[✓] 自治闭环测试已安全结束，所有按键已释放。")

@@ -28,19 +28,27 @@ class MinimapTracker:
 
     def reload_templates(self) -> None:
         """Load templates respecting the current active profile's template directory."""
-        templates_dir = config.get("vision.templates_dir", "assets/templates")
-        
-        def resolve_path(filename: str) -> str:
+        templates_dir = config.get("vision.templates_dir", "assets/templates/profiles/classic_cn")
+
+        def resolve_path(filename: str, legacy_subfolder: str = "minimap") -> str:
+            # 1. Profile-specific template
             specific = os.path.join(templates_dir, filename)
             if os.path.exists(specific):
                 return specific
-            return os.path.join("assets/templates", filename)
 
-        self.tl_template = self._load_template(resolve_path("minimap_tl_template.png"))
-        self.br_template = self._load_template(resolve_path("minimap_br_template.png"))
-        self.player_template = self._load_template(resolve_path("player_template.png"))
-        self.rune_template = self._load_template(resolve_path("rune_template.png"))
-        self.other_template = self._load_template(resolve_path("other_template.png"))
+            # 2. Legacy fallback
+            legacy = os.path.join("assets/templates/legacy", legacy_subfolder, filename)
+            if os.path.exists(legacy):
+                logger.warning(f"Profile '{config.get('active_profile')}' lacks '{filename}', falling back to legacy: {legacy}")
+                return legacy
+
+            return specific
+
+        self.tl_template = self._load_template(resolve_path("minimap_tl_template.png", "minimap"))
+        self.br_template = self._load_template(resolve_path("minimap_br_template.png", "minimap"))
+        self.player_template = self._load_template(resolve_path("player_template.png", "minimap"))
+        self.rune_template = self._load_template(resolve_path("rune_template.png", "rune"))
+        self.other_template = self._load_template(resolve_path("other_template.png", "minimap"))
 
     def _load_template(self, path: str) -> Optional[np.ndarray]:
         if os.path.exists(path):

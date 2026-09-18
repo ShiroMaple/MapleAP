@@ -26,21 +26,28 @@ class SessionManager:
 
     def _load_templates(self) -> None:
         import os
+        from src.core.config import config
         from src.core.i18n import i18n
         suffix = i18n.get_game_asset_suffix()
-        
-        # Look for localized template first
+        templates_dir = config.get("vision.templates_dir", "")
+
+        # Look for profile template first, then fallback to legacy/auth
         candidate_paths = [
-            f"assets/templates/login_button_{suffix}.png",
-            f"assets/templates/login_button_{suffix.upper()}.png",
-            "assets/templates/login_button.png",
-            "assets/templates/login_button_cn.png",
-            "assets/templates/login_button_eng.png",
+            os.path.join(templates_dir, "auth", f"login_button_{suffix}.png"),
+            os.path.join(templates_dir, f"login_button_{suffix}.png"),
+            f"assets/templates/legacy/auth/login_button_{suffix}.png",
+            f"assets/templates/legacy/auth/login_button_{suffix.upper()}.png",
+            "assets/templates/legacy/auth/login_button.png",
+            "assets/templates/legacy/auth/login_button_cn.png",
+            "assets/templates/legacy/auth/login_button_eng.png",
         ]
         for p in candidate_paths:
-            if os.path.exists(p):
+            if p and os.path.exists(p):
                 self.login_template = cv2.imread(p, cv2.IMREAD_COLOR)
-                logger.debug(f"Loaded session login button template: {p}")
+                if "legacy" in p:
+                    logger.warning(f"Using legacy login button template from: {p}")
+                else:
+                    logger.debug(f"Loaded session login button template: {p}")
                 break
 
     def check_runtime_limit(self) -> bool:

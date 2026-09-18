@@ -84,6 +84,11 @@ navigation:
 
 # Safety & Autonomous Safeguards
 safety:
+  focus_guard:
+    enabled: true
+    sound_feedback: true            # Audio beeps on pause/resume/terminate
+    pause_hotkey: "f9"              # Global hotkey to toggle pause/resume
+    terminate_hotkey: "f10"         # Global hotkey to terminate immediately
   health_monitor:
     enabled: true
     hp_threshold: 65                # Drink HP potion when <= 65%

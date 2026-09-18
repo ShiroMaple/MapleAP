@@ -3,7 +3,7 @@ language_name: "繁體中文"
 language_code: "zh_TW"
 
 app:
-  title: "🍁 MaplePilot - MapleStory Worlds (Unity) 智慧自動化框架"
+  title: "🍁 MSAP (MapleStoryAutoPilot) - MapleStory Worlds 智慧自動化框架"
 
 buttons:
   start: "▶ 啟動 (Insert)"

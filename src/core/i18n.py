@@ -16,7 +16,7 @@ import yaml
 from src.core.config import config
 from src.core.event_bus import Event, event_bus
 
-logger = logging.getLogger("MaplePilot.I18n")
+logger = logging.getLogger("MSAP.I18n")
 
 
 class LanguageChangedEvent(Event):

@@ -10,7 +10,7 @@ from typing import Any, Dict, List, Optional
 from src.navigation.components import Component, Jump, Label, Point, Setting, Wait
 from src.core.context import context
 
-logger = logging.getLogger("MaplePilot.Navigation.Routine")
+logger = logging.getLogger("MSAP.Navigation.Routine")
 
 
 class Routine:

@@ -14,7 +14,7 @@ import numpy as np
 from src.capture.base import BaseCapturer
 from src.core.context import context
 
-logger = logging.getLogger("MaplePilot.Capture.MacOS")
+logger = logging.getLogger("MSAP.Capture.MacOS")
 
 
 class MacOSCapturer(BaseCapturer):

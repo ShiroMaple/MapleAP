@@ -1,5 +1,5 @@
 """
-MaplePilot Main Application Entry Point.
+MSAP Main Application Entry Point.
 Supports both modern Qt Desktop GUI and headless CLI execution modes.
 """
 
@@ -21,7 +21,7 @@ logging.basicConfig(
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
     handlers=[logging.StreamHandler(sys.stdout)],
 )
-logger = logging.getLogger("MaplePilot")
+logger = logging.getLogger("MSAP")
 
 
 if sys.platform == "win32":
@@ -34,7 +34,7 @@ if sys.platform == "win32":
 def run_diagnostics() -> None:
     """Perform self-test diagnosis across hardware, models, and dependencies."""
     print("=" * 60)
-    print("[MaplePilot] System Diagnostics")
+    print("[MSAP] System Diagnostics")
     print("=" * 60)
 
     # 1. Environment & Python
@@ -92,7 +92,7 @@ def run_cli_mode(routine_path: str | None, job_name: str | None) -> None:
     from src.core.context import context
     from src.engine import engine
 
-    print("\n[~] Starting MaplePilot in Headless CLI Mode...")
+    print("\n[~] Starting MSAP in Headless CLI Mode...")
     print("Hotkeys: [Insert] = Start/Stop | [Pause/Break] = Pause | [Ctrl+C] = Exit\n")
 
     if job_name:
@@ -138,12 +138,12 @@ def run_cli_mode(routine_path: str | None, job_name: str | None) -> None:
                 sys.stdout.flush()
             time.sleep(0.5)
     except KeyboardInterrupt:
-        print("\n\nExiting MaplePilot...")
+        print("\n\nExiting MSAP...")
         engine.stop()
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="MaplePilot: Automation Framework for MapleStory Worlds (Unity)")
+    parser = argparse.ArgumentParser(description="MSAP (MapleStoryAutoPilot): Automation Framework for MapleStory Worlds (Unity)")
     parser.add_argument("--no-gui", action="store_true", help="Launch in headless terminal CLI mode")
     parser.add_argument("--test", action="store_true", help="Run system diagnostics and verify dependencies")
     parser.add_argument("--routine", type=str, default=None, help="Path to initial Routine CSV")

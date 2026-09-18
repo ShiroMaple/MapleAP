@@ -12,7 +12,7 @@ from typing import Any, Callable, Dict, Optional, Type
 from src.combat.base import Buff, Command
 from src.input.base import BaseInput
 
-logger = logging.getLogger("MaplePilot.Combat.Loader")
+logger = logging.getLogger("MSAP.Combat.Loader")
 
 
 class CommandBook:

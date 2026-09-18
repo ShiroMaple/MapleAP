@@ -1,5 +1,5 @@
 """
-Master Application Window for MaplePilot desktop interface.
+Master Application Window for MSAP desktop interface.
 """
 
 from __future__ import annotations
@@ -28,11 +28,11 @@ from src.gui.qt_compat import (
 from src.gui.routine_editor import RoutineEditor
 from src.gui.settings_widget import SettingsWidget
 
-logger = logging.getLogger("MaplePilot.GUI")
+logger = logging.getLogger("MSAP.GUI")
 
 
 class MainWindow(QMainWindow):
-    """Main desktop control console for MaplePilot."""
+    """Main desktop control console for MSAP."""
 
     def __init__(self) -> None:
         super().__init__()

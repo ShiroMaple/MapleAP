@@ -16,7 +16,7 @@ from src.core.context import context
 from src.core.event_bus import event_bus, RuneStateEvent
 from src.input.base import BaseInput
 
-logger = logging.getLogger("MaplePilot.Vision.RuneSolver")
+logger = logging.getLogger("MSAP.Vision.RuneSolver")
 
 
 class RuneSolver:

@@ -10,7 +10,7 @@ import threading
 from typing import Any, Dict, Optional
 import yaml
 
-logger = logging.getLogger("MaplePilot.Config")
+logger = logging.getLogger("MSAP.Config")
 
 
 class ConfigManager:

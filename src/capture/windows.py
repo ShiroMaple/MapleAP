@@ -17,7 +17,7 @@ import win32gui
 from src.capture.base import BaseCapturer
 from src.core.context import context
 
-logger = logging.getLogger("MaplePilot.Capture.Windows")
+logger = logging.getLogger("MSAP.Capture.Windows")
 
 # Ensure DPI awareness for crisp coordinates
 try:

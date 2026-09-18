@@ -3,14 +3,14 @@ requires = ["setuptools>=61.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "maple-pilot"
+name = "msap"
 version = "2.0.0"
-description = "Next-generation intelligent automation framework for MapleStory Worlds (Artale / Unity)"
+description = "MSAP (MapleStoryAutoPilot): Next-generation intelligent automation framework for MapleStory Worlds (Artale / Unity)"
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
 authors = [
-    { name = "MaplePilot Team" }
+    { name = "MSAP Team" }
 ]
 dependencies = [
     "numpy>=1.24.0",

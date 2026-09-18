@@ -18,14 +18,14 @@ from src.navigation import Layout, Routine
 from src.safety import HealthMonitor, Notifier, SessionManager, Watchdog
 from src.vision import HealthBarReader, MinimapTracker, OnnxYoloDetector, RuneSolver
 
-logger = logging.getLogger("MaplePilot.Engine")
+logger = logging.getLogger("MSAP.Engine")
 
 
-class MaplePilotEngine:
+class MSAPEngine:
     """The master automation engine running the perception-decision-action loop."""
 
     def __init__(self) -> None:
-        logger.info("Initializing MaplePilot Engine...")
+        logger.info("Initializing MSAP Engine...")
 
         # 1. Platform & Input
         self.input_ctrl: BaseInput = create_input_controller()
@@ -58,7 +58,7 @@ class MaplePilotEngine:
         context.layout = Layout("active_map", tolerance=config.get("navigation.move_tolerance", 3.5))
         context.routine = Routine("active_routine")
 
-        logger.info("MaplePilot Engine successfully initialized.")
+        logger.info("MSAP Engine successfully initialized.")
 
     def load_job(self, job_name_or_path: str) -> bool:
         """Load a job's CommandBook."""
@@ -93,7 +93,7 @@ class MaplePilotEngine:
         if context.is_running:
             return
 
-        logger.info("Starting MaplePilot Engine...")
+        logger.info("Starting MSAP Engine...")
         context.is_running = True
         context.is_paused = False
         context.start_time = time.time()
@@ -119,7 +119,7 @@ class MaplePilotEngine:
         """Pause bot movement and combat."""
         context.is_paused = not context.is_paused
         status = "Paused" if context.is_paused else "Resumed"
-        logger.info(f"MaplePilot {status}")
+        logger.info(f"MSAP {status}")
         self.input_ctrl.release_all()
         event_bus.publish(
             BotStatusChangedEvent(
@@ -131,7 +131,7 @@ class MaplePilotEngine:
 
     def stop(self) -> None:
         """Stop bot execution cleanly."""
-        logger.info("Stopping MaplePilot Engine...")
+        logger.info("Stopping MSAP Engine...")
         context.is_running = False
         self._is_active = False
 
@@ -194,5 +194,5 @@ class MaplePilotEngine:
                 time.sleep(sleep_time)
 
 
-# Global default engine instance
-engine = MaplePilotEngine()
+# Global Singleton Engine Instance
+engine = MSAPEngine()

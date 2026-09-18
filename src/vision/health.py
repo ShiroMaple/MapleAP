@@ -12,7 +12,7 @@ from src.core.config import config
 from src.core.context import context
 from src.core.event_bus import event_bus, HealthChangedEvent
 
-logger = logging.getLogger("MaplePilot.Vision.Health")
+logger = logging.getLogger("MSAP.Vision.Health")
 
 
 class HealthBarReader:

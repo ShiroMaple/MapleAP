@@ -13,7 +13,7 @@ from src.core.config import config
 from src.core.context import context
 from src.core.event_bus import event_bus, PlayerMovedEvent, StrangerDetectedEvent, RuneStateEvent
 
-logger = logging.getLogger("MaplePilot.Vision.Minimap")
+logger = logging.getLogger("MSAP.Vision.Minimap")
 
 
 class MinimapTracker:

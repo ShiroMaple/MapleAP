@@ -12,7 +12,7 @@ import pyautogui
 from src.input.base import BaseInput
 from src.input.humanizer import Humanizer
 
-logger = logging.getLogger("MaplePilot.Input.MacOS")
+logger = logging.getLogger("MSAP.Input.MacOS")
 
 KEY_MAP = {
     "alt": Key.alt,

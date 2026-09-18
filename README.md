@@ -1,4 +1,4 @@
-# 🍁 MaplePilot
+# 🍁 MSAP (MapleStoryAutoPilot)
 
 > **专为基于 Unity 引擎的 MapleStory Worlds（如 Artale 等世界）打造的下一代工业级自动化框架。**
 
@@ -39,127 +39,149 @@
 
 ## 🏛️ 系统整体架构
 
-MaplePilot 采用**事件驱动、松耦合、多线程分层架构**，设计目标是保证高帧率视觉感知的实时性、战斗巡航的灵活性，以及安全守护策略对游戏异常状态的毫秒级拦截介入。
+MSAP 采用经典智能体控制理论中的 **“感 - 决 - 行 (Sense-Think-Act)”** 核心控制闭环，并在外围构筑了高可观测性的 **“表现与交互层 (Presentation & Interaction)”**，形成职责边界极其清晰的四层体系：
+
+```
+┌────────────────────────────────────────────────────────────────────────┐
+│                   🖥️ 表现与交互层 (Presentation & Interaction)           │
+│       MainWindow 控制台 / DebugCanvas 视窗 / CLI 模式 / i18n 国际化     │
+└───────────────────────────────────┬────────────────────────────────────┘
+                                    │ 观测与控制
+┌───────────────────────────────────▼────────────────────────────────────┐
+│                       🧠 感知层 (Perception Layer · Sense)              │
+│       Win32/MSS 客户区捕获 / OpenCV 小地图与血蓝 / YOLOv8-Nano / 符文解析 │
+└───────────────────────────────────┬────────────────────────────────────┘
+                                    │ 结构化世界状态
+┌───────────────────────────────────▼────────────────────────────────────┐
+│                       🧠 决策层 (Decision Layer · Think)               │
+│  状态中枢 (Context/Bus) │ 业务决策 (Routine/A*/Combat) │ 安全仲裁 (20Hz 守护) │
+└───────────────────────────────────┬────────────────────────────────────┘
+                                    │ 动作意图指令
+┌───────────────────────────────────▼────────────────────────────────────┐
+│                       🕹️ 执行层 (Execution Layer · Act)                │
+│       DirectInput 硬件扫描码 (SendInput) / Humanizer 拟人化高斯微抖动     │
+└───────────────────────────────────┬────────────────────────────────────┘
+                                    │ 硬件脉冲穿透
+                                    ▼
+                         🎮 游戏客户端 (Unity / Artale)
+```
+
+---
 
 ### 1. 系统分层拓扑架构图
 
 ```mermaid
 graph TB
-    subgraph Client ["🎮 游戏客户端 (Unity / Artale)"]
-        GameWin["Unity 窗口客户区 (排除边框/标题栏)"]
-        DInput["DirectInput 消息接收队列"]
-    end
-
-    subgraph UI_Layer ["🖥️ 表现与交互层 (UI & Presentation)"]
-        GUI["MainWindow 暗色控制台"]
+    subgraph UI_Layer ["🖥️ 表现与交互层 (Presentation & Interaction Layer)"]
+        GUI["MainWindow 暗色控制台 & DebugCanvas 实时视窗"]
         CLI["Headless CLI 终端模式 (--no-gui)"]
-        Canvas["DebugCanvas 实时画面感知视窗"]
-        Editor["RoutineEditor 路线编排器"]
+        Editor["RoutineEditor 可视化路线编排器"]
         I18n["i18n 多语言引擎 (简中 / 繁中 / 英语)"]
     end
 
-    subgraph Core_Bus ["⚡ 核心中枢与总线 (Core Infrastructure)"]
-        EventBus["EventBus 线程安全响应式事件总线"]
-        Context["AppContext 全局共享运行时上下文"]
-        ConfigMgr["ConfigManager (YAML 分层配置与用户覆盖)"]
-    end
-
-    subgraph Perception_Layer ["🧠 混合分层视觉感知层 (Vision System)"]
-        Capture["ScreenCapturer (Win32 API + MSS 极速捕获)"]
-        Minimap["MinimapTracker (OpenCV 模板匹配 + 坐标映射)"]
-        Health["HealthReader (HSV 阈值二值化毫秒级血蓝解析)"]
+    subgraph Perception_Layer ["🧠 感知层 (Perception Layer · Sense) · 采集与特征解析"]
+        Capture["ScreenCapturer (Win32 API + MSS 极速无边框捕获)"]
+        Minimap["MinimapTracker (CPU 模板匹配 & 坐标映射)"]
+        Health["HealthReader (HSV 阈值毫秒级血蓝解析)"]
         Yolo["YoloDetector (ONNX Runtime YOLOv8-Nano 动态目标检测)"]
-        Rune["RuneSolver (色彩过滤 + 4方向符文序列识别)"]
+        Rune["RuneSolver (色彩过滤 & 4方向符文序列识别)"]
     end
 
-    subgraph Control_Layer ["🗺️ 决策与导航引擎 (Control & Combat)"]
-        Engine["Engine 主协调中枢调度器"]
-        Routine["Routine 声明式解释器 (Point / Jump / Wait / Setting)"]
-        Planner["A* 寻路规划器 + QuadTree 空间拓扑四叉树"]
-        Combat["CombatEngine + 动态猎杀插队策略 (HuntingStrategy)"]
-        CommandBook["CommandBook 职业技能插件包 (动态反射装载)"]
+    subgraph Decision_Layer ["🧠 决策层 (Decision Layer · Think) · 状态驱动与意图仲裁"]
+        subgraph Sub_State ["中枢总线与全局状态容器"]
+            EventBus["EventBus 响应式事件总线"]
+            Context["AppContext 共享状态上下文"]
+            ConfigMgr["ConfigManager (分层配置与热生效)"]
+        end
+        subgraph Sub_Safety ["安全决策与仲裁抢占 (Arbiter 20Hz 并发)"]
+            HealthMonitor["HealthMonitor (独立毫秒级补药守护)"]
+            Notifier["Notifier (他人进图告警 / 怯场模拟 / 换频避险)"]
+            Watchdog["Watchdog (坐标卡死看门狗 & 自愈脱困机动)"]
+            Session["SessionManager (运行限时 & 掉线自动重登)"]
+        end
+        subgraph Sub_Action ["主战斗与寻路决策引擎 (10~20Hz)"]
+            Routine["Routine 声明式解释器 (Point / Jump / Wait)"]
+            Planner["A* 寻路规划器 + QuadTree 空间拓扑四叉树"]
+            Combat["CombatEngine + 动态猎杀插队策略 (HuntingStrategy)"]
+            CommandBook["CommandBook 职业技能插件 (反射装载)"]
+        end
     end
 
-    subgraph Safety_Loop ["🛡️ 独立安全守护层 (Autonomous Safeguards)"]
-        HealthMonitor["HealthMonitor (独立 20Hz 线程: 毫秒级救急补药)"]
-        Notifier["Notifier (他人进图告警 / 怯场模拟 / 超时换频)"]
-        Watchdog["Watchdog (坐标卡死看门狗 & 智能脱困)"]
-        Session["SessionManager (连续运行时长控制 & 掉线自动重连)"]
-    end
-
-    subgraph Input_Layer ["🕹️ 拟人化硬件输入层 (Input Execution)"]
-        Controller["InputController 跨平台适配器"]
+    subgraph Execution_Layer ["🕹️ 执行层 (Execution Layer · Act) · 拟人化硬件输入"]
+        Controller["InputController 调度器"]
+        Humanizer["Humanizer 拟人化时序微抖动引擎 (高斯正态分布)"]
         WinInput["WindowsDirectInput (ctypes SendInput 硬件扫描码)"]
-        Humanizer["Humanizer 拟人化抖动引擎 (高斯正态时序微扰)"]
     end
 
-    %% 交互关联与数据流
-    GameWin -->|"零拷贝截屏"| Capture
-    Capture -->|"原始画面 BGR"| Perception_Layer
-    Perception_Layer -->|"发布感知事件 / 更新上下文"| Core_Bus
-    UI_Layer <-->|"状态同步 / 用户交互"| Core_Bus
+    Client["🎮 游戏客户端 (Unity / Artale)"]
 
-    Core_Bus -->|"感知状态流"| Control_Layer
-    Core_Bus -->|"感知状态流"| Safety_Loop
+    %% 数据与控制流向
+    Client -->|"客户区零拷贝捕获"| Capture
+    Capture --> Perception_Layer
+    Perception_Layer -->|"发布感知事件 / 更新上下文"| Sub_State
 
-    Safety_Loop -->|"高优先级抢占 (紧急补药/脱困)"| Controller
-    Control_Layer -->|"巡航移动 / 技能释放"| Controller
+    UI_Layer <-->|"状态同步 / 配置下发 / 手动启停"| Sub_State
+
+    Sub_State -->|"环境状态"| Sub_Safety
+    Sub_State -->|"位移与视距目标"| Sub_Action
+
+    Sub_Safety -->|"高优先级抢占 (紧急补药/脱困/换频)"| Controller
+    Sub_Action -->|"常规动作指令 (移动/跳跃/连招)"| Controller
+
     Controller --> Humanizer
     Humanizer --> WinInput
-    WinInput -->|"硬件级按键脉冲"| DInput
+    WinInput -->|"硬件级脉冲穿透"| Client
 ```
 
 ---
 
-### 2. 运行时协同与数据流时序图
+### 2. 运行时协同与数据流时序图 (Sense-Think-Act 闭环)
 
-系统主循环采用**感知-分发-决策-执行**闭环，同时并行运行独立的**安全守护线程**，确保角色在任何时候均受到毫秒级生命保护：
+系统采用多线程并发架构：感知层高频采集并发布世界状态；决策层中，**高优先级安全仲裁器（20Hz 并发线程）** 与 **主战斗巡航引擎（10~20Hz 引擎线程）** 协同工作，既保证了主流程的灵活性，又实现了异常状态的毫秒级拦截：
 
 ```mermaid
 sequenceDiagram
     autonumber
     participant Game as 游戏客户端 (Unity)
-    participant Capture as 屏幕捕获 (Capture)
-    participant Vision as 混合视觉感知 (Vision)
-    participant Bus as 共享上下文与事件总线 (Core)
-    participant Safety as 独立守护线程 (Safety 20Hz)
-    participant Engine as 导航与战斗引擎 (Engine)
-    participant Input as 拟人化输入 (Input)
+    participant Sense as 感知层 (Perception)
+    participant State as 决策层·状态中枢 (Core Context/Bus)
+    participant Safety as 决策层·安全仲裁 (Safety 20Hz)
+    participant Action as 决策层·行动规划 (Engine 10~20Hz)
+    participant Act as 执行层 (Execution)
 
-    loop 每秒 30~60 帧
-        Game->>Capture: 捕获 Unity 客户区画面
-        Capture->>Vision: 原始画面帧 (BGR)
-        par CPU 极速特征
-            Vision->>Vision: MinimapTracker 定位角色当前坐标与边界
-            Vision->>Vision: HealthReader 计算当前 HP/MP 百分比
+    loop 感知采集 (30~60 FPS)
+        Game->>Sense: 抓取 Unity 客户区画面帧 (BGR)
+        par CPU 极速特征解析
+            Sense->>Sense: MinimapTracker 定位角色坐标与小地图边界
+            Sense->>Sense: HealthReader 二值化计算当前 HP/MP 百分比
         and 异步轻量深度学习
-            Vision->>Vision: YOLOv8-Nano 检测视距内怪物/掉落物/玩家
+            Sense->>Sense: YOLOv8-Nano 检测怪物/掉落物/玩家包围盒
         end
-        Vision->>Bus: 更新 AppContext 并派发检测事件
+        Sense->>State: 原子更新 AppContext 并发布检测事件
     end
 
-    par 独立高频安全守护循环 (20Hz 并发线程)
+    par 决策·高频安全守护与抢占 (20Hz 独立线程)
         loop 每 50ms 周期
-            Bus->>Safety: 读取当前 HP / MP 与环境状态
-            alt HP 跌破安全阈值 (紧急情况)
-                Safety->>Input: 立即插队发送补药键脉冲
-                Input->>Game: DirectInput 扫描码
-            else 检测到陌生玩家进图
-                Safety->>Bus: 触发他人告警 / 激活怯场模式 / 超时请求换频
+            State->>Safety: 轮询当前 HP/MP 与环境玩家状态
+            alt HP 跌破安全阈值 (生命告急)
+                Safety->>Act: 【立即抢占】发送补药按键脉冲
+                Act->>Game: DirectInput 扫描码穿透注入
+            else 检测到陌生玩家在场
+                Safety->>State: 触发他人告警 / 激活怯场模式 / 超时请求换频
             end
         end
-    and 主决策巡航与战斗循环 (10~20Hz 引擎线程)
-        loop 动作编排与路线追踪
-            Bus->>Engine: 读取角色当前坐标与怪物检测结果
-            alt 巡航沿途发现视距内怪物 (动态猎杀激活)
-                Engine->>Engine: 局部动态偏航: 锁定目标并释放职业连招
-                Engine->>Input: 发送位移微调与攻击组合指令
-                Input->>Game: 经高斯抖动的按键脉冲
-                Engine->>Engine: 怪物清除后平滑复轨继续巡航
+    and 决策·主业务巡航与战斗规划 (10~20Hz 引擎线程)
+        loop 路线追踪与动态猎杀
+            State->>Action: 读取当前角色坐标与视距内目标
+            alt 巡航沿途检测到视距内怪物 (动态猎杀激活)
+                Action->>Action: 局部动态偏航: 锁定目标并调度技能连招
+                Action->>Act: 发送微调位移与攻击技能序列
+                Act->>Game: 经高斯拟人微抖动的按键脉冲
+                Action->>Action: 怪物清除后平滑复轨继续巡航
             else 正常执行 Routine 脚本步骤
-                Engine->>Engine: A* 规划平台间跳转与位移
-                Engine->>Input: 执行 Point / Jump / Wait / Setting
-                Input->>Game: 硬件级按键输入
+                Action->>Action: A* 算法规划平台间跳跃与位移
+                Action->>Act: 执行 Point / Jump / Wait / Setting
+                Act->>Game: 硬件级按键输入
             end
         end
     end
@@ -167,39 +189,44 @@ sequenceDiagram
 
 ---
 
-### 3. 六大核心子系统设计与实现详解
+### 3. 四大层级核心机制与设计详解
 
-#### ① 表现与交互层 (UI & Presentation Layer)
-- **双模态无缝切换**：采用 PyQt6/PySide6 编写桌面客户端，内置支持 60FPS 实时绘制的 `DebugCanvas`（实时渲染小地图视窗、YOLO 目标框、玩家坐标与状态条）。同时提供完全无依赖界面的 Headless CLI 模式（`--no-gui`），便于在无桌面服务器或后台挂机。
-- **全链路本地化 (i18n)**：内置独立 YAML 结构化字典（`zh_CN`、`zh_TW`、`en_US`），支持根据操作系统区域自动初始化，并在界面设置中提供**无需重启的热重绘切换**。同时将语言后缀路由至底层视觉模版（如 `_cn.png` 与 `_eng.png`），自动适配不同语言客户端界面的细微美术差异。
+#### ① 表现与交互层 (Presentation & Interaction Layer)
+- **职责**：人机协同、运行观测与参数配置，**严格与底层决策执行解耦**，即使无界面环境也可完整运行。
+- **双模态运行**：
+  - **Qt 现代桌面控制台**：内置 60FPS 实时绘制的 `DebugCanvas`，直观呈现小地图视窗、YOLO 目标包围框、玩家坐标与状态条；包含可视化路线编辑器 `RoutineEditor` 与分层配置树。
+  - **Headless CLI 模式**：通过 `--no-gui` 启动，无任何桌面窗口依赖，适合低功耗服务器、Docker 容器或后台多开挂机，支持 `Insert`/`Pause` 全局热键。
+- **多语言国际化 (i18n)**：内置独立 YAML 结构化字典（`zh_CN`、`zh_TW`、`en_US`），支持系统语言自动探测与**运行时免重启热切换**，同时负责游戏本地化模板（如 `_cn.png`、`_eng.png`）的自动语言路由。
 
-#### ② 核心中枢与事件总线 (Core Infrastructure)
-- **响应式解耦**：基于 `EventBus` 构建发布/订阅机制，视觉层产生新状态后以事件（`PLAYER_MOVED`、`HEALTH_UPDATED`、`STRANGER_DETECTED` 等）对外广播，各业务模块互不强引用。
-- **线程安全全局上下文 (`AppContext`)**：作为单例状态容器，保存角色实时坐标、生命魔法状态、运行模式、看门狗心跳等，提供线程安全的原子级读写。
-- **分层配置管理 (`ConfigManager`)**：支持点分键（`window.title`、`safety.hp_threshold`）读取，底层采用 YAML 文件持久化，将系统默认值（`config_default.yaml`）与用户运行时修改（`config_user.yaml`）干净隔离。
+#### ② 感知层 (Perception Layer · Sense)
+- **职责**：作为智能体的“眼睛”，负责从游戏窗口客户区高效采集原始图像，并提炼为结构化的数字世界状态。
+- **混合分层算力架构 (Hybrid Computing)**：
+  - **窗口捕获 (`ScreenCapturer`)**：调用 Win32 API 排除窗口边框与标题栏偏移，结合 MSS 实现 30~60 FPS 低延迟客户区截屏。
+  - **极速低开销特征提取**：纯 CPU 模板匹配小地图边界，利用 HSV 掩膜毫秒级提取黄色玩家标记像素质心（单次耗时 <2ms）；结合形态学二值化实时读取血蓝百分比。
+  - **深度学习动态目标检测 (`YoloDetector`)**：集成 ONNX Runtime 驱动的轻量 **YOLOv8-Nano** 模型（11.6 MB），单次推理仅需 15~25ms，精准识别形变怪物、掉落物与 NPC。
+  - **符文方向解密 (`RuneSolver`)**：HSV 色彩过滤结合 4 方向箭头模板轮廓匹配，秒级完成防挂机符文交互。
 
-#### ③ 混合分层视觉感知系统 (Hybrid Perception System)
-- **轻重分离的算力架构**：将高频计算（小地图坐标定位、血蓝状态条读取）与目标检测分离：
-  - **小地图与坐标**：采用纯 CPU 模板匹配定位小地图左上/右下边界，利用 HSV 色彩掩膜毫秒级提取黄色玩家标记像素质心，开销小于 2ms。
-  - **血蓝状态条**：基于固定相对坐标的 HSV 颜色空间二值化与形态学过滤，实时计算白色/红色 HP 和蓝色 MP 填充百分比。
-  - **动态目标识别**：集成 ONNX Runtime 驱动的 **YOLOv8-Nano** 轻量模型，单次推理耗时 15~25ms，精准输出视距内怪物（Mob）、掉落物（Item）与 NPC 的包围盒。
-  - **符文方向解密**：结合轮廓分析与 4 方向箭头模板（上/下/左/右）交叉比对，秒级完成防挂机符文交互。
+#### ③ 决策层 (Decision Layer · Think)
+- **职责**：作为智能体的“大脑”，维护全局状态容器，权衡常规业务决策与安全防御，实施指令仲裁。
+- **状态中枢与事件分发**：
+  - `AppContext` 单例容器维护线程安全的原子级共享数据（坐标、血蓝、运行状态等）。
+  - `EventBus` 响应式总线实现感知、决策与界面的发布/订阅解耦。
+  - `ConfigManager` 支持点分键访问与 YAML 配置文件自动热重载。
+- **主业务决策 (Action Planning)**：
+  - **Routine 解释器**：解析标准化 CSV 地图脚本（`Point`、`Label`/`Jump`、`Wait`、`Setting`）。
+  - **拓扑四叉树与 A\* 寻路**：自主构建平台跳跃与攀爬拓扑图，计算最优位移连贯序列。
+  - **动态猎杀插队策略 (HuntingStrategy)**：巡航沿途检测到视距内怪物时，计算偏航收益并插队击杀，怪物清空后平滑复轨。
+  - **CommandBook 插件化技能书**：独立 Python 文件封装每个职业的技能宏、连招与 Buff 循环。
+- **安全仲裁与抢占机制 (Safety Arbiter)**：
+  - **防暴毙守护 (`HealthMonitor`)**：独立 20Hz 并发守护线程，血蓝危急时**无视主战斗循环，立即抢占执行层插队补药**。
+  - **防封告警 (`Notifier`)**：他人进图触发警报、激活“怯场模式”（模拟真人操作失误）、超时自动换频。
+  - **脱困看门狗 (`Watchdog`)**：长时间坐标无位移时自动执行自愈脱困动作。
+  - **持久会话 (`SessionManager`)**：挂机时长安全限额与掉线重登弹窗自动识别。
 
-#### ④ 决策、寻路与战斗引擎 (Decision & Combat Engine)
-- **声明式 Routine 解释器**：通过简洁的 CSV 脚本将地图漫游流程标准化。支持 `Point`（坐标移动）、`Label`/`Jump`（循环与跳转）、`Wait`（延时）、`Setting`（动态修改巡航容差）等原子指令。
-- **拓扑四叉树与 A\* 寻路**：自主分析地图平台碰撞拓扑，利用 A* 算法计算跨平台攀爬、跳跃的最优动作序列，彻底摆脱传统机械按键死循环。
-- **动态猎杀插队机制 (Dynamic Hunting Hook)**：当角色在前往目标路径点途中，若 YOLO 检测到视线内有密集怪物，可触发局部打怪偏航分支，就地释放职业连招；怪物清空后自动复轨继续巡航。
-- **模块化职业技能书 (CommandBook)**：每个职业作为独立的 Python 脚本存放在 `resources/command_books/`，包含专属攻击宏、Buff 技能与被动冷却管理。
-
-#### ⑤ 独立高优先级安全守护闭环 (Autonomous Safeguards)
-- **防暴毙守护 (`HealthMonitor`)**：独立 20Hz 高频线程独立运行，不受主战斗线程阻塞影响。一旦血量低于安全阈值，立即插队发送喝药按键，确保生命安全。
-- **环境安全与防封检测 (`Notifier`)**：当小地图视野内出现陌生玩家黄点时，系统会立即触发音频报警，并可配置进入“怯场模式”（降低打怪频次、模拟真人失误）；若他人停留超过预设时间，自动执行换频或安全回城。
-- **脱困看门狗 (`Watchdog`)**：监控角色位移历史，当判定卡在死角或梯子超过时限时，自动执行随机机动指令（反向跳跃、连续按键释放）实现自愈脱困。
-- **会话持久守护 (`SessionManager`)**：管理挂机时长上限与游戏掉线重登检测，自动识别登录/断线提示并模拟重连。
-
-#### ⑥ 底层拟人化硬件输入执行层 (Humanized Input Execution)
-- **穿透 Unity 消息队列**：在 Windows 平台采用原生 `ctypes` 调用 Win32 `SendInput`，直接发送 **DirectInput 硬件扫描码（ScanCode）**，彻底解决虚拟按键（VK_CODE）在 Unity 窗口失效或被过滤的问题。
-- **拟人化高斯微抖动 (`Humanizer`)**：按键按下持续时间（Down Time）与释放间隔引入高斯正态分布（Gaussian Distribution）随机扰动，模拟真人手指操作的自然节奏与微瑕疵，有效防御服务端按键特征频域检测。
+#### ④ 执行层 (Execution Layer · Act)
+- **职责**：作为智能体的“手脚”，接收决策层下发的动作意图，将其转换为穿透 Unity 客户端的硬件物理信号。
+- **DirectInput 扫描码穿透**：通过 Windows 原生 `ctypes` 调用 `user32.dll` `SendInput`，发送底层 **DirectInput 硬件扫描码（ScanCode）**，彻底攻克常规虚拟按键（VK_CODE）在 Unity 窗口失效的问题。
+- **拟人化高斯抖动引擎 (`Humanizer`)**：按键按下时长与释放间歇遵循高斯正态分布（Gaussian Distribution）随机微抖动，打破机械节奏，降低服务端按键特征频域检测风险。
 
 ---
 
@@ -228,7 +255,7 @@ python src/main.py --test
 诊断通过后将输出类似以下状态：
 ```text
 ============================================================
-[MaplePilot] System Diagnostics
+[MSAP] System Diagnostics
 ============================================================
 ✅ Python Runtime: 3.12.6 (win32)
 ✅ YOLOv8 ONNX Model: assets/models/mob_yolov8n.onnx (11.6 MB)

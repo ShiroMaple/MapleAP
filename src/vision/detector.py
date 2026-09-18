@@ -13,7 +13,7 @@ import onnxruntime as ort
 from src.core.config import config
 from src.core.context import context, DetectionBox
 
-logger = logging.getLogger("MaplePilot.Vision.Detector")
+logger = logging.getLogger("MSAP.Vision.Detector")
 
 
 class OnnxYoloDetector:

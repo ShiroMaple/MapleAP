@@ -16,7 +16,7 @@ from src.input.base import BaseInput
 from src.navigation.components import Point
 from src.navigation.routine import Routine
 
-logger = logging.getLogger("MaplePilot.Combat.Strategy")
+logger = logging.getLogger("MSAP.Combat.Strategy")
 
 
 class DualModeNavigator:

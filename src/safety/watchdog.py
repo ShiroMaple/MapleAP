@@ -12,7 +12,7 @@ from src.core.config import config
 from src.core.context import context
 from src.input.base import BaseInput
 
-logger = logging.getLogger("MaplePilot.Safety.Watchdog")
+logger = logging.getLogger("MSAP.Safety.Watchdog")
 
 
 class Watchdog:

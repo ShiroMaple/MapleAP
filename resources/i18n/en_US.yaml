@@ -3,7 +3,7 @@ language_name: "English"
 language_code: "en_US"
 
 app:
-  title: "🍁 MaplePilot - Automation Framework for MapleStory Worlds (Unity)"
+  title: "🍁 MSAP (MapleStoryAutoPilot) - Automation Framework for MapleStory Worlds"
 
 buttons:
   start: "▶ START (Insert)"

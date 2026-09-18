@@ -13,7 +13,7 @@ from src.core.context import context
 from src.core.event_bus import event_bus, StrangerDetectedEvent, RuneStateEvent
 from src.input.base import BaseInput
 
-logger = logging.getLogger("MaplePilot.Safety.Notifier")
+logger = logging.getLogger("MSAP.Safety.Notifier")
 
 
 class Notifier:

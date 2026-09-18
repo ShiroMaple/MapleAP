@@ -13,7 +13,7 @@ from typing import Dict, Optional, Set, Tuple
 from src.input.base import BaseInput
 from src.input.humanizer import Humanizer
 
-logger = logging.getLogger("MaplePilot.Input.Windows")
+logger = logging.getLogger("MSAP.Input.Windows")
 
 # Win32 Constants
 INPUT_MOUSE = 0

@@ -9,7 +9,7 @@ import threading
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Type, TypeVar
 
-logger = logging.getLogger("MaplePilot.EventBus")
+logger = logging.getLogger("MSAP.EventBus")
 
 T = TypeVar("T")
 

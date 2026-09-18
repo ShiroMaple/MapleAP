@@ -1,0 +1,37 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "maple-pilot"
+version = "2.0.0"
+description = "Next-generation intelligent automation framework for MapleStory Worlds (Artale / Unity)"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [
+    { name = "MaplePilot Team" }
+]
+dependencies = [
+    "numpy>=1.24.0",
+    "opencv-python>=4.8.0",
+    "onnxruntime>=1.16.0",
+    "pillow>=10.0.0",
+    "mss>=9.0.0",
+    "pywin32>=306; sys_platform == 'win32'",
+    "pynput>=1.7.6",
+    "pyautogui>=0.9.54",
+    "pyyaml>=6.0.1",
+    "PyQt6>=6.5.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+python_classes = ["Test*"]
+python_functions = ["test_*"]

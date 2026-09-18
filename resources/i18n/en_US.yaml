@@ -1,0 +1,57 @@
+# English (US)
+language_name: "English"
+language_code: "en_US"
+
+app:
+  title: "🍁 MaplePilot - Automation Framework for MapleStory Worlds (Unity)"
+
+buttons:
+  start: "▶ START (Insert)"
+  stop: "⏹ STOP (Insert)"
+  pause: "⏸ Pause"
+  resume: "▶ Resume"
+  reload_defaults: "🔄 Reload Defaults"
+  save_config: "💾 Save Configuration"
+  load_csv: "📁 Load CSV Routine"
+  add_pos: "➕ Add Current Pos"
+  move_up: "⬆ Move Up"
+  move_down: "⬇ Move Down"
+  delete: "🗑 Delete"
+
+labels:
+  job: "Job / Class:"
+  routine: "Routine:"
+  language: "Interface Language:"
+
+tabs:
+  perception: "👁 Live Perception"
+  routine: "🗺 Routine Pathway"
+  settings: "⚙ Configuration"
+  logs: "📋 Event Log"
+
+canvas:
+  no_frame: "No Game Frame Captured\n(Click 'START' or Launch MapleStory Worlds)"
+  minimap: "Minimap"
+
+routine_table:
+  headers: ["Index", "Type", "Details", "Actions/Bound"]
+  actions_count: "{count} actions"
+  pos_detail: "Pos: ({x:.1f}, {y:.1f}) | Adj: {adj}"
+  label_detail: "Label: {name}"
+  jump_detail: "Target: {target}"
+  setting_detail: "{key} = {value}"
+  wait_detail: "Wait {duration}s"
+
+settings_tree:
+  headers: ["Configuration Key", "Value"]
+  save_success: "Configuration successfully saved to config/config_user.yaml"
+  save_error: "Failed to save configuration. Please check permissions."
+
+status:
+  ready: "Engine Ready"
+  running: "Running - {detail}"
+  stopped: "Stopped"
+  paused: "Paused"
+  resumed: "Resumed"
+  loaded_job: "Switched job to '{job}'"
+  loaded_routine: "Loaded routine from '{name}'"

@@ -1,0 +1,57 @@
+# Traditional Chinese (繁體中文)
+language_name: "繁體中文"
+language_code: "zh_TW"
+
+app:
+  title: "🍁 MaplePilot - MapleStory Worlds (Unity) 智慧自動化框架"
+
+buttons:
+  start: "▶ 啟動 (Insert)"
+  stop: "⏹ 停止 (Insert)"
+  pause: "⏸ 暫停"
+  resume: "▶ 繼續"
+  reload_defaults: "🔄 重設預設"
+  save_config: "💾 儲存設定"
+  load_csv: "📁 載入 CSV 路徑"
+  add_pos: "➕ 加入目前座標"
+  move_up: "⬆ 上移"
+  move_down: "⬇ 下移"
+  delete: "🗑 刪除"
+
+labels:
+  job: "職業 / 流派:"
+  routine: "地圖路徑:"
+  language: "介面語言:"
+
+tabs:
+  perception: "👁 即時感知視窗"
+  routine: "🗺 路徑動作編排"
+  settings: "⚙ 系統參數設定"
+  logs: "📋 執行事件日誌"
+
+canvas:
+  no_frame: "暫無遊戲畫面\n(請開啟遊戲客戶端或點擊 '啟動')"
+  minimap: "小地圖"
+
+routine_table:
+  headers: ["序號", "指令類型", "詳細參數", "綁定技能動作"]
+  actions_count: "{count} 項動作"
+  pos_detail: "座標: ({x:.1f}, {y:.1f}) | 微調: {adj}"
+  label_detail: "標籤: {name}"
+  jump_detail: "跳轉目標: {target}"
+  setting_detail: "{key} = {value}"
+  wait_detail: "等待 {duration} 秒"
+
+settings_tree:
+  headers: ["設定項目", "目前數值"]
+  save_success: "設定已成功儲存至 config/config_user.yaml"
+  save_error: "儲存設定失敗，請檢查檔案寫入權限。"
+
+status:
+  ready: "引擎就緒"
+  running: "執行中 - {detail}"
+  stopped: "已停止"
+  paused: "已暫停"
+  resumed: "已繼續"
+  loaded_job: "已切換職業為 '{job}'"
+  loaded_routine: "已載入路徑 '{name}'"

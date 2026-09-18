@@ -1,0 +1,17 @@
+# Sample Routine for MaplePilot
+# Syntax:
+# point,x,y[,adjust=True/False][,frequency=N]
+# label,name
+# jump,name
+# wait,seconds
+# setting,key.path,value
+
+label,start
+point,100,80,adjust=False
+attack
+point,140,80,adjust=False
+attack
+skill1
+point,120,60,adjust=True
+attack
+jump,start

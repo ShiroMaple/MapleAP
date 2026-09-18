@@ -1,0 +1,24 @@
+# Core Computer Vision & Deep Learning
+numpy>=1.24.0
+opencv-python>=4.8.0
+onnxruntime>=1.16.0
+pillow>=10.0.0
+
+# Screen Capture & Window Management
+mss>=9.0.0
+pywin32>=306; sys_platform == 'win32'
+pygetwindow>=0.0.9
+
+# Humanized Input Simulation
+pynput>=1.7.6
+pyautogui>=0.9.54
+
+# Configuration & Utilities
+pyyaml>=6.0.1
+dataclasses-json>=0.6.0
+
+# Desktop GUI (PyQt6 / PySide6)
+PyQt6>=6.5.0
+
+# Testing & Quality Assurance
+pytest>=8.0.0

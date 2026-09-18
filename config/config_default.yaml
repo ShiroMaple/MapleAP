@@ -1,0 +1,100 @@
+# ==============================================================================
+# MaplePilot (Next-Gen Automation for MapleStory Worlds / Unity)
+# Default Configuration File
+# ==============================================================================
+
+# System & Localization
+system:
+  language: "auto"                  # "auto" (detect from OS), "zh_CN", "zh_TW", "en_US"
+
+# Target Game Window Configuration
+window:
+  title: "MapleStory Worlds"         # Default window title
+  match_mode: "contains"            # "exact" or "contains"
+  width: 1280                       # Target window working width
+  height: 720                       # Target window working height
+  auto_focus: true                  # Auto bring to front if minimized/lost focus
+
+# Platform & Input Simulation
+input:
+  backend: "auto"                   # "auto", "directinput" (Windows), "quartz" (macOS)
+  humanizer:
+    enabled: true                   # Enable Gaussian randomized timings
+    down_time_mean: 0.055           # Average key press duration (seconds)
+    down_time_std: 0.012            # Standard deviation for press duration
+    down_time_min: 0.035            # Hard minimum duration
+    down_time_max: 0.095            # Hard maximum duration
+    action_interval_mean: 0.08      # Delay between distinct actions (seconds)
+    action_interval_std: 0.02
+
+# Key Mapping Configuration
+keybindings:
+  # Movement
+  left: "left"
+  right: "right"
+  up: "up"                          # Climb rope/ladder
+  down: "down"                      # Fall down platform
+  jump: "alt"
+  
+  # Combat & Interaction
+  attack: "ctrl"
+  interact: "space"                 # Harvest / Rune interact / NPC
+  loot: "z"
+  potion_hp: "page down"
+  potion_mp: "page up"
+  feed_pet: "delete"
+  
+  # System hotkeys
+  start_stop: "insert"              # Global hotkey to toggle bot on/off
+  reload_routine: "f6"              # Hotkey to reload current routine
+  record_point: "f7"                # Hotkey to log current coordinates
+
+# Visual Perception & Tracking
+vision:
+  fps_limit: 30                     # Max perception frame rate
+  minimap:
+    auto_detect: true               # Auto locate minimap borders using templates
+    manual_bounds: [10, 35, 200, 150] # [x, y, w, h] fallback
+    player_marker_mode: "auto"      # "party_bar", "nametag", or "template"
+  health_bar:
+    enabled: true
+    # Relative coordinates [x_ratio, y_ratio, w_ratio, h_ratio] on game window
+    hp_box: [0.38, 0.95, 0.12, 0.02]
+    mp_box: [0.51, 0.95, 0.12, 0.02]
+    exp_box: [0.05, 0.98, 0.90, 0.01]
+  detection:
+    enabled: true
+    model_path: "assets/models/mob_yolov8n.onnx"
+    confidence_threshold: 0.55
+    iou_threshold: 0.45
+    device: "auto"                  # "auto", "cpu", "directml", "cuda"
+
+# Navigation & Path Planning
+navigation:
+  move_tolerance: 3.5               # Position tolerance in minimap pixels
+  adjust_tolerance: 1.5             # Fine-tune position tolerance
+  record_layout: true               # Auto learn map topology with QuadTree
+  stuck_threshold_seconds: 5.0      # Duration before declaring character stuck
+  enable_dynamic_hunting: true      # Allow deviating to attack nearby mobs
+  max_hunt_deviation_pixels: 30     # Max deviation distance from route
+
+# Safety & Autonomous Safeguards
+safety:
+  health_monitor:
+    enabled: true
+    hp_threshold: 65                # Drink HP potion when <= 65%
+    mp_threshold: 40                # Drink MP potion when <= 40%
+    cooldown_seconds: 0.6           # Potion drinking cooldown
+  rune_solver:
+    enabled: true
+    auto_navigate_to_rune: true
+    timeout_seconds: 60
+  player_alert:
+    enabled: true
+    alert_sound: true               # Play alert sound when stranger enters
+    stage_fright: true              # Mimic human mistakes if others are present
+    auto_change_channel: false      # Auto change channel if stranger stays > 30s
+    stranger_stay_timeout: 30
+  session:
+    auto_reconnect: true            # Auto detect disconnect popup and reconnect
+    max_runtime_hours: 8            # Emergency stop after continuous hours

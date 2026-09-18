@@ -1,0 +1,111 @@
+"""
+Configuration manager supporting hierarchical YAML configs, dot-notation access, and thread safety.
+"""
+
+from __future__ import annotations
+import copy
+import logging
+import os
+import threading
+from typing import Any, Dict, Optional
+import yaml
+
+logger = logging.getLogger("MaplePilot.Config")
+
+
+class ConfigManager:
+    """Manages application settings loaded from YAML files with dot-separated path queries."""
+
+    DEFAULT_CONFIG_PATH = "config/config_default.yaml"
+    USER_CONFIG_PATH = "config/config_user.yaml"
+
+    def __init__(self, default_path: str = DEFAULT_CONFIG_PATH, user_path: str = USER_CONFIG_PATH) -> None:
+        self.default_path = default_path
+        self.user_path = user_path
+        self._lock = threading.RLock()
+        self._config: Dict[str, Any] = {}
+        self.reload()
+
+    def reload(self) -> None:
+        """Reload configuration from disk, merging default and user settings."""
+        with self._lock:
+            base_config = self._load_file(self.default_path)
+            if not base_config:
+                logger.warning(f"Default config at {self.default_path} is empty or missing.")
+                base_config = {}
+
+            if os.path.exists(self.user_path):
+                user_config = self._load_file(self.user_path)
+                if user_config:
+                    self._deep_update(base_config, user_config)
+                    logger.info(f"Merged user config from {self.user_path}")
+
+            self._config = base_config
+
+    def _load_file(self, file_path: str) -> Dict[str, Any]:
+        if not os.path.exists(file_path):
+            return {}
+        try:
+            with open(file_path, "r", encoding="utf-8") as f:
+                content = yaml.safe_load(f)
+                return content if isinstance(content, dict) else {}
+        except Exception as e:
+            logger.error(f"Failed to parse YAML from {file_path}: {e}")
+            return {}
+
+    def _deep_update(self, target: Dict[str, Any], source: Dict[str, Any]) -> None:
+        for k, v in source.items():
+            if isinstance(v, dict) and k in target and isinstance(target[k], dict):
+                self._deep_update(target[k], v)
+            else:
+                target[k] = copy.deepcopy(v)
+
+    def get(self, key_path: str, default: Any = None) -> Any:
+        """
+        Get value using dot-notation path, e.g. 'safety.health_monitor.hp_threshold'.
+        """
+        with self._lock:
+            parts = key_path.split(".")
+            curr = self._config
+            for part in parts:
+                if not isinstance(curr, dict) or part not in curr:
+                    return default
+                curr = curr[part]
+            return copy.deepcopy(curr)
+
+    def set(self, key_path: str, value: Any) -> None:
+        """
+        Set value using dot-notation path, creating intermediate dictionaries if needed.
+        """
+        with self._lock:
+            parts = key_path.split(".")
+            curr = self._config
+            for part in parts[:-1]:
+                if part not in curr or not isinstance(curr[part], dict):
+                    curr[part] = {}
+                curr = curr[part]
+            curr[parts[-1]] = copy.deepcopy(value)
+
+    def save_user_config(self, dest_path: Optional[str] = None) -> bool:
+        """Persist current configuration into user config file."""
+        target_path = dest_path or self.user_path
+        os.makedirs(os.path.dirname(os.path.abspath(target_path)), exist_ok=True)
+        with self._lock:
+            try:
+                with open(target_path, "w", encoding="utf-8") as f:
+                    yaml.dump(self._config, f, allow_unicode=True, default_flow_style=False, sort_keys=False)
+                logger.info(f"Saved configuration to {target_path}")
+                return True
+            except Exception as e:
+                logger.error(f"Failed to save configuration to {target_path}: {e}")
+                return False
+
+    @property
+    def raw(self) -> Dict[str, Any]:
+        """Return a copy of the entire configuration tree."""
+        with self._lock:
+            return copy.deepcopy(self._config)
+
+
+# Global singleton
+config = ConfigManager()

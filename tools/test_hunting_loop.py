@@ -340,6 +340,16 @@ def draw_live_hud(
     draw.text((disp_w - 460, 12), stats_text, font=get_font(14), fill=(0, 255, 128))
 
     # 2. Action Status
+    act_color = (255, 255, 255)
+    if "猎杀" in action_text:
+        act_color = (0, 140, 255)
+    elif "安全" in action_text:
+        act_color = (0, 50, 255)
+    elif "巡航" in action_text:
+        act_color = (0, 255, 200)
+    elif "PAUSED" in action_text or "暂停" in action_text:
+        act_color = (0, 140, 255)
+
     act_rgb = (act_color[2], act_color[1], act_color[0])
     draw.text((12, 38), f"当前动作: {action_text}", font=get_font(15), fill=act_rgb)
 

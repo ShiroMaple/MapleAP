@@ -185,10 +185,13 @@ def patrol_and_combat_worker(
 
     patrol_points = [38.0, 55.0]  # Left and right boundary X on minimap
     target_idx = 0
+    last_px: Optional[float] = None
+    stuck_ticks = 0
 
     while g_running and not guard.is_terminated():
         # Check if paused (either by user pressing F9 or by losing foreground focus)
         if guard.is_paused():
+            input_ctrl.release_all()
             g_current_action = guard.get_status_text()
             time.sleep(0.1)
             continue
@@ -202,6 +205,7 @@ def patrol_and_combat_worker(
             cur_pos = g_player_pos
 
         if cur_hp < 70.0:
+            input_ctrl.release_all()
             g_current_action = f"【安全守护】HP告急 ({cur_hp:.0f}%) -> 紧急补药 (PageDown)!"
             logger.warning(g_current_action)
             input_ctrl.press("page down", down_time=0.06)
@@ -209,7 +213,6 @@ def patrol_and_combat_worker(
             continue
 
         # 2. Dynamic Hunting Hook: Check if nearby mob detected
-        # Game center is roughly (1366//2, 768//2) = (683, 384)
         screen_center_x = 683
         screen_center_y = 384
         nearby_mob = None
@@ -224,6 +227,8 @@ def patrol_and_combat_worker(
                     break
 
         if nearby_mob:
+            # Stop moving before attacking
+            input_ctrl.release_all()
             mob_box, dx = nearby_mob
             attack_dir = "right" if dx > 0 else "left"
             g_current_action = f"【动态猎杀】发现视距内怪物 (dx={dx:+.0f}) -> 朝向 {attack_dir} 挥刀攻击!"
@@ -250,29 +255,46 @@ def patrol_and_combat_worker(
             px, py = cur_pos
             diff = target_x - px
 
-            if abs(diff) <= 2.5:
-                # Reached waypoint
-                g_current_action = f"【到达路点】达到 X={target_x:.1f}，挥刀清理周围并转向"
-                logger.info(g_current_action)
+            # Stuck/wall detection: if character hasn't moved horizontally
+            if last_px is not None and abs(px - last_px) < 0.4:
+                stuck_ticks += 1
+            else:
+                stuck_ticks = 0
+            last_px = px
+
+            # Reached waypoint or hit wall/corner (> 4 ticks ≈ 0.8s)
+            if abs(diff) <= 3.0 or stuck_ticks >= 4:
                 input_ctrl.release_all()
+                if stuck_ticks >= 4:
+                    g_current_action = f"【抵达边界/墙角】无法靠近 X={target_x:.1f}，原地转向"
+                    logger.info(g_current_action)
+                else:
+                    g_current_action = f"【到达路点】达到 X={target_x:.1f}，挥刀清理并转向"
+                    logger.info(g_current_action)
+
                 cb.commands["attack"].execute()
                 time.sleep(0.3)
                 cb.commands["loot"].execute()
                 time.sleep(0.2)
                 target_idx = (target_idx + 1) % len(patrol_points)
-                time.sleep(0.5)
+                stuck_ticks = 0
+                time.sleep(0.3)
                 continue
 
             move_key = "right" if diff > 0 else "left"
+            opp_key = "left" if diff > 0 else "right"
             g_current_action = f"【巡航走位】目标 X={target_x:.1f} (当前={px:.1f}) -> 向 {move_key} 移动"
+            input_ctrl.key_up(opp_key)
             input_ctrl.key_down(move_key)
             time.sleep(0.2)
         else:
             # Fallback blind patrol if minimap dot momentarily masked
             move_key = "right" if target_idx == 1 else "left"
+            opp_key = "left" if target_idx == 1 else "right"
             g_current_action = f"【盲巡航】向 {move_key} 匀速巡航"
+            input_ctrl.key_up(opp_key)
             input_ctrl.key_down(move_key)
-            time.sleep(1.0)
+            time.sleep(0.6)
             input_ctrl.key_up(move_key)
             target_idx = (target_idx + 1) % len(patrol_points)
             time.sleep(0.3)

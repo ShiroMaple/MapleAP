@@ -177,7 +177,7 @@ class WindowsDirectInput(BaseInput):
 
     def __init__(self) -> None:
         self._held_keys: Set[str] = set()
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
 
     def _send_key_event(self, scan_code: int, is_extended: bool, is_up: bool) -> None:
         flags = KEYEVENTF_SCANCODE
@@ -233,5 +233,7 @@ class WindowsDirectInput(BaseInput):
     def release_all(self) -> None:
         with self._lock:
             for k in list(self._held_keys):
-                self.key_up(k)
+                if k in SCAN_CODES:
+                    scan_code, is_extended = SCAN_CODES[k]
+                    self._send_key_event(scan_code, is_extended, is_up=True)
             self._held_keys.clear()

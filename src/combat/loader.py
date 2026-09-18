@@ -40,6 +40,15 @@ class CommandBook:
 
         return None
 
+    def execute(self, action_name: str) -> bool:
+        """Execute action by name safely."""
+        action = self.get_action(action_name)
+        if action:
+            action()
+            return True
+        logger.warning(f"Action '{action_name}' not found in CommandBook '{self.name}'")
+        return False
+
 
 class CommandBookLoader:
     """Loads and compiles job action modules from disk."""

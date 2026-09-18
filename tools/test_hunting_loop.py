@@ -239,13 +239,13 @@ def patrol_and_combat_worker(
             time.sleep(0.08)
 
             # Swing weapon 2 times
-            cb.commands["attack"].execute()
+            cb.execute("attack")
             time.sleep(0.35)
-            cb.commands["attack"].execute()
+            cb.execute("attack")
             time.sleep(0.4)
 
             # Loot dropped items
-            cb.commands["loot"].execute()
+            cb.execute("loot")
             time.sleep(0.2)
             continue
 
@@ -272,9 +272,9 @@ def patrol_and_combat_worker(
                     g_current_action = f"【到达路点】达到 X={target_x:.1f}，挥刀清理并转向"
                     logger.info(g_current_action)
 
-                cb.commands["attack"].execute()
+                cb.execute("attack")
                 time.sleep(0.3)
-                cb.commands["loot"].execute()
+                cb.execute("loot")
                 time.sleep(0.2)
                 target_idx = (target_idx + 1) % len(patrol_points)
                 stuck_ticks = 0

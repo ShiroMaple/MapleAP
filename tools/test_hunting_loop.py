@@ -21,6 +21,21 @@ import time
 from typing import List, Optional, Tuple
 import cv2
 import numpy as np
+from PIL import Image, ImageDraw, ImageFont
+
+_FONT_CACHE: dict[int, ImageFont.FreeTypeFont] = {}
+
+def get_font(font_size: int) -> ImageFont.FreeTypeFont:
+    global _FONT_CACHE
+    if font_size not in _FONT_CACHE:
+        font_path = "C:/Windows/Fonts/msyh.ttc"
+        if not os.path.exists(font_path):
+            font_path = "C:/Windows/Fonts/simhei.ttf"
+        try:
+            _FONT_CACHE[font_size] = ImageFont.truetype(font_path, font_size)
+        except Exception:
+            _FONT_CACHE[font_size] = ImageFont.load_default()
+    return _FONT_CACHE[font_size]
 
 # Ensure project root in sys.path
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -301,38 +316,42 @@ def draw_live_hud(
     cv2.rectangle(overlay, (0, 0), (disp_w, 65), (18, 22, 28), -1)
     cv2.addWeighted(overlay, 0.8, img, 0.2, 0, img)
 
-    # Stats: Title, FPS, HP, MP, Pos
-    pos_str = f"({player_pos[0]:.1f}, {player_pos[1]:.1f})" if player_pos else "Searching"
-    cv2.putText(img, "MSAP Autonomous Hunting & Patrol Monitor", (12, 22), cv2.FONT_HERSHEY_DUPLEX, 0.6, (0, 220, 255), 1, cv2.LINE_AA)
-    cv2.putText(img, f"FPS: {fps:4.1f} | HP: {hp:3.0f}% | MP: {mp:3.0f}% | Pos: {pos_str}", (disp_w - 450, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 128), 1, cv2.LINE_AA)
-
-    # Action Status
-    act_color = (255, 255, 255)
-    if "猎杀" in action_text:
-        act_color = (0, 140, 255)
-    elif "安全" in action_text:
-        act_color = (0, 50, 255)
-    elif "巡航" in action_text:
-        act_color = (0, 255, 200)
-    elif "PAUSED" in action_text or "暂停" in action_text:
-        act_color = (0, 140, 255)
-
-    cv2.putText(img, f"Action: {action_text}", (12, 48), cv2.FONT_HERSHEY_SIMPLEX, 0.52, act_color, 1, cv2.LINE_AA)
-
-    # Prominent Safety Pause Banner (if paused or terminated)
+    # Prominent Safety Pause Banner background (if paused or terminated)
+    show_banner = False
+    banner_msg = ""
+    banner_color = (0, 255, 0)
+    y1, y2 = 70, 118
     if guard is not None:
         show_banner, banner_msg, banner_color = guard.get_banner_info()
         if show_banner:
-            y1, y2 = 72, 118
             banner_bg = img.copy()
-            cv2.rectangle(banner_bg, (0, y1), (disp_w, y2), (10, 10, 15), -1)
-            cv2.addWeighted(banner_bg, 0.85, img, 0.15, 0, img)
-            cv2.rectangle(img, (0, y1), (disp_w, y2), banner_color, 2)
-            cv2.putText(img, banner_msg, (20, y1 + 32), cv2.FONT_HERSHEY_SIMPLEX, 0.72, banner_color, 2, cv2.LINE_AA)
+            cv2.rectangle(banner_bg, (0, y1), (disp_w, y2), (12, 12, 18), -1)
+            cv2.addWeighted(banner_bg, 0.88, img, 0.12, 0, img)
+            cv2.rectangle(img, (0, y1), (disp_w, y2), banner_color, 3)
 
-    # Bottom exit hint
-    cv2.putText(img, "Global Hotkeys: [F9] Pause/Resume | [F10] Emergency Stop | [q] Exit", (12, disp_h - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (160, 160, 160), 1, cv2.LINE_AA)
-    return img
+    # Render all HUD text cleanly via PIL with native Chinese font support
+    img_pil = Image.fromarray(cv2.cvtColor(img, cv2.COLOR_BGR2RGB))
+    draw = ImageDraw.Draw(img_pil)
+
+    # 1. Header Title & Stats
+    pos_str = f"({player_pos[0]:.1f}, {player_pos[1]:.1f})" if player_pos else "寻找中"
+    draw.text((12, 10), "🍁 MSAP 巡航与动态打怪闭环监视器", font=get_font(16), fill=(0, 220, 255))
+    stats_text = f"FPS: {fps:4.1f} | HP: {hp:3.0f}% | MP: {mp:3.0f}% | 坐标: {pos_str}"
+    draw.text((disp_w - 460, 12), stats_text, font=get_font(14), fill=(0, 255, 128))
+
+    # 2. Action Status
+    act_rgb = (act_color[2], act_color[1], act_color[0])
+    draw.text((12, 38), f"当前动作: {action_text}", font=get_font(15), fill=act_rgb)
+
+    # 3. Banner text
+    if show_banner:
+        banner_rgb = (banner_color[2], banner_color[1], banner_color[0])
+        draw.text((20, y1 + 10), banner_msg, font=get_font(21), fill=banner_rgb)
+
+    # 4. Bottom hint
+    draw.text((12, disp_h - 22), "全局安全热键: [F9] 暂停/恢复 | [F10] 紧急终止 | [q] 退出", font=get_font(13), fill=(180, 180, 180))
+
+    return cv2.cvtColor(np.array(img_pil), cv2.COLOR_RGB2BGR)
 
 
 def main() -> None:

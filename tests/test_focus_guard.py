@@ -73,3 +73,25 @@ def test_focus_guard_release_callback():
 
     guard._trigger_release_keys()
     assert released_count == 1
+
+
+def test_focus_guard_process_aware_and_grace():
+    guard = FocusGuard(
+        target_hwnd=12345,
+        sound_feedback=False,
+        startup_grace_seconds=1.0,
+    )
+    assert guard._grace_until > time.time()
+    assert guard.state == GuardState.RUNNING
+
+    # Test activating target window returns bool
+    res = guard.activate_target_window()
+    assert isinstance(res, bool)
+
+    # Test status text
+    guard.state = GuardState.RUNNING
+    assert "运行中" in guard.get_status_text()
+    guard.state = GuardState.PAUSED_USER
+    assert "F9" in guard.get_status_text()
+    guard.state = GuardState.PAUSED_FOCUS_LOST
+    assert "失焦" in guard.get_status_text()

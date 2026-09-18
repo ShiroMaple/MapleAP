@@ -31,10 +31,11 @@ class GuardState(Enum):
 class FocusGuard:
     """
     Global safety watchdog providing:
-    - Global F9 hotkey to toggle Pause / Resume
+    - Global F9 hotkey to toggle Pause / Resume (with auto game activation & grace period)
     - Global F10 hotkey for immediate Emergency Stop
-    - Automatic focus loss protection: immediately pauses and releases all keys
-    - Safe resume policy: regaining focus keeps state paused until user presses F9
+    - Process-aware focus checking (PID matching for child/IME windows)
+    - Automatic focus loss protection with debounce (250ms) and instant key release
+    - Safe resume policy: regaining focus prompts user to press F9
     - Windows system sound feedback (winsound.Beep)
     """
 
@@ -43,16 +44,28 @@ class FocusGuard:
         target_hwnd: int,
         release_keys_callback: Optional[Callable[[], None]] = None,
         sound_feedback: bool = True,
-        check_interval_ms: int = 25,
+        check_interval_ms: int = 30,
+        startup_grace_seconds: float = 2.5,
     ) -> None:
         self.target_hwnd = target_hwnd
         self.release_keys_cb = release_keys_callback
         self.sound_feedback = sound_feedback
         self.check_interval = check_interval_ms / 1000.0
 
+        # Resolve target PID for process-aware focus validation
+        self.target_pid = 0
+        if self.target_hwnd and sys.platform == "win32":
+            pid_val = ctypes.c_ulong()
+            ctypes.windll.user32.GetWindowThreadProcessId(self.target_hwnd, ctypes.byref(pid_val))
+            self.target_pid = pid_val.value
+
         self.state: GuardState = GuardState.RUNNING
         self._stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
+
+        # Timing controls
+        self._grace_until = time.time() + startup_grace_seconds
+        self._out_of_focus_start = 0.0
 
         # Key state tracking to avoid rapid repeat triggers
         self._last_f9_down = False
@@ -65,7 +78,10 @@ class FocusGuard:
         self._stop_event.clear()
         self._thread = threading.Thread(target=self._run_loop, name="FocusGuardThread", daemon=True)
         self._thread.start()
-        logger.info(f"FocusGuard started. Target HWND={self.target_hwnd} (F9: Pause/Resume, F10: Emergency Stop)")
+        logger.info(
+            f"FocusGuard started. Target HWND={self.target_hwnd}, PID={self.target_pid} "
+            f"(F9: Pause/Resume, F10: Emergency Stop)"
+        )
 
     def stop(self) -> None:
         """Stop the background guard thread."""
@@ -88,10 +104,32 @@ class FocusGuard:
     def is_terminated(self) -> bool:
         return self.state == GuardState.TERMINATED
 
+    def activate_target_window(self) -> bool:
+        """Bring target game window to the foreground and focus it."""
+        if sys.platform != "win32" or not self.target_hwnd:
+            return False
+        hwnd = self.target_hwnd
+        user32 = ctypes.windll.user32
+        try:
+            if user32.IsIconic(hwnd):
+                user32.ShowWindow(hwnd, 9)
+            cur_tid = ctypes.windll.kernel32.GetCurrentThreadId()
+            target_tid = user32.GetWindowThreadProcessId(hwnd, None)
+            if cur_tid != target_tid:
+                user32.AttachThreadInput(cur_tid, target_tid, True)
+                user32.SetForegroundWindow(hwnd)
+                user32.SetFocus(hwnd)
+                user32.AttachThreadInput(cur_tid, target_tid, False)
+            else:
+                user32.SetForegroundWindow(hwnd)
+                user32.SetFocus(hwnd)
+            return True
+        except Exception as e:
+            logger.debug(f"activate_target_window error: {e}")
+            return False
+
     def _play_sound(self, sound_type: str) -> None:
-        if not self.sound_feedback:
-            return
-        if sys.platform != "win32":
+        if not self.sound_feedback or sys.platform != "win32":
             return
 
         def _beep():
@@ -119,14 +157,25 @@ class FocusGuard:
     def _is_key_pressed(self, vk: int) -> bool:
         if sys.platform != "win32":
             return False
-        # GetAsyncKeyState returns short with MSB set if key is currently down
         state = ctypes.windll.user32.GetAsyncKeyState(vk)
         return bool(state & 0x8000)
 
-    def _get_foreground_hwnd(self) -> int:
-        if sys.platform != "win32":
-            return 0
-        return ctypes.windll.user32.GetForegroundWindow()
+    def _is_target_focused(self) -> bool:
+        """Process-aware focus check: True if foreground window belongs to game HWND or game PID."""
+        if sys.platform != "win32" or not self.target_hwnd:
+            return True
+        user32 = ctypes.windll.user32
+        fg_hwnd = user32.GetForegroundWindow()
+        if not fg_hwnd:
+            return False
+        if fg_hwnd == self.target_hwnd:
+            return True
+        if self.target_pid > 0:
+            fg_pid = ctypes.c_ulong()
+            user32.GetWindowThreadProcessId(fg_hwnd, ctypes.byref(fg_pid))
+            if fg_pid.value == self.target_pid:
+                return True
+        return False
 
     def _run_loop(self) -> None:
         while not self._stop_event.is_set():
@@ -151,7 +200,10 @@ class FocusGuard:
                     self.state = GuardState.PAUSED_USER
                     self._play_sound("pause")
                 elif self.is_paused():
-                    logger.info("[SAFETY] F9 Resume pressed. Resuming execution.")
+                    logger.info("[SAFETY] F9 Resume pressed. Activating game window and resuming execution.")
+                    self.activate_target_window()
+                    self._grace_until = time.time() + 1.2  # 1.2s grace period for focus switch
+                    self._out_of_focus_start = 0.0
                     self.state = GuardState.RUNNING
                     self._play_sound("resume")
             self._last_f9_down = f9_down
@@ -159,22 +211,34 @@ class FocusGuard:
             if self.state == GuardState.TERMINATED:
                 break
 
-            # 3. Check Foreground Window Focus
+            # 3. Check Foreground Window Focus (with Grace Period & Debounce)
             if self.target_hwnd > 0:
-                fg_hwnd = self._get_foreground_hwnd()
-                is_foreground = (fg_hwnd == self.target_hwnd)
+                is_focused = self._is_target_focused()
 
                 if self.state == GuardState.RUNNING:
-                    if not is_foreground:
-                        logger.warning(
-                            f"[SAFETY] Game window lost focus (FG HWND: {fg_hwnd} != Target: {self.target_hwnd}). "
-                            "Pausing bot and releasing keys."
-                        )
-                        self._trigger_release_keys()
-                        self.state = GuardState.PAUSED_FOCUS_LOST
-                        self._play_sound("pause")
+                    # During grace period, do not trigger pause
+                    if time.time() < self._grace_until:
+                        self._out_of_focus_start = 0.0
+                        continue
+
+                    if not is_focused:
+                        now = time.time()
+                        if self._out_of_focus_start == 0.0:
+                            self._out_of_focus_start = now
+                        elif now - self._out_of_focus_start >= 0.25:  # 250ms debounce
+                            fg_hwnd = ctypes.windll.user32.GetForegroundWindow()
+                            logger.warning(
+                                f"[SAFETY] Game window lost focus (FG HWND: {fg_hwnd} != Target: {self.target_hwnd}). "
+                                "Pausing bot and releasing keys."
+                            )
+                            self._trigger_release_keys()
+                            self.state = GuardState.PAUSED_FOCUS_LOST
+                            self._play_sound("pause")
+                    else:
+                        self._out_of_focus_start = 0.0
+
                 elif self.state == GuardState.PAUSED_FOCUS_LOST:
-                    if is_foreground:
+                    if is_focused:
                         # Regained focus: keep paused, prompt user to press F9
                         logger.info(
                             "[SAFETY] Game window regained focus. Bot is held in PAUSE. Press F9 to resume."
@@ -185,25 +249,23 @@ class FocusGuard:
         if self.state == GuardState.RUNNING:
             return "运行中"
         elif self.state == GuardState.PAUSED_USER:
-            return "[PAUSED] 用户已主动暂停 (按 F9 恢复)"
+            return "[PAUSED] 用户主动暂停 (按 F9 恢复)"
         elif self.state == GuardState.PAUSED_FOCUS_LOST:
-            return "[PAUSED] 游戏窗口失去焦点 (切回游戏后按 F9 恢复)"
+            return "[PAUSED] 游戏窗口已失焦 (切回游戏后按 F9 恢复)"
         elif self.state == GuardState.PAUSED_WAITING_RESUME:
-            return "[PAUSED] 窗口已重新聚焦 (按 F9 恢复运行)"
+            return "[PAUSED] 游戏已重新聚焦 (按 F9 确认恢复)"
         elif self.state == GuardState.TERMINATED:
             return "[TERMINATED] 紧急终止 (F10)"
         return "未知状态"
 
     def get_banner_info(self) -> Tuple[bool, str, Tuple[int, int, int]]:
-        """
-        Returns (show_banner, message, bgr_color) for HUD rendering.
-        """
+        """Returns (show_banner, message, bgr_color) for HUD rendering."""
         if self.state == GuardState.PAUSED_USER:
             return (True, "[PAUSED] 用户主动暂停 - 按 F9 恢复", (0, 140, 255))  # Orange
         elif self.state == GuardState.PAUSED_FOCUS_LOST:
             return (True, "[PAUSED] 游戏窗口已失焦 - 请切回游戏后按 F9 恢复", (0, 0, 255))  # Red
         elif self.state == GuardState.PAUSED_WAITING_RESUME:
-            return (True, "[PAUSED] 窗口已重新聚焦 - 请按 F9 确认恢复", (0, 215, 255))  # Amber
+            return (True, "[PAUSED] 游戏已重新聚焦 - 请按 F9 确认恢复", (0, 215, 255))  # Amber
         elif self.state == GuardState.TERMINATED:
             return (True, "[TERMINATED] 已触发 F10 紧急终止", (0, 0, 180))  # Dark Red
         return (False, "", (0, 255, 0))

@@ -29,35 +29,93 @@ except Exception:
 class WindowsCapturer(BaseCapturer):
     """Windows-specific screen capturer utilizing Win32 window management and MSS capture."""
 
-    def __init__(self, target_title: str = "MapleStory Worlds", fps_limit: int = 30) -> None:
+    def __init__(self, target_title: str = "MapleStory Worlds", target_process: str = "", fps_limit: int = 30) -> None:
         super().__init__()
         self.target_title = target_title
+        self.target_process = target_process
         self.fps_limit = max(1, fps_limit)
         self.frame_delay = 1.0 / self.fps_limit
         self.hwnd: Optional[int] = None
         self._thread: Optional[threading.Thread] = None
         self._sct: Optional[mss.mss] = None
 
-    def find_window(self, title_query: str) -> Optional[int]:
-        """Find the top-level window matching title substring."""
-        candidates = []
+    @staticmethod
+    def _attach_default_desktop() -> None:
+        """Ensure current thread is attached to the interactive Default desktop."""
+        try:
+            hdesk = ctypes.windll.user32.OpenDesktopW("Default", 0, False, 0x10000000)
+            if hdesk:
+                ctypes.windll.user32.SetThreadDesktop(hdesk)
+        except Exception:
+            pass
 
-        def enum_handler(hwnd, extra):
-            if win32gui.IsWindowVisible(hwnd):
-                title = win32gui.GetWindowText(hwnd)
-                if title and title_query.lower() in title.lower():
-                    candidates.append((hwnd, title))
-            return True
+    def find_window(self, title_query: str = "", process_query: str = "") -> Optional[int]:
+        """
+        Find top-level game window by matching title substring or process executable name.
+        Supports dual-mode locking.
+        """
+        self._attach_default_desktop()
+        query_title = (title_query or self.target_title or "").strip()
+        query_proc = (process_query or self.target_process or "").strip().lower()
+        if query_proc.endswith(".exe"):
+            query_proc = query_proc[:-4]
 
-        win32gui.EnumWindows(enum_handler, None)
-        if not candidates:
-            logger.debug(f"No window found matching '{title_query}'")
-            return None
+        # 1. First attempt: match by process name if specified
+        if query_proc:
+            try:
+                import win32process
+                import subprocess
 
-        # Return the first match
-        hwnd, title = candidates[0]
-        logger.info(f"Attached to window: '{title}' (HWND: {hwnd})")
-        return hwnd
+                # Retrieve all PIDs matching target process name
+                ps_cmd = f"Get-Process -Name '{query_proc}' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Id"
+                output = subprocess.check_output(["powershell", "-NoProfile", "-Command", ps_cmd], text=True).strip()
+                pids = {int(p) for p in output.split() if p.isdigit()}
+
+                if pids:
+                    proc_candidates = []
+
+                    def enum_proc_handler(hwnd, extra):
+                        if win32gui.IsWindowVisible(hwnd) and not win32gui.IsIconic(hwnd):
+                            _, pid = win32process.GetWindowThreadProcessId(hwnd)
+                            if pid in pids:
+                                cr = win32gui.GetClientRect(hwnd)
+                                # Filter out zero-size or invisible utility windows (IME, tooltips)
+                                if cr[2] > 200 and cr[3] > 200:
+                                    title = win32gui.GetWindowText(hwnd)
+                                    proc_candidates.append((hwnd, title, cr[2] * cr[3]))
+                        return True
+
+                    win32gui.EnumWindows(enum_proc_handler, None)
+                    if proc_candidates:
+                        # Pick the candidate with largest client area (main game viewport)
+                        proc_candidates.sort(key=lambda x: x[2], reverse=True)
+                        best_hwnd, best_title, _ = proc_candidates[0]
+                        logger.info(f"Attached to process '{query_proc}' window: '{best_title}' (HWND: {best_hwnd})")
+                        return best_hwnd
+            except Exception as e:
+                logger.debug(f"Process-based window search error: {e}")
+
+        # 2. Second attempt: match by window title query
+        if query_title:
+            title_candidates = []
+
+            def enum_title_handler(hwnd, extra):
+                if win32gui.IsWindowVisible(hwnd):
+                    title = win32gui.GetWindowText(hwnd)
+                    if title and query_title.lower() in title.lower():
+                        cr = win32gui.GetClientRect(hwnd)
+                        title_candidates.append((hwnd, title, cr[2] * cr[3]))
+                return True
+
+            win32gui.EnumWindows(enum_title_handler, None)
+            if title_candidates:
+                title_candidates.sort(key=lambda x: x[2], reverse=True)
+                hwnd, title, _ = title_candidates[0]
+                logger.info(f"Attached to title '{query_title}' window: '{title}' (HWND: {hwnd})")
+                return hwnd
+
+        logger.debug(f"No window found matching title='{query_title}', process='{query_proc}'")
+        return None
 
     def get_window_rect(self, hwnd: int) -> Optional[Dict[str, int]]:
         """Get the true client area rectangle to exclude borders and titlebars."""
@@ -150,7 +208,7 @@ class WindowsCapturer(BaseCapturer):
 
             # Refresh window handle if missing or invalid
             if not self.hwnd or not win32gui.IsWindow(self.hwnd):
-                self.hwnd = self.find_window(self.target_title)
+                self.hwnd = self.find_window(self.target_title, self.target_process)
                 if not self.hwnd:
                     time.sleep(0.5)
                     continue

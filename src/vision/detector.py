@@ -56,7 +56,21 @@ class OnnxYoloDetector:
             if len(input_shape) == 4 and isinstance(input_shape[2], int) and isinstance(input_shape[3], int):
                 self.input_size = (input_shape[3], input_shape[2])
 
-            logger.info(f"Loaded ONNX model: {self.model_path} with providers: {self.session.get_providers()}")
+            # Dynamically parse class names from ONNX custom metadata if present
+            meta = self.session.get_modelmeta()
+            if meta and meta.custom_metadata_map:
+                import ast
+                names_raw = meta.custom_metadata_map.get("names")
+                if names_raw:
+                    try:
+                        names_dict = ast.literal_eval(names_raw)
+                        if isinstance(names_dict, dict):
+                            max_id = max(names_dict.keys())
+                            self.class_names = [names_dict.get(i, f"cls_{i}") for i in range(max_id + 1)]
+                    except Exception as e:
+                        logger.debug(f"Failed to parse class names from metadata: {e}")
+
+            logger.info(f"Loaded ONNX model: {self.model_path} (classes: {self.class_names}) with providers: {self.session.get_providers()}")
         except Exception as e:
             logger.error(f"Failed to initialize ONNX Runtime session: {e}")
             self.session = None
@@ -164,11 +178,18 @@ class OnnxYoloDetector:
         center_screen_x = orig_w // 2
         center_screen_y = orig_h // 2
 
+        target_classes = config.get("vision.detection.target_classes", None)
+
         for i in indices:
             idx = int(i) if isinstance(i, (int, np.integer)) else int(i[0])
             x, y, w, h = boxes[idx]
             cid = class_ids[idx]
             cname = self.class_names[cid] if cid < len(self.class_names) else f"cls_{cid}"
+            
+            # Optional class filtering
+            if target_classes and cname not in target_classes:
+                continue
+
             cx = x + w // 2
             cy = y + h // 2
             dist = float(np.hypot(cx - center_screen_x, cy - center_screen_y))

@@ -7,9 +7,13 @@
 system:
   language: "auto"                  # "auto" (detect from OS), "zh_CN", "zh_TW", "en_US"
 
+# Active Target Profile (profiles in config/profiles/<active_profile>.yaml)
+active_profile: "classic_cn"        # "classic_cn" (当前怀旧服) 或 "mscw" (10月6日正式服)
+
 # Target Game Window Configuration
 window:
-  title: "MapleStory Worlds"         # Default window title
+  title: "MapleStory Worlds"         # Default window title (e.g. "MapleStory Worlds", "冒险岛怀旧服")
+  process: "Maplestory_Classic"      # Executable process name without .exe (supports dual-mode detection)
   match_mode: "contains"            # "exact" or "contains"
   width: 1280                       # Target window working width
   height: 720                       # Target window working height

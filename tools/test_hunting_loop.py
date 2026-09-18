@@ -1,0 +1,401 @@
+"""
+MSAP Full Autonomous Patrol, Dynamic Hunting & Safety Closed-Loop Diagnostic Tool.
+Connects:
+- ScreenCapturer (Maplestory_Classic.exe, 1366x768)
+- MinimapTracker (Minimap yellow diamond tracking)
+- HealthBarReader (HP/MP bar monitor)
+- OnnxYoloDetector (Real-time mob detection & dynamic hunting hook)
+- Routine Navigation (Platform patrol) + Beginner CommandBook (Attack / Loot)
+- Live HUD OpenCV Monitor with PiP Minimap
+"""
+
+from __future__ import annotations
+import argparse
+import ctypes
+import logging
+import math
+import os
+import sys
+import threading
+import time
+from typing import List, Optional, Tuple
+import cv2
+import numpy as np
+
+# Ensure project root in sys.path
+PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if PROJECT_ROOT not in sys.path:
+    sys.path.insert(0, PROJECT_ROOT)
+
+from src.capture.windows import WindowsCapturer
+from src.combat.loader import CommandBookLoader
+from src.core.config import config
+from src.core.context import context, DetectionBox
+from src.input.humanizer import Humanizer
+from src.input.windows import WindowsDirectInput
+from src.navigation.routine import Routine
+from src.vision.detector import OnnxYoloDetector
+from src.vision.health import HealthBarReader
+from src.vision.minimap import MinimapTracker
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(message)s",
+    handlers=[logging.StreamHandler(sys.stdout)],
+)
+logger = logging.getLogger("MSAP.Test.HuntingLoop")
+
+g_running = True
+g_current_action = "初始化..."
+g_fps = 0.0
+g_frame_lock = threading.Lock()
+g_latest_frame: Optional[np.ndarray] = None
+g_latest_mobs: List[DetectionBox] = []
+g_player_pos: Optional[Tuple[float, float]] = None
+g_hp: float = 100.0
+g_mp: float = 100.0
+
+
+def activate_window(hwnd: int) -> bool:
+    """Ensure target game window has foreground input focus."""
+    if not hwnd or not ctypes.windll.user32.IsWindow(hwnd):
+        return False
+    user32 = ctypes.windll.user32
+    try:
+        if user32.IsIconic(hwnd):
+            user32.ShowWindow(hwnd, 9)
+        cur_tid = ctypes.windll.kernel32.GetCurrentThreadId()
+        target_tid = user32.GetWindowThreadProcessId(hwnd, None)
+        if cur_tid != target_tid:
+            user32.AttachThreadInput(cur_tid, target_tid, True)
+            user32.SetForegroundWindow(hwnd)
+            user32.SetFocus(hwnd)
+            user32.AttachThreadInput(cur_tid, target_tid, False)
+        else:
+            user32.SetForegroundWindow(hwnd)
+            user32.SetFocus(hwnd)
+        return True
+    except Exception as e:
+        logger.debug(f"Focus error: {e}")
+        return False
+
+
+def vision_worker(capturer: WindowsCapturer, hwnd: int) -> None:
+    """Continuous high-speed capture and perception pipeline."""
+    global g_running, g_latest_frame, g_latest_mobs, g_player_pos, g_hp, g_mp, g_fps
+    import mss
+
+    rect = capturer.get_window_rect(hwnd)
+    if not rect:
+        logger.error("Could not obtain window client rect.")
+        g_running = False
+        return
+
+    tracker = MinimapTracker()
+    health_reader = HealthBarReader()
+    detector = OnnxYoloDetector()
+
+    frame_count = 0
+    start_t = time.time()
+
+    with mss.mss() as sct:
+        while g_running:
+            loop_start = time.perf_counter()
+            cur_rect = capturer.get_window_rect(hwnd)
+            if cur_rect:
+                rect = cur_rect
+
+            try:
+                screenshot = sct.grab(rect)
+                frame = np.array(screenshot, dtype=np.uint8)
+                bgr = cv2.cvtColor(frame, cv2.COLOR_BGRA2BGR)
+
+                # 1. Track Minimap Player Position
+                pos, _ = tracker.update(bgr)
+
+                # 2. Track Health Bars
+                hp_val, mp_val, _ = health_reader.analyze(bgr)
+
+                # 3. Detect Monsters (every 2 frames to save CPU)
+                if frame_count % 2 == 0:
+                    mobs = detector.detect(bgr)
+                else:
+                    mobs = g_latest_mobs
+
+                with g_frame_lock:
+                    g_latest_frame = bgr
+                    g_player_pos = pos
+                    g_hp = hp_val
+                    g_mp = mp_val
+                    g_latest_mobs = mobs
+
+                frame_count += 1
+                elapsed = time.time() - start_t
+                if elapsed >= 1.0:
+                    g_fps = frame_count / elapsed
+                    frame_count = 0
+                    start_t = time.time()
+
+            except Exception as e:
+                logger.error(f"Vision error: {e}")
+                time.sleep(0.05)
+
+            sleep_dur = 0.033 - (time.perf_counter() - loop_start)
+            if sleep_dur > 0:
+                time.sleep(sleep_dur)
+
+
+def patrol_and_combat_worker(
+    input_ctrl: WindowsDirectInput,
+    hwnd: int,
+    routine: Routine,
+    cb: any
+) -> None:
+    """Autonomous navigation loop with dynamic hunting and health protection."""
+    global g_running, g_current_action
+
+    time.sleep(1.0)
+    # Countdown 3s
+    for sec in range(3, 0, -1):
+        if not g_running:
+            return
+        g_current_action = f"准备就绪 (倒计时 {sec} 秒，置顶游戏中...)"
+        activate_window(hwnd)
+        time.sleep(1.0)
+
+    activate_window(hwnd)
+    logger.info(">>> 启动全自主巡航与动态打怪闭环 <<<")
+
+    patrol_points = [38.0, 55.0]  # Left and right boundary X on minimap
+    target_idx = 0
+
+    while g_running:
+        activate_window(hwnd)
+
+        # 1. Safety Check: Emergency HP Drink
+        with g_frame_lock:
+            cur_hp = g_hp
+            cur_mobs = list(g_latest_mobs)
+            cur_pos = g_player_pos
+
+        if cur_hp < 70.0:
+            g_current_action = f"【安全守护】HP告急 ({cur_hp:.0f}%) -> 紧急补药 (PageDown)!"
+            logger.warning(g_current_action)
+            input_ctrl.press("page down", down_time=0.06)
+            time.sleep(0.5)
+            continue
+
+        # 2. Dynamic Hunting Hook: Check if nearby mob detected
+        # Game center is roughly (1366//2, 768//2) = (683, 384)
+        screen_center_x = 683
+        screen_center_y = 384
+        nearby_mob = None
+
+        for mob in cur_mobs:
+            if mob.class_name == "mob" and mob.confidence >= 0.40:
+                dx = mob.center[0] - screen_center_x
+                dy = mob.center[1] - screen_center_y
+                # If mob is on same vertical elevation (+/- 80px) and within reach (+/- 350px)
+                if abs(dy) < 90 and abs(dx) < 380:
+                    nearby_mob = (mob, dx)
+                    break
+
+        if nearby_mob:
+            mob_box, dx = nearby_mob
+            attack_dir = "right" if dx > 0 else "left"
+            g_current_action = f"【动态猎杀】发现视距内怪物 (dx={dx:+.0f}) -> 朝向 {attack_dir} 挥刀攻击!"
+            logger.info(g_current_action)
+
+            # Turn towards monster
+            input_ctrl.press(attack_dir, down_time=0.05)
+            time.sleep(0.08)
+
+            # Swing weapon 2 times
+            cb.commands["attack"].execute()
+            time.sleep(0.35)
+            cb.commands["attack"].execute()
+            time.sleep(0.4)
+
+            # Loot dropped items
+            cb.commands["loot"].execute()
+            time.sleep(0.2)
+            continue
+
+        # 3. Waypoint Navigation
+        target_x = patrol_points[target_idx]
+        if cur_pos is not None:
+            px, py = cur_pos
+            diff = target_x - px
+
+            if abs(diff) <= 2.5:
+                # Reached waypoint
+                g_current_action = f"【到达路点】达到 X={target_x:.1f}，挥刀清理周围并转向"
+                logger.info(g_current_action)
+                input_ctrl.release_all()
+                cb.commands["attack"].execute()
+                time.sleep(0.3)
+                cb.commands["loot"].execute()
+                time.sleep(0.2)
+                target_idx = (target_idx + 1) % len(patrol_points)
+                time.sleep(0.5)
+                continue
+
+            move_key = "right" if diff > 0 else "left"
+            g_current_action = f"【巡航走位】目标 X={target_x:.1f} (当前={px:.1f}) -> 向 {move_key} 移动"
+            input_ctrl.key_down(move_key)
+            time.sleep(0.2)
+        else:
+            # Fallback blind patrol if minimap dot momentarily masked
+            move_key = "right" if target_idx == 1 else "left"
+            g_current_action = f"【盲巡航】向 {move_key} 匀速巡航"
+            input_ctrl.key_down(move_key)
+            time.sleep(1.0)
+            input_ctrl.key_up(move_key)
+            target_idx = (target_idx + 1) % len(patrol_points)
+            time.sleep(0.3)
+
+    input_ctrl.release_all()
+
+
+def draw_live_hud(
+    frame: np.ndarray,
+    action_text: str,
+    fps: float,
+    player_pos: Optional[Tuple[float, float]],
+    hp: float,
+    mp: float,
+    mobs: List[DetectionBox]
+) -> np.ndarray:
+    """Render rich monitor view with HUD and bounding boxes."""
+    h, w = frame.shape[:2]
+    disp_w = 1024
+    disp_h = int(h * (disp_w / w))
+    img = cv2.resize(frame, (disp_w, disp_h), interpolation=cv2.INTER_LINEAR)
+    scale = disp_w / w
+
+    # Draw detected mobs
+    for m in mobs:
+        if m.class_name == "mob":
+            color = (0, 255, 0)
+        elif m.class_name == "npc":
+            color = (255, 200, 0)
+        else:
+            color = (0, 200, 255)
+
+        x1, y1, x2, y2 = [int(v * scale) for v in m.bbox]
+        cv2.rectangle(img, (x1, y1), (x2, y2), color, 2)
+        label = f"{m.class_name} {m.confidence:.2f}"
+        cv2.putText(img, label, (x1, max(15, y1 - 6)), cv2.FONT_HERSHEY_SIMPLEX, 0.45, color, 1, cv2.LINE_AA)
+
+    # Top overlay banner
+    overlay = img.copy()
+    cv2.rectangle(overlay, (0, 0), (disp_w, 65), (18, 22, 28), -1)
+    cv2.addWeighted(overlay, 0.8, img, 0.2, 0, img)
+
+    # Stats: Title, FPS, HP, MP, Pos
+    pos_str = f"({player_pos[0]:.1f}, {player_pos[1]:.1f})" if player_pos else "Searching"
+    cv2.putText(img, "MSAP Autonomous Hunting & Patrol Monitor", (12, 22), cv2.FONT_HERSHEY_DUPLEX, 0.6, (0, 220, 255), 1, cv2.LINE_AA)
+    cv2.putText(img, f"FPS: {fps:4.1f} | HP: {hp:3.0f}% | MP: {mp:3.0f}% | Pos: {pos_str}", (disp_w - 450, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 128), 1, cv2.LINE_AA)
+
+    # Action Status
+    act_color = (255, 255, 255)
+    if "猎杀" in action_text:
+        act_color = (0, 140, 255)
+    elif "安全" in action_text:
+        act_color = (0, 50, 255)
+    elif "巡航" in action_text:
+        act_color = (0, 255, 200)
+
+    cv2.putText(img, f"Action: {action_text}", (12, 48), cv2.FONT_HERSHEY_SIMPLEX, 0.52, act_color, 1, cv2.LINE_AA)
+
+    # Bottom exit hint
+    cv2.putText(img, "Press [q] or [ESC] to Exit", (disp_w - 200, disp_h - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (160, 160, 160), 1, cv2.LINE_AA)
+    return img
+
+
+def main() -> None:
+    global g_running
+
+    print("=" * 68)
+    print("🍁 MSAP Autonomous Patrol & Dynamic Hunting Closed-Loop Tool")
+    print("=" * 68)
+
+    capturer = WindowsCapturer(target_title=config.get("window.title"), target_process=config.get("window.process"))
+    hwnd = capturer.find_window(title_query=config.get("window.title"), process_query=config.get("window.process"))
+
+    if not hwnd:
+        print("❌ 未检测到游戏窗口！请确认游戏已打开。")
+        sys.exit(1)
+
+    print(f"✅ 已成功锁定目标窗口: HWND={hwnd}")
+
+    input_ctrl = WindowsDirectInput()
+
+    # Load Beginner CommandBook & Routine
+    cb = CommandBookLoader.load("resources/command_books/beginner.py", input_controller=input_ctrl)
+    if not cb:
+        print("❌ 无法加载 beginner.py 技能书")
+        sys.exit(1)
+
+    routine = Routine("snail_hunting_ground")
+    routine.load_csv("resources/routines/snail_hunting_ground.csv", cb)
+    print(f"✅ 已加载技能书 '{cb.name}' 与巡航脚本 '{routine.name}' ({len(routine)} 指令)")
+
+    # 1. Start Vision Pipeline Thread
+    vis_thread = threading.Thread(target=vision_worker, args=(capturer, hwnd), name="VisThread", daemon=True)
+    vis_thread.start()
+
+    # Wait for initial frames
+    print("正在连接视觉感知链路并加载 YOLOv8 检测模型...")
+    for _ in range(50):
+        with g_frame_lock:
+            if g_latest_frame is not None:
+                break
+        time.sleep(0.1)
+
+    print("✅ 视觉与小地图雷达已锁定，正在建立实机展示窗口...")
+
+    # 2. Start Autonomous Patrol & Hunting Thread
+    action_thread = threading.Thread(
+        target=patrol_and_combat_worker,
+        args=(input_ctrl, hwnd, routine, cb),
+        name="PatrolThread",
+        daemon=True
+    )
+    action_thread.start()
+
+    # 3. Main GUI OpenCV Mirror
+    win_name = "MSAP Autonomous Patrol & Hunting Monitor"
+    cv2.namedWindow(win_name, cv2.WINDOW_AUTOSIZE)
+
+    try:
+        while g_running:
+            with g_frame_lock:
+                frame = g_latest_frame.copy() if g_latest_frame is not None else None
+                act = g_current_action
+                fps = g_fps
+                pos = g_player_pos
+                hp = g_hp
+                mp = g_mp
+                mobs = list(g_latest_mobs)
+
+            if frame is not None:
+                disp = draw_live_hud(frame, act, fps, pos, hp, mp, mobs)
+                cv2.imshow(win_name, disp)
+
+            key = cv2.waitKey(20) & 0xFF
+            if key in [ord("q"), ord("Q"), 27]:
+                print("\n[!] 用户请求停止自治测试。")
+                break
+
+    except KeyboardInterrupt:
+        print("\n[!] 中断信号退出。")
+    finally:
+        g_running = False
+        input_ctrl.release_all()
+        cv2.destroyAllWindows()
+        print("\n[✓] 自治闭环测试已安全结束，所有按键已释放。")
+
+
+if __name__ == "__main__":
+    main()

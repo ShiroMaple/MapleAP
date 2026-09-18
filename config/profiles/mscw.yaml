@@ -1,0 +1,35 @@
+# ==============================================================================
+# MSAP Profile: MapleStory Classic Worlds (MSCW / 10月6日正式服)
+# Resolution: 1280 x 720
+# ==============================================================================
+
+profile_name: "mscw"
+description: "MapleStory Classic Worlds (MSCW, 1280x720 / Unity)"
+
+# Target Game Window Configuration
+window:
+  title: "MapleStory Worlds"
+  process: "MapleStory Worlds"
+  match_mode: "contains"
+  width: 1280
+  height: 720
+  auto_focus: true
+
+# Visual Perception & Template Assets
+vision:
+  templates_dir: "assets/templates/mscw"
+  minimap:
+    auto_detect: true
+    manual_bounds: [10, 35, 200, 150]
+    player_marker_mode: "auto"
+  health_bar:
+    enabled: true
+    hp_box: [0.38, 0.95, 0.12, 0.02]
+    mp_box: [0.51, 0.95, 0.12, 0.02]
+    exp_box: [0.05, 0.98, 0.90, 0.01]
+  detection:
+    enabled: true
+    model_path: "assets/models/mob_yolov8n.onnx"
+    confidence_threshold: 0.55
+    iou_threshold: 0.45
+    target_classes: ["mob"]

@@ -1,0 +1,49 @@
+# ==============================================================================
+# MSAP Profile: 中国冒险岛怀旧服 (Maplestory_Classic Unity 客户端)
+# Resolution: 1366 x 768
+# ==============================================================================
+
+profile_name: "classic_cn"
+description: "中国冒险岛怀旧服 (Maplestory_Classic.exe, 1366x768)"
+
+# Target Game Window Configuration
+window:
+  title: "冒险岛怀旧服"
+  process: "Maplestory_Classic"
+  match_mode: "contains"
+  width: 1366
+  height: 768
+  auto_focus: true
+
+# Visual Perception & Template Assets
+vision:
+  templates_dir: "assets/templates/classic_cn"
+  minimap:
+    auto_detect: true
+    # Exact fallback bounds for 1366x768: [x, y, w, h] of the inner map canvas
+    manual_bounds: [10, 70, 116, 97]
+    player_marker_mode: "hsv_yellow"
+    # HSV thresholds for yellow diamond player dot
+    player_hsv:
+      h_min: 20
+      h_max: 38
+      s_min: 160
+      s_max: 255
+      v_min: 190
+      v_max: 255
+  health_bar:
+    enabled: true
+    # Exact pixel boxes on 1366x768: [x, y, w, h]
+    hp_box_px: [466, 747, 165, 16]
+    mp_box_px: [634, 747, 165, 16]
+    exp_box_px: [802, 747, 165, 16]
+    # Relative ratios [x_ratio, y_ratio, w_ratio, h_ratio]
+    hp_box: [0.341, 0.973, 0.121, 0.021]
+    mp_box: [0.464, 0.973, 0.121, 0.021]
+    exp_box: [0.587, 0.973, 0.121, 0.021]
+  detection:
+    enabled: true
+    model_path: "assets/models/mob_yolov8n.onnx"
+    confidence_threshold: 0.45
+    iou_threshold: 0.45
+    target_classes: ["mob"]           # Filter detections to only target classes

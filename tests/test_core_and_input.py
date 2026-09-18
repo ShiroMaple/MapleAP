@@ -13,8 +13,17 @@ from src.input import create_input_controller
 
 def test_config_manager():
     cfg = ConfigManager()
+    assert cfg.get("active_profile") in ("classic_cn", "mscw")
+    
+    # Test switching to mscw profile
+    cfg.switch_profile("mscw")
     assert cfg.get("window.title") == "MapleStory Worlds"
     assert cfg.get("keybindings.attack") == "ctrl"
+    
+    # Test switching to classic_cn profile
+    cfg.switch_profile("classic_cn")
+    assert cfg.get("active_profile") == "classic_cn"
+    assert cfg.get("window.process") == "Maplestory_Classic"
     
     # Test setting values with dot-notation
     cfg.set("custom.test_key", 12345)

@@ -1,0 +1,12 @@
+# Routine for Rainbow Island - Snail Hunting Ground I
+# Platform left-right patrol with attack & loot actions
+label,start
+point,38,122,adjust=False
+attack
+loot
+wait,0.4
+point,55,122,adjust=False
+attack
+loot
+wait,0.4
+jump,start

@@ -23,12 +23,24 @@ class MinimapTracker:
         self.minimap_rect: Optional[Tuple[int, int, int, int]] = None  # (x, y, w, h)
         self.calibrated: bool = False
 
-        # Load templates
-        self.tl_template = self._load_template("assets/templates/minimap_tl_template.png")
-        self.br_template = self._load_template("assets/templates/minimap_br_template.png")
-        self.player_template = self._load_template("assets/templates/player_template.png")
-        self.rune_template = self._load_template("assets/templates/rune_template.png")
-        self.other_template = self._load_template("assets/templates/other_template.png")
+        # Load templates with profile directory priority
+        self.reload_templates()
+
+    def reload_templates(self) -> None:
+        """Load templates respecting the current active profile's template directory."""
+        templates_dir = config.get("vision.templates_dir", "assets/templates")
+        
+        def resolve_path(filename: str) -> str:
+            specific = os.path.join(templates_dir, filename)
+            if os.path.exists(specific):
+                return specific
+            return os.path.join("assets/templates", filename)
+
+        self.tl_template = self._load_template(resolve_path("minimap_tl_template.png"))
+        self.br_template = self._load_template(resolve_path("minimap_br_template.png"))
+        self.player_template = self._load_template(resolve_path("player_template.png"))
+        self.rune_template = self._load_template(resolve_path("rune_template.png"))
+        self.other_template = self._load_template(resolve_path("other_template.png"))
 
     def _load_template(self, path: str) -> Optional[np.ndarray]:
         if os.path.exists(path):
@@ -136,11 +148,17 @@ class MinimapTracker:
 
         # Fallback: Color-based detection of player dot (typically bright yellow dot in MapleStory)
         hsv = cv2.cvtColor(minimap, cv2.COLOR_BGR2HSV)
-        mask = cv2.inRange(hsv, (20, 180, 180), (35, 255, 255))
+        h_min = config.get("vision.minimap.player_hsv.h_min", 20)
+        h_max = config.get("vision.minimap.player_hsv.h_max", 38)
+        s_min = config.get("vision.minimap.player_hsv.s_min", 160)
+        s_max = config.get("vision.minimap.player_hsv.s_max", 255)
+        v_min = config.get("vision.minimap.player_hsv.v_min", 180)
+        v_max = config.get("vision.minimap.player_hsv.v_max", 255)
+        mask = cv2.inRange(hsv, (h_min, s_min, v_min), (h_max, s_max, v_max))
         contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
         for cnt in contours:
             area = cv2.contourArea(cnt)
-            if 4 <= area <= 50:
+            if 3 <= area <= 65:
                 M = cv2.moments(cnt)
                 if M["m00"] > 0:
                     cx = M["m10"] / M["m00"]

@@ -38,9 +38,13 @@ Thumbs.db
 ehthumbs.db
 desktop.ini
 
-# Logs and runtime outputs
+# Logs and runtime output# Logs
 logs/
 *.log
+
+# User local config override
+config/config_user.yaml
+
 captures/
 screenshots/
 

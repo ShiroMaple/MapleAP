@@ -11,6 +11,7 @@ import numpy as np
 
 from src.core.config import config
 from src.core.context import context
+from src.core.paths import resolve_resource_path
 from src.input.base import BaseInput
 
 logger = logging.getLogger("MSAP.Safety.Session")
@@ -41,7 +42,10 @@ class SessionManager:
             "assets/templates/legacy/auth/login_button_cn.png",
             "assets/templates/legacy/auth/login_button_eng.png",
         ]
-        for p in candidate_paths:
+        for raw_p in candidate_paths:
+            if not raw_p:
+                continue
+            p = resolve_resource_path(raw_p)
             if p and os.path.exists(p):
                 self.login_template = cv2.imread(p, cv2.IMREAD_COLOR)
                 if "legacy" in p:

@@ -26,6 +26,12 @@ class Watchdog:
         if not context.is_running or context.is_paused:
             return False
 
+        mode = str(config.get("navigation.patrol_mode", "generic")).strip().lower()
+        if mode == "off" or not config.get("safety.watchdog.enabled", True):
+            context.is_stuck = False
+            context.last_move_time = time.time()
+            return False
+
         threshold = config.get("navigation.stuck_threshold_seconds", 5.0)
         elapsed = time.time() - context.last_move_time
 
@@ -38,6 +44,19 @@ class Watchdog:
 
         return False
 
+    def _pick_recovery_direction(self) -> str:
+        """Prefer walking toward the active Routine target X; fallback randomly when unknown."""
+        routine = getattr(context, "routine", None)
+        if routine is not None and len(routine) > 0:
+            idx = getattr(routine, "index", 0)
+            if 0 <= idx < len(routine):
+                elem = routine[idx]
+                if hasattr(elem, "x"):
+                    dx = float(elem.x) - float(context.player_pos[0])
+                    if abs(dx) > 0.5:
+                        return "right" if dx > 0 else "left"
+        return random.choice(["left", "right"])
+
     def _recover(self) -> None:
         if not self.input_ctrl:
             return
@@ -46,13 +65,21 @@ class Watchdog:
         self.input_ctrl.release_all()
         time.sleep(0.1)
 
-        # 2. Random jump in an escape direction
-        dir_key = random.choice(["left", "right"])
-        jump_key = config.get("keybindings.jump", "alt")
+        # 2. Safe flat walk pull-back using active Profile keys (jump only if explicitly allowed)
+        direction = self._pick_recovery_direction()
+        dir_key = str(config.get(f"keybindings.{direction}", direction))
+        allow_jump = bool(config.get("navigation.watchdog_allow_jump", False))
 
         self.input_ctrl.key_down(dir_key)
-        self.input_ctrl.press(jump_key)
-        time.sleep(0.2)
-        self.input_ctrl.press(jump_key)
-        self.input_ctrl.key_up(dir_key)
-        time.sleep(0.3)
+        try:
+            if allow_jump:
+                jump_key = str(config.get("keybindings.jump", "alt"))
+                self.input_ctrl.press(jump_key)
+                time.sleep(0.2)
+            else:
+                time.sleep(0.28)
+        finally:
+            self.input_ctrl.key_up(dir_key)
+
+        context.set_facing(direction)
+        time.sleep(0.15)

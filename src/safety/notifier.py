@@ -10,14 +10,14 @@ from typing import Optional
 
 from src.core.config import config
 from src.core.context import context
-from src.core.event_bus import event_bus, StrangerDetectedEvent, RuneStateEvent
+from src.core.event_bus import event_bus, LieDetectorDetectedEvent, StrangerDetectedEvent, RuneStateEvent
 from src.input.base import BaseInput
 
 logger = logging.getLogger("MSAP.Safety.Notifier")
 
 
 class Notifier:
-    """Monitors hazardous events (strangers, elite monsters, runes) and applies anti-detection policies."""
+    """Monitors hazardous events (strangers, lie detectors, runes) and applies anti-detection policies."""
 
     def __init__(self, input_controller: Optional[BaseInput] = None) -> None:
         self.input_ctrl = input_controller
@@ -27,6 +27,7 @@ class Notifier:
         # Subscribe to events
         event_bus.subscribe(StrangerDetectedEvent, self._on_stranger_detected)
         event_bus.subscribe(RuneStateEvent, self._on_rune_event)
+        event_bus.subscribe(LieDetectorDetectedEvent, self._on_lie_detector_event)
 
     def _on_stranger_detected(self, event: StrangerDetectedEvent) -> None:
         now = time.time()
@@ -60,6 +61,12 @@ class Notifier:
             if config.get("safety.player_alert.alert_sound", True):
                 self._play_alert_sound(freq=1200)
 
+    def _on_lie_detector_event(self, event: LieDetectorDetectedEvent) -> None:
+        if event.state == "detected":
+            logger.warning(
+                f"Lie Detector alert active (source={event.source}, conf={event.confidence:.2f})!"
+            )
+
     def _play_alert_sound(self, freq: int = 800) -> None:
         try:
             if sys.platform == "win32":
@@ -69,13 +76,18 @@ class Notifier:
             pass
 
     def change_channel(self) -> None:
-        """Simulate channel change sequence (Esc -> Up -> Enter -> Right/Left -> Enter)."""
+        """Simulate channel change sequence via configured hotkey or system menu fallback."""
         if not self.input_ctrl:
             return
         logger.info("Executing change_channel sequence...")
-        self.input_ctrl.press("escape", down_time=0.1)
-        time.sleep(0.3)
-        self.input_ctrl.press("enter", down_time=0.1)
+        if config.get("safety.player_alert.use_channel_hotkey", True):
+            channel_key = str(config.get("keybindings.channel", ","))
+            self.input_ctrl.press(channel_key, down_time=0.08)
+        else:
+            menu_key = str(config.get("keybindings.menu", "escape"))
+            self.input_ctrl.press(menu_key, down_time=0.1)
+            time.sleep(0.3)
+            self.input_ctrl.press("enter", down_time=0.1)
         time.sleep(0.3)
         self.input_ctrl.press("right", down_time=0.08)
         time.sleep(0.2)

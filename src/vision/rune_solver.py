@@ -14,6 +14,7 @@ import numpy as np
 from src.core.config import config
 from src.core.context import context
 from src.core.event_bus import event_bus, RuneStateEvent
+from src.core.paths import resolve_resource_dirs
 from src.input.base import BaseInput
 
 logger = logging.getLogger("MSAP.Vision.RuneSolver")
@@ -36,16 +37,22 @@ class RuneSolver:
     def _load_templates(self) -> None:
         from src.core.config import config
         templates_dir = config.get("vision.templates_dir", "")
-        profile_rune_dir = os.path.join(templates_dir, "rune") if templates_dir else ""
-        legacy_rune_dir = "assets/templates/legacy/rune"
+        profile_rune_dirs = resolve_resource_dirs(os.path.join(templates_dir, "rune")) if templates_dir else []
+        legacy_rune_dirs = resolve_resource_dirs("assets/templates/legacy/rune")
 
-        template_dir = profile_rune_dir if (profile_rune_dir and os.path.exists(profile_rune_dir)) else legacy_rune_dir
-        if template_dir == legacy_rune_dir and os.path.exists(legacy_rune_dir):
-            logger.warning(f"Profile rune templates not found, using legacy fallback from: {legacy_rune_dir}")
+        template_dir = ""
+        if profile_rune_dirs:
+            template_dir = profile_rune_dirs[0]
+        elif legacy_rune_dirs:
+            template_dir = legacy_rune_dirs[0]
+            logger.warning(f"Profile rune templates not found, using legacy fallback from: {template_dir}")
+
+        if not template_dir:
+            return
 
         for direction in ["left", "right", "up", "down"]:
             pattern = os.path.join(template_dir, f"arrow_{direction}_*.png")
-            files = glob.glob(pattern)
+            files = sorted(glob.glob(pattern))
             for f in files:
                 img = cv2.imread(f, cv2.IMREAD_COLOR)
                 if img is not None:
@@ -145,9 +152,11 @@ class RuneSolver:
             return False
 
         logger.info(f"Typing rune sequence: {solution}")
+        use_movement_keys = bool(config.get("safety.rune_solver.use_movement_keybindings", False))
         time.sleep(0.3)
         for arrow in solution:
-            self.input_ctrl.press(arrow, down_time=0.1)
+            key = str(config.get(f"keybindings.{arrow}", arrow)) if use_movement_keys else arrow
+            self.input_ctrl.press(key, down_time=0.1)
             time.sleep(0.18)
 
         time.sleep(0.5)

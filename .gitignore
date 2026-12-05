@@ -38,12 +38,9 @@ Thumbs.db
 ehthumbs.db
 desktop.ini
 
-# Logs and runtime output# Logs
+# Logs and runtime output
 logs/
 *.log
-
-# User local config override
-config/config_user.yaml
 
 captures/
 screenshots/
@@ -55,3 +52,11 @@ reference/
 # 2. User-specific runtime configuration (protect local overrides and secrets)
 config/config_user.yaml
 config/*_user.yaml
+
+# 3. Packaged executables & auto-generated build specs
+release/
+packaging/*.spec
+packaging/*_version.txt
+
+# 4. Runtime auto-scanned minimap topology cache
+config/maps/

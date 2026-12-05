@@ -2,9 +2,12 @@
 Qt application launcher with dark theme styling.
 """
 
+import os
 import sys
+from src.core.paths import resolve_resource_path
 from src.gui.main_window import MainWindow
-from src.gui.qt_compat import QApplication, QColor, QFont, QPalette
+from src.gui.qt_compat import QApplication, QIcon
+from src.gui.theme import apply_dark_theme
 
 
 def launch_gui() -> int:
@@ -13,27 +16,14 @@ def launch_gui() -> int:
     if not app:
         app = QApplication(sys.argv)
 
-    app.setStyle("Fusion")
+    app.setApplicationName("MSAP")
+    app.setApplicationVersion("v0.1.0")
+    app.setOrganizationName("SRMP")
+    icon_path = resolve_resource_path("resources/icons/MSAP.ico")
+    if os.path.exists(icon_path):
+        app.setWindowIcon(QIcon(icon_path))
 
-    # Dark Theme Palette
-    palette = QPalette()
-    palette.setColor(QPalette.ColorRole.Window, QColor(24, 26, 31))
-    palette.setColor(QPalette.ColorRole.WindowText, QColor(220, 225, 230))
-    palette.setColor(QPalette.ColorRole.Base, QColor(18, 20, 24))
-    palette.setColor(QPalette.ColorRole.AlternateBase, QColor(28, 30, 36))
-    palette.setColor(QPalette.ColorRole.ToolTipBase, QColor(255, 255, 255))
-    palette.setColor(QPalette.ColorRole.ToolTipText, QColor(255, 255, 255))
-    palette.setColor(QPalette.ColorRole.Text, QColor(220, 225, 230))
-    palette.setColor(QPalette.ColorRole.Button, QColor(36, 40, 48))
-    palette.setColor(QPalette.ColorRole.ButtonText, QColor(220, 225, 230))
-    palette.setColor(QPalette.ColorRole.BrightText, QColor(255, 60, 60))
-    palette.setColor(QPalette.ColorRole.Highlight, QColor(50, 110, 180))
-    palette.setColor(QPalette.ColorRole.HighlightedText, QColor(255, 255, 255))
-    app.setPalette(palette)
-
-    # Standard typography
-    font = QFont("Segoe UI", 10)
-    app.setFont(font)
+    apply_dark_theme(app)
 
     window = MainWindow()
     window.show()

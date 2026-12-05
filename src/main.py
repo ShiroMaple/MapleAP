@@ -10,25 +10,27 @@ import os
 import sys
 import time
 
-# Ensure project root is in sys.path
-PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-if PROJECT_ROOT not in sys.path:
-    sys.path.insert(0, PROJECT_ROOT)
+if getattr(sys, "frozen", False):
+    _RUNTIME_ROOT = os.path.dirname(os.path.abspath(sys.executable))
+    _BUNDLE_ROOT = os.path.abspath(getattr(sys, "_MEIPASS", _RUNTIME_ROOT))
+    for _p in (_RUNTIME_ROOT, _BUNDLE_ROOT):
+        if _p not in sys.path:
+            sys.path.insert(0, _p)
+else:
+    PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if PROJECT_ROOT not in sys.path:
+        sys.path.insert(0, PROJECT_ROOT)
 
-# Configure Logging
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-    handlers=[logging.StreamHandler(sys.stdout)],
+from src.core.app_bootstrap import (
+    bootstrap_sys_paths,
+    configure_app_logging,
+    install_gui_excepthook,
+    require_windows_admin_or_exit,
+    show_fatal_dialog,
 )
+from src.core.paths import resolve_resource_path
+
 logger = logging.getLogger("MSAP")
-
-
-if sys.platform == "win32":
-    try:
-        sys.stdout.reconfigure(encoding="utf-8")
-    except Exception:
-        pass
 
 
 def run_diagnostics() -> None:
@@ -52,7 +54,8 @@ def run_diagnostics() -> None:
         print(f"⚠️ Game Window '{target_title}' not currently detected (launch game to test live capture)")
 
     # 3. ONNX Model
-    model_path = config.get("vision.detection.model_path", "assets/models/mob_yolov8n.onnx")
+    model_cfg = config.get("vision.detection.model_path", "assets/models/mob_yolov8n.onnx")
+    model_path = resolve_resource_path(model_cfg)
     if os.path.exists(model_path):
         import onnxruntime as ort
         size_mb = os.path.getsize(model_path) / (1024 * 1024)
@@ -70,14 +73,14 @@ def run_diagnostics() -> None:
     # 5. Routine and CommandBook
     from src.combat.loader import CommandBookLoader
     from src.navigation.routine import Routine
-    cb = CommandBookLoader.load("resources/command_books/default.py")
+    cb = CommandBookLoader.load(resolve_resource_path("resources/command_books/default.py"))
     if cb:
         print(f"✅ Default CommandBook: {cb.name} ({len(cb.commands)} commands)")
     else:
         print("❌ Default CommandBook failed to load")
 
     r = Routine()
-    if r.load_csv("resources/routines/sample.csv"):
+    if r.load_csv(resolve_resource_path("resources/routines/sample.csv")):
         print(f"✅ Sample Routine: {r.name} ({len(r)} components)")
     else:
         print("❌ Sample Routine failed to load")
@@ -101,9 +104,9 @@ def run_cli_mode(routine_path: str | None, job_name: str | None) -> None:
         engine.load_job("default")
 
     if routine_path:
-        engine.load_routine(routine_path)
+        engine.load_routine(resolve_resource_path(routine_path))
     else:
-        engine.load_routine("resources/routines/sample.csv")
+        engine.load_routine(resolve_resource_path("resources/routines/sample.csv"))
 
     def on_press(key):
         try:
@@ -142,7 +145,10 @@ def run_cli_mode(routine_path: str | None, job_name: str | None) -> None:
         engine.stop()
 
 
-def main() -> None:
+def main() -> int:
+    bootstrap_sys_paths()
+    log_path = configure_app_logging("msap.log")
+
     parser = argparse.ArgumentParser(description="MSAP (MapleStoryAutoPilot): Automation Framework for MapleStory Worlds (Unity)")
     parser.add_argument("--no-gui", action="store_true", help="Launch in headless terminal CLI mode")
     parser.add_argument("--test", action="store_true", help="Run system diagnostics and verify dependencies")
@@ -153,14 +159,35 @@ def main() -> None:
 
     if args.test:
         run_diagnostics()
-        sys.exit(0)
+        return 0
+
+    denied_msg = (
+        "MSAP 主程序需要以管理员权限运行，以确保后台键鼠控制、热键监听及窗口捕获在游戏客户端中正常生效。\n"
+        "请在系统 UAC 提示中选择「是」，或右键程序选择「以管理员身份运行」。"
+    )
+    elev_code = require_windows_admin_or_exit("MSAP", denied_msg, logger, allow_dialog=not args.no_gui)
+    if elev_code is not None:
+        return elev_code
 
     if args.no_gui:
         run_cli_mode(args.routine, args.job)
-    else:
+        return 0
+
+    install_gui_excepthook("MSAP", log_path, logger)
+    try:
         from src.gui.app import launch_gui
-        sys.exit(launch_gui())
+        return int(launch_gui())
+    except Exception as exc:
+        import traceback
+
+        formatted = traceback.format_exc()
+        logger.critical(f"Fatal error in MSAP main():\n{formatted}")
+        show_fatal_dialog(
+            "MSAP 启动失败",
+            f"启动失败，日志路径：\n{log_path}\n\n{type(exc).__name__}: {exc}",
+        )
+        return 1
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

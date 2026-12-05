@@ -7,23 +7,31 @@ from src.core.config import config
 
 
 class Key:
-    """Default key mapping class for this job."""
-    ATTACK = "ctrl"
-    SKILL_1 = "1"
-    SKILL_2 = "2"
-    BUFF_1 = "3"
+    """Dynamic key mapping lookup for this job (resolves active Profile at execution time)."""
+
+    CONFIG_MAP = {
+        "attack": ("keybindings.attack", "ctrl"),
+        "skill_1": ("keybindings.skill_1", "1"),
+        "skill_2": ("keybindings.skill_2", "2"),
+        "buff_1": ("keybindings.buff_1", "3"),
+    }
+
+    @classmethod
+    def resolve(cls, name: str, default: str = "") -> str:
+        path, fallback = cls.CONFIG_MAP.get(name.lower(), (f"keybindings.{name.lower()}", default))
+        return str(config.get(path, fallback))
 
 
 class Attack(Command):
     def execute(self) -> None:
         if self.input_ctrl:
-            self.input_ctrl.press(Key.ATTACK)
+            self.input_ctrl.press(Key.resolve("attack", "ctrl"))
 
 
 class Skill1(Command):
     def execute(self) -> None:
         if self.input_ctrl:
-            self.input_ctrl.press(Key.SKILL_1)
+            self.input_ctrl.press(Key.resolve("skill_1", "1"))
 
 
 class JobBuff(Buff):
@@ -32,4 +40,4 @@ class JobBuff(Buff):
 
     def cast_buffs(self) -> None:
         if self.input_ctrl:
-            self.input_ctrl.press(Key.BUFF_1)
+            self.input_ctrl.press(Key.resolve("buff_1", "3"))

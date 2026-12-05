@@ -24,9 +24,9 @@ vision:
     player_marker_mode: "auto"
   health_bar:
     enabled: true
-    hp_box: [0.38, 0.95, 0.12, 0.02]
-    mp_box: [0.51, 0.95, 0.12, 0.02]
-    exp_box: [0.05, 0.98, 0.90, 0.01]
+    hp_box: [0.367, 0.976, 0.078, 0.020]
+    mp_box: [0.446, 0.976, 0.079, 0.020]
+    exp_box: [0.526, 0.976, 0.078, 0.020]
   detection:
     enabled: true
     model_path: "assets/models/mob_yolov8n.onnx"

@@ -42,45 +42,154 @@ keybindings:
   
   # Combat & Interaction
   attack: "ctrl"
+  sub_attack: "c"                   # Secondary attack / finisher hotkey
   interact: "space"                 # Harvest / Rune interact / NPC
   loot: "z"
   potion_hp: "page down"
   potion_mp: "page up"
   feed_pet: "delete"
+  skill_1: "1"
+  skill_2: "2"
+  buff_1: "3"
+  ability: "s"                      # Character Stat window hotkey (overridden by profile/user)
+  channel: ","
+  menu: "escape"
   
   # System hotkeys
-  start_stop: "insert"              # Global hotkey to toggle bot on/off
+  capture_toggle: "f11"             # Global hotkey to toggle screen capture on/off
+  start_stop: "insert"              # Global hotkey to toggle bot run/pause
   reload_routine: "f6"              # Hotkey to reload current routine
   record_point: "f7"                # Hotkey to log current coordinates
+  record_rope: "f8"                 # Hotkey for two-point live rope calibration
+  trigger_buffs: "f8"               # Global hotkey (when game focused) to trigger all enabled buffs
 
 # Visual Perception & Tracking
 vision:
-  fps_limit: 30                     # Max perception frame rate
+  fps_limit: 30                     # Capture loop max frame rate
+  perception_fps_limit: 15          # Max CPU perception rate (clamped [5, 60] FPS)
   minimap:
     auto_detect: true               # Auto locate minimap borders using templates
     manual_bounds: [10, 35, 200, 150] # [x, y, w, h] fallback
     player_marker_mode: "auto"      # "party_bar", "nametag", or "template"
+    redetect_interval_sec: 0.45     # Corner & map-title recheck interval for dynamic map switches
+    map_cache_dir: "config/maps"    # Profile-scoped local cache directory for minimap platforms/slopes
+    map_scan_settle_frames: 2       # Clean frames to wait on new map entry before one-shot scan
+  camera:
+    pixels_per_minimap_px: 16.0     # Horizontal/vertical world scale per minimap pixel
+    player_screen_y_ratio: 0.54     # Default vertical anchor ratio when bounds unavailable
+    minimap_content_bounds: null    # Optional [x, y, w, h] inside minimap crop
   health_bar:
     enabled: true
     # Relative coordinates [x_ratio, y_ratio, w_ratio, h_ratio] on game window
     hp_box: [0.38, 0.95, 0.12, 0.02]
     mp_box: [0.51, 0.95, 0.12, 0.02]
     exp_box: [0.05, 0.98, 0.90, 0.01]
+    ocr_interval_sec: 5.0           # Background fallback OCR interval for exact HUD HP/MP/EXP values
+    ocr_min_change_interval_sec: 2.5 # Minimum cooldown between change-triggered HUD OCR refreshes
+    text_strip_height_ratio: 0.028  # Normalized height above HUD bars used to OCR exact numbers
   detection:
     enabled: true
     model_path: "assets/models/mob_yolov8n.onnx"
+    cpu_threads: 3                  # ONNX Runtime CPU intra-op threads (capping avoids multi-core thrashing)
     confidence_threshold: 0.55
+    far_confidence_threshold: 0.60        # Confidence threshold for outer/far-zone detections
+    partition_enabled: true               # Player-centered near/far spatial ROI partitioning
+    near_roi_width_px: 760                # Near-zone crop width around player (@ 1080p reference)
+    near_roi_height_px: 420               # Near-zone crop height around player (@ 1080p reference)
+    far_scan_interval_frames: 5           # Outer-zone alternating scan cadence (at most 1 YOLO pass/frame)
+    candidate_confidence_threshold: 0.25  # Floor for debug raw candidates & tracking continuation
+    hysteresis_enabled: true              # Prevent frame-to-frame blinking on low-res ONNX inference
+    track_keep_confidence: 0.30           # Continuation threshold for matched active mob tracks
+    track_max_missed_frames: 1            # Brief ghosting buffer across transient missed frames
+    debug_log_all_candidates: false       # Retain all low-threshold raw YOLO candidates in Debug Mode logs
     iou_threshold: 0.45
     device: "auto"                  # "auto", "cpu", "directml", "cuda"
+  stat_checker:
+    ocr_cpu_threads: 2              # RapidOCR CPU intra-op threads
+    detail_keywords: ["DETAIL"]
+    speed_keywords: ["SPEED", "移动速度", "移速"]
+    jump_keywords: ["JUMP", "跳跃力", "跳跃"]
+    row_tolerance_px: 18
+    panel_open_delay_ms: 350
+    detail_click_delay_ms: 320
+    stat_key: ""                    # Optional override; empty falls back to keybindings.ability
+  player_tracker:
+    enabled: true                   # Prefer direct nameplate tracking before minimap camera fallback
+    character_name: ""              # Optional IGN override (empty = auto-read bottom HUD via OCR)
+    hud_name_box: [0.25, 0.93, 0.14, 0.07]  # Normalized [x, y, w, h] of bottom HUD IGN area
+    torso_offset_px: 48.0           # Upward offset from nameplate top edge to torso/weapon center (@ 1080p)
+    reference_frame_height: 1080    # Reference capture height for scaling torso_offset_px & search radius
+    match_threshold: 0.68           # Grayscale nameplate template matching threshold
+    search_radius_px: 260           # Local ROI half-window around previous nameplate position (@ 1080p)
+    hud_ocr_retry_sec: 3.0          # Minimum interval between async HUD IGN OCR retries
+    global_rescan_interval_sec: 0.35 # Minimum cooldown between expensive full-frame nameplate scans
+    facing_detection_enabled: true  # Enable online mirror-template visual facing detection
+    facing_min_confidence: 0.03     # Minimum mirror-score margin to confirm visual left/right facing
+
+# Physics Scaling Baseline (100% Speed / 100% Jump baseline calibration modifiers)
+physics:
+  speed_scale_exponent: 1.0         # Exponent applied to (effective_speed_pct / 100.0)
+  jump_scale_exponent: 1.0          # Exponent applied to (effective_jump_pct / 100.0)
+
+# Combat Reach & Dynamic Engagement
+combat:
+  active_job: "beginner"
+  buffs_enabled: true               # Enable automatic periodic CommandBook & scheduled buff casting
+  buff_scheduler:
+    pre_cast_sec: 2.0               # Re-cast buff this many seconds before duration expires (when duration > pre_cast + 0.5)
+    cast_interval_ms: 800           # Minimum spacing (ms) between consecutive scheduled buff casts
+    focus_delay_ms: 1000            # Continuous focus duration (ms) required on target window before buff/guard keys activate
+    entries: []                     # Profile-scoped timed buff list [{id, name, duration_sec, cooldown_sec, hotkey, enabled, preset_key, speed_bonus, jump_bonus}]
+  attack_reach_x: 135.0             # Edge-to-edge horizontal weapon/skill reach (px)
+  attack_reach_up: 90.0             # Upward vertical reach from player center (px)
+  attack_reach_down: 55.0           # Downward vertical reach from player center (px)
+  facing_deadzone_px: 3.0           # Tight deadzone before forcing pre-attack direction turn
+  turn_before_attack_delay_ms: 45   # Post-turn settle delay (ms) before firing attack after side flip
+  attack_cooldown_sec: 0.45         # Minimum interval between automated attacks
+  jump_throw:
+    hotkey: ""                      # Bound manual Jump-Throw trigger hotkey (empty = manual hook disabled; output uses keybindings.attack)
+    attack_delay_ms: 25             # Instant delay (ms) after Jump key_down before pressing Attack/Throw
+    repeat_interval_ms: 620         # Continuous hold-to-repeat cadence (ms) when holding the Jump-Throw hotkey
+  max_stationary_attacks: 4         # Max consecutive attacks in place before continuing patrol
+  unresponsive_mob_max_hits: 2      # Ignore stationary X target after N attacks without HP bar or movement
+  unresponsive_mob_ignore_sec: 8.0  # Cooldown (s) for blacklisted stationary false-mob clusters
+  character_stats:
+    base_speed_pct: 100.0           # Unbuffed baseline Speed (%) checked from CHARACTER STAT
+    base_jump_pct: 100.0            # Unbuffed baseline Jump (%) checked from CHARACTER STAT
+    max_speed_pct: 140.0            # Maximum effective Speed cap (%) under buffs
+    max_jump_pct: 123.0             # Maximum effective Jump cap (%) under buffs
+  finisher:
+    enabled: false                  # Enable sub-attack finisher when mob HP <= threshold or after N hits
+    hp_threshold_pct: 25.0          # Switch to sub_attack when overhead mob HP bar <= 25%
+    after_primary_hits: 2           # Fallback: switch to sub_attack after N primary hits without bar
+  auto_loot:
+    enabled: false                  # Enable dual-mode periodic + YOLO item auto-pickup
+    interval_sec: 1.8               # Periodic sweep loot key tap interval while cruising/idle (s)
+    yolo_seek_enabled: true         # Walk toward same-platform YOLO-detected `item` drops on foot
+    max_seek_distance_px: 320.0     # Max horizontal screen distance (px) to detour for an item drop
+    pickup_reach_x_px: 48.0         # Horizontal foot reach (px) considered directly lootable
+    burst_taps: 3                   # Number of loot key taps when standing over a detected item drop
+  jobs: {}                          # Per-job overrides (reach, features) saved cleanly here
 
 # Navigation & Path Planning
 navigation:
+  patrol_mode: "generic"            # Mutually exclusive patrol mode: "generic", "routine", or "off" (assist-only)
   move_tolerance: 3.5               # Position tolerance in minimap pixels
   adjust_tolerance: 1.5             # Fine-tune position tolerance
   record_layout: true               # Auto learn map topology with QuadTree
   stuck_threshold_seconds: 5.0      # Duration before declaring character stuck
   enable_dynamic_hunting: true      # Allow deviating to attack nearby mobs
-  max_hunt_deviation_pixels: 30     # Max deviation distance from route
+  max_hunt_deviation_pixels: 250    # Legacy distance cap (secondary to reach check)
+  single_platform_mode: true        # Restrict patrol to flat walking (blocks climb/down/jump)
+  use_jump_for_horizontal: false    # Default to flat-platform walking to avoid accidental falls
+  single_platform_guard: true       # Auto-pause safely if player drops off target platform without rope
+  platform_drop_tolerance: 16.0     # Vertical drop threshold (minimap px) triggering platform guard
+  watchdog_allow_jump: false        # Avoid blind double-jumps during unstuck recovery unless enabled
+  generic_patrol:
+    cliff_margin_px: 3.5            # Safety margin before detected minimap platform edge (minimap px)
+    slope_tolerance_px: 3           # Vertical slope/step tolerance along minimap platform scan (px)
+    same_platform_y_tolerance_px: 65.0  # Vertical height band (@ 1080p) for approaching visible mobs
+    adapt_on_drop: true             # Re-anchor to lower platform cleanly after unintended drop
 
 # Safety & Autonomous Safeguards
 safety:
@@ -89,20 +198,30 @@ safety:
     sound_feedback: true            # Audio beeps on pause/resume/terminate
     pause_hotkey: "f9"              # Global hotkey to toggle pause/resume
     terminate_hotkey: "f10"         # Global hotkey to terminate immediately
+  watchdog:
+    enabled: true                   # Enable stuck detection and safe unstuck recovery
   health_monitor:
     enabled: true
+    hp_enabled: true                # Independent toggle for auto HP potion
+    mp_enabled: true                # Independent toggle for auto MP potion
     hp_threshold: 65                # Drink HP potion when <= 65%
     mp_threshold: 40                # Drink MP potion when <= 40%
-    cooldown_seconds: 0.6           # Potion drinking cooldown
+    cooldown_seconds: 1.0           # Minimum potion drinking cooldown (seconds)
   rune_solver:
-    enabled: true
+    enabled: false                  # Legacy retail Rune arrow solver (disabled by default for Classic Worlds)
     auto_navigate_to_rune: true
+    use_movement_keybindings: false # Map rune arrows through profile keybindings when true
     timeout_seconds: 60
+  lie_detector:
+    enabled: true                   # Enable Anti-Bot Lie Detector safeguard (awaiting MSCW template capture)
+    pause_on_detect: true           # Immediately release keys & pause automation awaiting manual solving
+    alert_sound: true               # Play urgent beep alarm when Lie Detector challenge triggers
   player_alert:
     enabled: true
     alert_sound: true               # Play alert sound when stranger enters
     stage_fright: true              # Mimic human mistakes if others are present
     auto_change_channel: false      # Auto change channel if stranger stays > 30s
+    use_channel_hotkey: true        # Use keybindings.channel instead of raw menu UI
     stranger_stay_timeout: 30
   session:
     auto_reconnect: true            # Auto detect disconnect popup and reconnect

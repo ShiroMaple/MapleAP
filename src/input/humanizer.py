@@ -30,6 +30,17 @@ class Humanizer:
         return max(min_val, min(max_val, val))
 
     @staticmethod
+    def get_precise_duration(base_seconds: float, max_jitter_seconds: float = 0.004) -> float:
+        """
+        Sub-frame micro-randomization for physics-critical combos (e.g. jump timing, rope grab).
+        Keeps timing deterministic within +/- ~0.25 frame while avoiding robotic exact repeats.
+        """
+        if not config.get("input.humanizer.enabled", True) or max_jitter_seconds <= 0:
+            return max(0.005, base_seconds)
+        jitter = random.uniform(-max_jitter_seconds, max_jitter_seconds)
+        return max(0.005, base_seconds + jitter)
+
+    @staticmethod
     def sleep_action_interval(base_interval: float | None = None) -> None:
         """Sleep for a randomized interval between consecutive actions."""
         if not config.get("input.humanizer.enabled", True):

@@ -44,6 +44,14 @@ class RuneStateEvent(Event):
 
 
 @dataclass
+class LieDetectorDetectedEvent(Event):
+    """Fired when an anti-bot Lie Detector challenge is detected or cleared."""
+    state: str = "detected"  # "detected", "cleared"
+    source: str = "unconfigured"
+    confidence: float = 0.0
+
+
+@dataclass
 class StrangerDetectedEvent(Event):
     """Fired when another player is detected in the map."""
     stranger_count: int = 0
@@ -52,8 +60,9 @@ class StrangerDetectedEvent(Event):
 
 @dataclass
 class BotStatusChangedEvent(Event):
-    """Fired when the bot starts, pauses, stops, or changes routine step."""
+    """Fired when the bot starts, pauses, stops, changes capture state, or updates step."""
     is_running: bool = False
+    is_capturing: bool = False
     routine_name: str = ""
     current_step: int = 0
     status_text: str = ""

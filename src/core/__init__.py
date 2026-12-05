@@ -8,6 +8,7 @@ from src.core.event_bus import (
     PlayerMovedEvent,
     HealthChangedEvent,
     RuneStateEvent,
+    LieDetectorDetectedEvent,
     StrangerDetectedEvent,
     BotStatusChangedEvent,
 )
@@ -23,6 +24,7 @@ __all__ = [
     "PlayerMovedEvent",
     "HealthChangedEvent",
     "RuneStateEvent",
+    "LieDetectorDetectedEvent",
     "StrangerDetectedEvent",
     "BotStatusChangedEvent",
     "AppContext",

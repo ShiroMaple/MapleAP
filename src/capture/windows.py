@@ -4,10 +4,12 @@ High-performance Windows screen capture using Win32 API and MSS.
 
 from __future__ import annotations
 import ctypes
+from ctypes import wintypes
 import logging
+import os
 import threading
 import time
-from typing import Dict, Optional
+from typing import Dict, List, Optional, Set, Tuple
 import cv2
 import mss
 import numpy as np
@@ -15,6 +17,14 @@ import win32con
 import win32gui
 
 from src.capture.base import BaseCapturer
+from src.capture.win32_window import (
+    attach_default_desktop as _attach_default_desktop,
+    compute_window_area as _compute_window_area,
+    find_game_window_hwnd,
+    get_pids_by_name as _get_pids_by_name,
+    is_msap_own_title as _is_msap_own_title,
+    safe_enum_windows as _safe_enum_windows,
+)
 from src.core.context import context
 
 logger = logging.getLogger("MSAP.Capture.Windows")
@@ -38,84 +48,27 @@ class WindowsCapturer(BaseCapturer):
         self.hwnd: Optional[int] = None
         self._thread: Optional[threading.Thread] = None
         self._sct: Optional[mss.mss] = None
+        self._use_print_window: Optional[bool] = None  # Auto-probed: True when PrintWindow works (faster & occlusion-proof)
 
     @staticmethod
     def _attach_default_desktop() -> None:
         """Ensure current thread is attached to the interactive Default desktop."""
-        try:
-            hdesk = ctypes.windll.user32.OpenDesktopW("Default", 0, False, 0x10000000)
-            if hdesk:
-                ctypes.windll.user32.SetThreadDesktop(hdesk)
-        except Exception:
-            pass
+        _attach_default_desktop()
+
+    @staticmethod
+    def _compute_window_area(hwnd: int) -> int:
+        """Compute client area (or restored placement area if minimized)."""
+        return _compute_window_area(hwnd)
 
     def find_window(self, title_query: str = "", process_query: str = "") -> Optional[int]:
         """
-        Find top-level game window by matching title substring or process executable name.
-        Supports dual-mode locking.
+        Find top-level game window by matching process executable name or title substring.
+        Uses native Win32 Toolhelp32 + ctypes EnumWindows (zero subprocess overhead).
         """
-        self._attach_default_desktop()
-        query_title = (title_query or self.target_title or "").strip()
-        query_proc = (process_query or self.target_process or "").strip().lower()
-        if query_proc.endswith(".exe"):
-            query_proc = query_proc[:-4]
-
-        # 1. First attempt: match by process name if specified
-        if query_proc:
-            try:
-                import win32process
-                import subprocess
-
-                # Retrieve all PIDs matching target process name
-                ps_cmd = f"Get-Process -Name '{query_proc}' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Id"
-                output = subprocess.check_output(["powershell", "-NoProfile", "-Command", ps_cmd], text=True).strip()
-                pids = {int(p) for p in output.split() if p.isdigit()}
-
-                if pids:
-                    proc_candidates = []
-
-                    def enum_proc_handler(hwnd, extra):
-                        if win32gui.IsWindowVisible(hwnd) and not win32gui.IsIconic(hwnd):
-                            _, pid = win32process.GetWindowThreadProcessId(hwnd)
-                            if pid in pids:
-                                cr = win32gui.GetClientRect(hwnd)
-                                # Filter out zero-size or invisible utility windows (IME, tooltips)
-                                if cr[2] > 200 and cr[3] > 200:
-                                    title = win32gui.GetWindowText(hwnd)
-                                    proc_candidates.append((hwnd, title, cr[2] * cr[3]))
-                        return True
-
-                    win32gui.EnumWindows(enum_proc_handler, None)
-                    if proc_candidates:
-                        # Pick the candidate with largest client area (main game viewport)
-                        proc_candidates.sort(key=lambda x: x[2], reverse=True)
-                        best_hwnd, best_title, _ = proc_candidates[0]
-                        logger.info(f"Attached to process '{query_proc}' window: '{best_title}' (HWND: {best_hwnd})")
-                        return best_hwnd
-            except Exception as e:
-                logger.debug(f"Process-based window search error: {e}")
-
-        # 2. Second attempt: match by window title query
-        if query_title:
-            title_candidates = []
-
-            def enum_title_handler(hwnd, extra):
-                if win32gui.IsWindowVisible(hwnd):
-                    title = win32gui.GetWindowText(hwnd)
-                    if title and query_title.lower() in title.lower():
-                        cr = win32gui.GetClientRect(hwnd)
-                        title_candidates.append((hwnd, title, cr[2] * cr[3]))
-                return True
-
-            win32gui.EnumWindows(enum_title_handler, None)
-            if title_candidates:
-                title_candidates.sort(key=lambda x: x[2], reverse=True)
-                hwnd, title, _ = title_candidates[0]
-                logger.info(f"Attached to title '{query_title}' window: '{title}' (HWND: {hwnd})")
-                return hwnd
-
-        logger.debug(f"No window found matching title='{query_title}', process='{query_proc}'")
-        return None
+        return find_game_window_hwnd(
+            title_query=title_query or self.target_title,
+            process_query=process_query or self.target_process,
+        )
 
     def get_window_rect(self, hwnd: int) -> Optional[Dict[str, int]]:
         """Get the true client area rectangle to exclude borders and titlebars."""
@@ -149,34 +102,111 @@ class WindowsCapturer(BaseCapturer):
             return None
 
     def focus_window(self, hwnd: int) -> bool:
-        """Activate and bring window to the front."""
+        """Activate and bring window to the front reliably across threads."""
         if not hwnd or not win32gui.IsWindow(hwnd):
             return False
+        user32 = ctypes.windll.user32
         try:
-            if win32gui.IsIconic(hwnd):
-                win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
-            win32gui.SetForegroundWindow(hwnd)
-            return True
+            if user32.IsIconic(hwnd):
+                user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+            cur_tid = ctypes.windll.kernel32.GetCurrentThreadId()
+            target_tid = user32.GetWindowThreadProcessId(hwnd, None)
+            if cur_tid != target_tid:
+                user32.AttachThreadInput(cur_tid, target_tid, True)
+                user32.SetForegroundWindow(hwnd)
+                user32.SetFocus(hwnd)
+                user32.AttachThreadInput(cur_tid, target_tid, False)
+            else:
+                user32.SetForegroundWindow(hwnd)
+                user32.SetFocus(hwnd)
+            return user32.GetForegroundWindow() == hwnd
         except Exception as e:
             logger.debug(f"Could not focus window {hwnd}: {e}")
             return False
 
-    def grab_frame(self) -> Optional[np.ndarray]:
-        """Grab a single frame using MSS from the cached window geometry."""
-        if not self.hwnd or not self.window_info:
-            return None
+    def _grab_print_window(self, hwnd: int, width: int, height: int) -> Optional[np.ndarray]:
+        """Grab client frame via Win32 PrintWindow (supports partially occluded windows)."""
+        import win32ui
 
+        hdc_win = None
+        mfc_dc = None
+        save_dc = None
+        bmp = None
+        try:
+            hdc_win = win32gui.GetWindowDC(hwnd)
+            if not hdc_win:
+                return None
+            mfc_dc = win32ui.CreateDCFromHandle(hdc_win)
+            save_dc = mfc_dc.CreateCompatibleDC()
+            bmp = win32ui.CreateBitmap()
+            bmp.CreateCompatibleBitmap(mfc_dc, width, height)
+            save_dc.SelectObject(bmp)
+
+            # PW_CLIENTONLY(1) | PW_RENDERFULLCONTENT(2) = 3
+            res = ctypes.windll.user32.PrintWindow(hwnd, save_dc.GetSafeHdc(), 3)
+            if not res:
+                return None
+            bits = bmp.GetBitmapBits(True)
+            bgra = np.frombuffer(bits, dtype=np.uint8).reshape((height, width, 4))
+            return np.ascontiguousarray(bgra[:, :, :3])
+        except Exception as e:
+            logger.debug(f"PrintWindow capture error: {e}")
+            return None
+        finally:
+            try:
+                if bmp is not None:
+                    win32gui.DeleteObject(bmp.GetHandle())
+            except Exception:
+                pass
+            for dc in (save_dc, mfc_dc):
+                if dc is not None:
+                    try:
+                        dc.DeleteDC()
+                    except Exception:
+                        pass
+            if hdc_win:
+                try:
+                    win32gui.ReleaseDC(hwnd, hdc_win)
+                except Exception:
+                    pass
+
+    def _grab_mss(self, rect: Dict[str, int]) -> Optional[np.ndarray]:
+        """Grab desktop region via MSS as fallback."""
         if self._sct is None:
             self._sct = mss.mss()
-
         try:
-            screenshot = self._sct.grab(self.window_info)
+            screenshot = self._sct.grab(rect)
             frame = np.array(screenshot, dtype=np.uint8)
-            # Convert BGRA to BGR
             return cv2.cvtColor(frame, cv2.COLOR_BGRA2BGR)
         except Exception as e:
             logger.error(f"MSS capture failed: {e}")
             return None
+
+    def grab_frame(self) -> Optional[np.ndarray]:
+        """Grab a single frame, preferring fast/occlusion-safe PrintWindow when supported."""
+        if not self.hwnd or not self.window_info:
+            return None
+
+        w = self.window_info.get("width", 0)
+        h = self.window_info.get("height", 0)
+        if w <= 0 or h <= 0:
+            return None
+
+        if self._use_print_window is None:
+            pw_frame = self._grab_print_window(self.hwnd, w, h)
+            if pw_frame is not None and float(pw_frame.std()) > 3.0:
+                self._use_print_window = True
+                logger.info("Capture backend selected: PrintWindow (occlusion-proof, high speed)")
+                return pw_frame
+            self._use_print_window = False
+            logger.info("Capture backend selected: MSS (desktop region)")
+
+        if self._use_print_window:
+            pw_frame = self._grab_print_window(self.hwnd, w, h)
+            if pw_frame is not None:
+                return pw_frame
+
+        return self._grab_mss(self.window_info)
 
     def start(self) -> None:
         """Start background capture loop."""
@@ -202,12 +232,12 @@ class WindowsCapturer(BaseCapturer):
 
     def _capture_loop(self) -> None:
         """Internal background loop running at specified FPS."""
-        self._sct = mss.mss()
         while self.is_running:
             start_t = time.perf_counter()
 
             # Refresh window handle if missing or invalid
             if not self.hwnd or not win32gui.IsWindow(self.hwnd):
+                self._use_print_window = None
                 self.hwnd = self.find_window(self.target_title, self.target_process)
                 if not self.hwnd:
                     time.sleep(0.5)
@@ -220,14 +250,11 @@ class WindowsCapturer(BaseCapturer):
                 continue
 
             self.window_info = rect
-            try:
-                screenshot = self._sct.grab(self.window_info)
-                frame = np.array(screenshot, dtype=np.uint8)
-                bgr = cv2.cvtColor(frame, cv2.COLOR_BGRA2BGR)
+            bgr = self.grab_frame()
+            if bgr is not None:
                 context.update_frame(bgr, self.window_info)
-            except Exception as e:
-                logger.error(f"Error in capture loop: {e}")
-                time.sleep(0.1)
+            else:
+                time.sleep(0.05)
 
             elapsed = time.perf_counter() - start_t
             sleep_time = self.frame_delay - elapsed

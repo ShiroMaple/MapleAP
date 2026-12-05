@@ -15,6 +15,7 @@ import yaml
 
 from src.core.config import config
 from src.core.event_bus import Event, event_bus
+from src.core.paths import resolve_resource_dirs
 
 logger = logging.getLogger("MSAP.I18n")
 
@@ -44,18 +45,23 @@ class I18nManager:
         self.init_language()
 
     def _load_all_dictionaries(self) -> None:
-        """Load all YAML translation files in resources/i18n/."""
-        pattern = os.path.join(self.I18N_DIR, "*.yaml")
-        for file_path in glob.glob(pattern):
-            code = os.path.splitext(os.path.basename(file_path))[0]
-            try:
-                with open(file_path, "r", encoding="utf-8") as f:
-                    data = yaml.safe_load(f)
-                    if isinstance(data, dict):
-                        self._translations[code] = data
-                        logger.debug(f"Loaded i18n dictionary for '{code}'")
-            except Exception as e:
-                logger.error(f"Failed to load i18n dictionary from {file_path}: {e}")
+        """Load all YAML translation files across bundled and external resources/i18n directories."""
+        search_dirs = resolve_resource_dirs(self.I18N_DIR)
+        if not search_dirs:
+            search_dirs = [self.I18N_DIR]
+        # Load bundled fallback first so external overrides beside the executable win cleanly
+        for i18n_dir in reversed(search_dirs):
+            pattern = os.path.join(i18n_dir, "*.yaml")
+            for file_path in glob.glob(pattern):
+                code = os.path.splitext(os.path.basename(file_path))[0]
+                try:
+                    with open(file_path, "r", encoding="utf-8") as f:
+                        data = yaml.safe_load(f)
+                        if isinstance(data, dict):
+                            self._translations[code] = data
+                            logger.debug(f"Loaded i18n dictionary for '{code}'")
+                except Exception as e:
+                    logger.error(f"Failed to load i18n dictionary from {file_path}: {e}")
 
     def detect_system_language(self) -> str:
         """Detect OS locale language code (zh_CN, zh_TW, or en_US)."""
@@ -118,10 +124,10 @@ class I18nManager:
         event_bus.publish(LanguageChangedEvent(lang_code))
         return True
 
-    def tr(self, key_path: str, **kwargs) -> str:
+    def tr(self, key_path: str, **kwargs) -> Any:
         """
         Translate a dot-separated key, with fallback to en_US and then key itself.
-        Example: tr("buttons.start") or tr("status.running", detail="hunting")
+        Preserves list/dict structures (e.g. table headers) instead of stringifying them.
         """
         # 1. Try current language
         res = self._lookup(self.current_language, key_path)
@@ -137,11 +143,13 @@ class I18nManager:
         if res is None:
             return key_path
 
-        if kwargs:
+        if isinstance(res, str) and kwargs:
             try:
                 return res.format(**kwargs)
             except Exception:
                 return res
+        if isinstance(res, (list, dict)):
+            return res
         return str(res)
 
     def _lookup(self, lang: str, key_path: str) -> Optional[Any]:

@@ -114,7 +114,7 @@ def vision_worker(capturer: WindowsCapturer, hwnd: int) -> None:
     frame_count = 0
     start_t = time.time()
 
-    with mss.mss() as sct:
+    with mss.MSS() as sct:
         while g_running:
             loop_start = time.perf_counter()
             cur_rect = capturer.get_window_rect(hwnd)
@@ -167,6 +167,8 @@ def patrol_and_combat_worker(
     routine: Routine,
     cb: any,
     guard: FocusGuard,
+    job_mode: str = "melee",
+    attack_range: float = 75.0,
 ) -> None:
     """Autonomous navigation loop with dynamic hunting and health protection."""
     global g_running, g_current_action
@@ -181,7 +183,7 @@ def patrol_and_combat_worker(
         time.sleep(1.0)
 
     activate_window(hwnd)
-    logger.info(">>> 启动全自主巡航与动态打怪闭环 <<<")
+    logger.info(f">>> 启动全自主巡航与动态打怪闭环 [模式: {job_mode}, 攻击射程: {attack_range:.0f}px] <<<")
 
     patrol_points = [38.0, 55.0]  # Left and right boundary X on minimap
     target_idx = 0
@@ -215,38 +217,59 @@ def patrol_and_combat_worker(
         # 2. Dynamic Hunting Hook: Check if nearby mob detected
         screen_center_x = 683
         screen_center_y = 384
-        nearby_mob = None
+        valid_mobs = []
 
         for mob in cur_mobs:
             if mob.class_name == "mob" and mob.confidence >= 0.40:
                 dx = mob.center[0] - screen_center_x
                 dy = mob.center[1] - screen_center_y
-                # If mob is on same vertical elevation (+/- 80px) and within reach (+/- 350px)
-                if abs(dy) < 90 and abs(dx) < 380:
-                    nearby_mob = (mob, dx)
-                    break
+                # If mob is on same vertical elevation (+/- 90px) and within radar reach (+/- 450px)
+                if abs(dy) < 90 and abs(dx) < 450:
+                    valid_mobs.append((mob, dx, dy))
 
-        if nearby_mob:
-            # Stop moving before attacking
-            input_ctrl.release_all()
-            mob_box, dx = nearby_mob
+        if valid_mobs:
+            # Target the horizontally closest mob
+            valid_mobs.sort(key=lambda x: abs(x[1]))
+            mob_box, dx, dy = valid_mobs[0]
             attack_dir = "right" if dx > 0 else "left"
-            g_current_action = f"【动态猎杀】发现视距内怪物 (dx={dx:+.0f}) -> 朝向 {attack_dir} 挥刀攻击!"
+            opp_dir = "left" if dx > 0 else "right"
+
+            # Check if within effective attack range
+            if abs(dx) > attack_range:
+                # Approach target: move closer
+                g_current_action = f"【索敌逼近】目标 dx={dx:+.0f}px (超出射程 {attack_range:.0f}px) -> 向 {attack_dir} 走位"
+                input_ctrl.key_up(opp_dir)
+                input_ctrl.key_down(attack_dir)
+                time.sleep(0.12)
+                continue
+
+            # Check if ranged class is too close (under min range, e.g. 50px)
+            if job_mode == "ranged" and abs(dx) < 50.0:
+                input_ctrl.release_all()
+                g_current_action = f"【远程拉扯】目标贴脸 (dx={dx:+.0f}px < 50px) -> 反向拉开身位"
+                logger.info(g_current_action)
+                input_ctrl.press(opp_dir, down_time=0.08)
+                time.sleep(0.12)
+                continue
+
+            # Within effective attack range: Execute attack combo!
+            input_ctrl.release_all()
+            g_current_action = f"【有效打击】进入射程 (dx={dx:+.0f}px <= {attack_range:.0f}px) -> 连招输出!"
             logger.info(g_current_action)
 
             # Turn towards monster
             input_ctrl.press(attack_dir, down_time=0.05)
-            time.sleep(0.08)
+            time.sleep(0.06)
 
-            # Swing weapon 2 times
+            # Swing weapon / cast skill
+            cb.execute("attack")
+            time.sleep(0.32)
             cb.execute("attack")
             time.sleep(0.35)
-            cb.execute("attack")
-            time.sleep(0.4)
 
             # Loot dropped items
             cb.execute("loot")
-            time.sleep(0.2)
+            time.sleep(0.15)
             continue
 
         # 3. Waypoint Navigation
@@ -311,6 +334,8 @@ def draw_live_hud(
     mp: float,
     mobs: List[DetectionBox],
     guard: Optional[FocusGuard] = None,
+    job_mode: str = "melee",
+    attack_range: float = 75.0,
 ) -> np.ndarray:
     """Render rich monitor view with HUD, bounding boxes, and safety pause banners."""
     h, w = frame.shape[:2]
@@ -357,7 +382,8 @@ def draw_live_hud(
 
     # 1. Header Title & Stats
     pos_str = f"({player_pos[0]:.1f}, {player_pos[1]:.1f})" if player_pos else "寻找中"
-    draw.text((12, 10), "🍁 MSAP 巡航与动态打怪闭环监视器", font=get_font(16), fill=(0, 220, 255))
+    mode_text = f"[{'近战贴身' if job_mode == 'melee' else '远程拉扯'} 射程:{attack_range:.0f}px]"
+    draw.text((12, 10), f"🍁 MSAP 巡航打怪监视器 {mode_text}", font=get_font(16), fill=(0, 220, 255))
     stats_text = f"FPS: {fps:4.1f} | HP: {hp:3.0f}% | MP: {mp:3.0f}% | 坐标: {pos_str}"
     draw.text((disp_w - 460, 12), stats_text, font=get_font(14), fill=(0, 255, 128))
 
@@ -389,8 +415,21 @@ def draw_live_hud(
 def main() -> None:
     global g_running
 
+    import argparse
+    parser = argparse.ArgumentParser(description="MSAP Autonomous Patrol & Dynamic Hunting Closed-Loop Tool")
+    parser.add_argument("--job-mode", choices=["melee", "ranged"], default="melee", help="职业战斗模式 (melee=近战贴身, ranged=远程远射)")
+    parser.add_argument("--attack-range", type=float, default=None, help="有效攻击距离/像素 (近战默认 75px, 远程默认 260px)")
+    args, _ = parser.parse_known_args()
+
+    job_mode = args.job_mode
+    if args.attack_range is not None:
+        attack_range = args.attack_range
+    else:
+        attack_range = 75.0 if job_mode == "melee" else 260.0
+
     print("=" * 68)
     print("🍁 MSAP Autonomous Patrol & Dynamic Hunting Closed-Loop Tool")
+    print(f"🎯 战斗策略配置: 职业模式={job_mode.upper()} | 有效攻击射程={attack_range:.0f}px")
     print("=" * 68)
 
     capturer = WindowsCapturer(target_title=config.get("window.title"), target_process=config.get("window.process"))
@@ -441,7 +480,7 @@ def main() -> None:
     # 2. Start Autonomous Patrol & Hunting Thread
     action_thread = threading.Thread(
         target=patrol_and_combat_worker,
-        args=(input_ctrl, hwnd, routine, cb, guard),
+        args=(input_ctrl, hwnd, routine, cb, guard, job_mode, attack_range),
         name="PatrolThread",
         daemon=True
     )
@@ -467,7 +506,7 @@ def main() -> None:
                 mobs = list(g_latest_mobs)
 
             if frame is not None:
-                disp = draw_live_hud(frame, act, fps, pos, hp, mp, mobs, guard=guard)
+                disp = draw_live_hud(frame, act, fps, pos, hp, mp, mobs, guard=guard, job_mode=job_mode, attack_range=attack_range)
                 cv2.imshow(win_name, disp)
 
             key = cv2.waitKey(20) & 0xFF

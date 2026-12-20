@@ -191,6 +191,8 @@ def main() -> int:
                 raise ValueError("Single-platform strategy not available for this profile")
             profile = config.raw
             warning = ProfileWarningStrategy(profile["safety"]["lie_detector"])
+            if "include_candidates" in profile["navigation"][MODE]:
+                profile["navigation"][MODE]["include_candidates"] = True
             pipe = PlatformCombat(profile, None, warning, 0, SimpleQueue())
             logger.info("Single-platform assets loaded: %s, %s poses", args.check_platform, len(pipe.probe.poses))
             return 0

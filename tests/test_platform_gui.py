@@ -12,7 +12,10 @@ from src.core.config import config
 from src.core.context import context
 from src.core.i18n import i18n, tr
 from src.engine import engine
-from src.gui.feature_toggles import is_single_platform_combat_available
+from src.gui.feature_toggles import (
+    is_single_platform_candidates_available,
+    is_single_platform_combat_available,
+)
 from src.gui.main_window import MainWindow
 from src.gui.qt_compat import QWidget, Qt
 from src.gui.theme import MIN_UI_FONT_PX, apply_dark_theme
@@ -361,6 +364,18 @@ def test_single_platform_small_window_layout_and_min_font(qapp, isolated_gui_env
         # Hint label fits inside window width
         assert window.lbl_single_platform_hint.width() <= window.width()
 
+        # Candidate templates checkbox fits inside its row container in zh_CN and en_US
+        cand_cb = panel.cb_include_candidates
+        cand_row = panel.include_candidates_row
+        assert cand_cb.isVisible() is True
+        assert cand_cb.geometry().right() <= cand_row.width()
+        i18n.set_language("en_US")
+        qapp.processEvents()
+        assert cand_cb.isVisible() is True
+        assert cand_cb.geometry().right() <= cand_row.width()
+        i18n.set_language("zh_CN")
+        qapp.processEvents()
+
         # Settings tab combo and wrapped hint remain visible and usable at compact window size
         window.tabs.setCurrentWidget(window.settings_widget)
         qapp.processEvents()
@@ -372,6 +387,7 @@ def test_single_platform_small_window_layout_and_min_font(qapp, isolated_gui_env
         # Every widget font & CSS font-size obeys the >=12px rule
         for widget in (
             panel.radio_mode_single_platform,
+            cand_cb,
             window.lbl_single_platform_hint,
             hint,
             combo,
@@ -383,5 +399,164 @@ def test_single_platform_small_window_layout_and_min_font(qapp, isolated_gui_env
                 assert f.pixelSize() >= MIN_UI_FONT_PX
             else:
                 assert f.pointSizeF() >= MIN_UI_FONT_PX * 0.75
+    finally:
+        window.close()
+
+
+def test_single_platform_include_candidates_gate_binding_and_persistence(qapp, isolated_gui_env, monkeypatch):
+    import yaml
+
+    sync_calls: list[bool] = []
+    monkeypatch.setattr(engine, "sync_runtime_toggles", lambda: sync_calls.append(True))
+
+    window = MainWindow()
+    window.show()
+    try:
+        panel = window.feature_panel
+        cb = panel.cb_include_candidates
+
+        # Supported profile defaults to false and checkbox stays hidden outside single_platform mode
+        assert is_single_platform_candidates_available() is True
+        assert config.get("navigation.single_platform.include_candidates") is False
+        assert cb.focusPolicy() == Qt.FocusPolicy.NoFocus
+        assert cb.isVisible() is False
+        assert cb.isChecked() is False
+
+        # Selecting single_platform shows & enables the checkbox with default unchecked
+        panel.radio_mode_single_platform.setChecked(True)
+        qapp.processEvents()
+        assert cb.isVisible() is True
+        assert cb.isEnabled() is True
+        assert cb.isChecked() is False
+        assert cb.text() == "启用未验证模板"
+        assert "navigation.single_platform.include_candidates" in cb.toolTip()
+
+        # Non-bool truthy values never check the box
+        for bad_val in (False, "false", "true", 1):
+            config.set("navigation.single_platform.include_candidates", bad_val)
+            panel.refresh_from_config()
+            assert cb.isChecked() is False
+
+        # Checking persists profile-scoped override and notifies engine
+        config.set("navigation.single_platform.include_candidates", False)
+        panel.refresh_from_config()
+        sync_calls.clear()
+        cb.setChecked(True)
+        qapp.processEvents()
+        assert config.get("navigation.single_platform.include_candidates") is True
+        assert sync_calls
+        saved = yaml.safe_load(isolated_gui_env.read_text(encoding="utf-8"))
+        assert saved["profile_overrides"]["mscw_classic"]["navigation"]["single_platform"]["include_candidates"] is True
+
+        # Mode switching hides checkbox outside single_platform while preserving the setting
+        panel.radio_mode_generic.setChecked(True)
+        qapp.processEvents()
+        assert cb.isVisible() is False
+        assert config.get("navigation.single_platform.include_candidates") is True
+
+        panel.radio_mode_single_platform.setChecked(True)
+        qapp.processEvents()
+        assert cb.isVisible() is True
+        assert cb.isChecked() is True
+
+        panel.cb_patrol_enabled.setChecked(False)
+        qapp.processEvents()
+        assert cb.isVisible() is False
+        panel.cb_patrol_enabled.setChecked(True)
+        qapp.processEvents()
+        assert cb.isVisible() is True
+        assert cb.isChecked() is True
+
+        # Switching to unsupported profile hides, disables, unchecks, and rejects programmatic toggle
+        idx_modern = window.combo_profile.findData("mscw_modern")
+        assert idx_modern >= 0
+        window.combo_profile.setCurrentIndex(idx_modern)
+        qapp.processEvents()
+        assert is_single_platform_candidates_available() is False
+        assert cb.isVisible() is False
+        assert cb.isEnabled() is False
+        assert cb.isChecked() is False
+        cb.setChecked(True)
+        qapp.processEvents()
+        assert config.get("navigation.single_platform.include_candidates", False) is False
+        assert cb.isChecked() is False
+        saved = yaml.safe_load(isolated_gui_env.read_text(encoding="utf-8"))
+        assert "mscw_modern" not in saved.get("profile_overrides", {})
+
+        # Even if single_platform.enabled is forced True, missing candidate_directory blocks the option
+        config.set("navigation.single_platform.enabled", True)
+        config.set("navigation.patrol_mode", "single_platform")
+        panel.refresh_from_config()
+        assert is_single_platform_candidates_available() is False
+        assert cb.isVisible() is False
+        assert cb.isEnabled() is False
+        config.set("navigation.single_platform.include_candidates", False)
+        config.set("navigation.single_platform.candidate_directory", "   ")
+        panel.refresh_from_config()
+        assert is_single_platform_candidates_available() is False
+        assert cb.isVisible() is False
+        assert cb.isEnabled() is False
+
+        # Switching back to supported profile restores persisted value and reset restores false
+        idx_classic = window.combo_profile.findData("mscw_classic")
+        assert idx_classic >= 0
+        window.combo_profile.setCurrentIndex(idx_classic)
+        qapp.processEvents()
+        assert is_single_platform_candidates_available() is True
+        assert config.get("navigation.single_platform.include_candidates") is True
+        panel.btn_reset.click()
+        qapp.processEvents()
+        assert config.get("navigation.single_platform.include_candidates") is False
+        assert cb.isChecked() is False
+    finally:
+        window.close()
+
+
+def test_single_platform_include_candidates_i18n_and_settings_sync(qapp, isolated_gui_env):
+    window = MainWindow()
+    window.show()
+    try:
+        panel = window.feature_panel
+        sw = window.settings_widget
+        panel.radio_mode_single_platform.setChecked(True)
+        qapp.processEvents()
+
+        # Live settings edits update checkbox checked state and availability
+        sw._apply_setting("navigation.single_platform.include_candidates", True)
+        qapp.processEvents()
+        assert panel.cb_include_candidates.isChecked() is True
+
+        saved_dir = config.get("navigation.single_platform.candidate_directory")
+        sw._apply_setting("navigation.single_platform.candidate_directory", "")
+        qapp.processEvents()
+        assert panel.cb_include_candidates.isVisible() is False
+        assert panel.cb_include_candidates.isEnabled() is False
+        assert panel.cb_include_candidates.isChecked() is False
+
+        sw._apply_setting("navigation.single_platform.candidate_directory", saved_dir)
+        qapp.processEvents()
+        assert panel.cb_include_candidates.isVisible() is True
+        assert panel.cb_include_candidates.isEnabled() is True
+        assert panel.cb_include_candidates.isChecked() is True
+
+        # Verify trilingual checkbox text and config_schema field translations
+        expected = {
+            "zh_CN": ("启用未验证模板", "启用未验证模板", "未验证模板候选目录"),
+            "zh_TW": ("啟用未驗證模板", "啟用未驗證模板", "未驗證模板候選目錄"),
+            "en_US": (
+                "Enable unverified templates",
+                "Enable unverified templates",
+                "Unverified template candidate directory",
+            ),
+        }
+        for lang, (cb_text, schema_inc, schema_dir) in expected.items():
+            i18n.set_language(lang)
+            qapp.processEvents()
+            assert panel.cb_include_candidates.text() == cb_text
+            assert tr("config_schema.fields.navigation__single_platform__include_candidates") == schema_inc
+            assert tr("config_schema.fields.navigation__single_platform__candidate_directory") == schema_dir
+            entries = {entry.key_path: entry for entry in sw._field_entries}
+            assert entries["navigation.single_platform.include_candidates"].display_name == schema_inc
+            assert entries["navigation.single_platform.candidate_directory"].display_name == schema_dir
     finally:
         window.close()

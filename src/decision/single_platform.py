@@ -65,8 +65,14 @@ class SameFloor:
 class PlatformCombat(BundledPlatform):
     def __init__(self, profile, plate, warning, window, strikes):
         options = profile["navigation"][MODE]
+        if options.get("include_candidates") is True:
+            vision = profile["vision"]
+            detection = dict(vision["detection"], candidate_directory=options["candidate_directory"])
+            profile = dict(profile, vision=dict(vision, detection=detection))
         super().__init__(trial_profile(profile, options["attack_reach_px"]), plate, warning,
                          window_id=window, executing=True, strikes=strikes)
+        logger.info("Single-platform candidates=%s species=%d poses=%d",
+                    options.get("include_candidates"), len(self.probe.poses_by_species), len(self.probe.poses))
         self.route = SameFloor(options["support_timeout_sec"])
         self.attack = profile["navigation"]["enable_dynamic_hunting"]
         keys = profile["keybindings"]

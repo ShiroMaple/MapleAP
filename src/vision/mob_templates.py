@@ -1,6 +1,7 @@
 """Profile-scoped sprite matching for live detection and offline review."""
 from __future__ import annotations
 
+import json
 from collections import Counter
 from hashlib import sha256
 from pathlib import Path
@@ -27,16 +28,43 @@ class TemplateProbe:
                    if not any((root / folder).glob("*.png"))]
         if missing:
             raise ValueError(f"Missing monster templates under {root}: {', '.join(missing)}")
-        return cls(root, settings, detection["iou_threshold"])
+        extra = []
+        if "candidate_directory" in detection:
+            if not (0 < settings["candidate_min_fraction"] <= 1
+                    and isinstance(settings["candidate_batch"], int) and settings["candidate_batch"] > 0
+                    and isinstance(settings["candidate_hold_frames"], int) and settings["candidate_hold_frames"] >= 0):
+                raise ValueError("Invalid candidate scan settings")
+            directory = pose_directory(detection["candidate_directory"])
+            try:
+                catalog = json.loads((root.parent / "catalog.json").read_text(encoding="utf8"))
+            except (OSError, ValueError) as exc:
+                raise ValueError("Unable to load monster catalog") from exc
+            folders = dict(settings["folders"])
+            for entry in catalog:
+                if entry["group"] != "candidates":
+                    continue
+                name = entry["id"]
+                paths = sorted((directory / name).glob("*.png"))
+                if not paths or len(paths) != entry["files"] or name in folders:
+                    raise ValueError(f"Invalid candidate templates: {name}")
+                folders[name] = name
+                extra.extend(paths)
+            if not extra:
+                raise ValueError("No candidate monster templates")
+            settings = dict(settings, folders=folders)
+        return cls(root, settings, detection["iou_threshold"], extra=extra)
 
-    def __init__(self, root, settings, iou):
+    def __init__(self, root, settings, iou, *, extra=()):
         self.settings, self.iou = settings, iou
         if not settings:
             raise ValueError("No template benchmark settings for this profile")
-        files = sorted(root.glob("*/*.png"))
+        files = sorted(root.glob("*/*.png")) + list(extra)
         if not files:
             raise ValueError(f"No candidate PNGs under {root}")
         self.poses = []
+        self.candidate_species = {path.parent.name for path in extra}
+        self.candidate_tick = 0
+        self.recent_candidates = {}
         folders = {v: k for k, v in settings["folders"].items()}
         inventory = Counter()
         unique, tested, catalog = set(), set(), sha256()
@@ -56,6 +84,7 @@ class TemplateProbe:
             if sprite is None or sprite.ndim != 3 or sprite.shape[2] != 4 or not sprite.dtype == np.uint8:
                 raise ValueError(f"Expected RGBA template: {path}")
             self._add(sprite, species, path.name)
+        self.candidates = [p for p in self.poses if p[0] in self.candidate_species]
         if not self.poses:
             raise ValueError("No compatible candidate folders")
         self.identity = dict(inventory=dict(inventory), files=len(files), unique_files=len(unique),
@@ -84,6 +113,20 @@ class TemplateProbe:
             offsets = w - 1 - x[idx] if flip else x[idx]
             self.poses.append((species, filename, flip, w, h, anchors, offsets, y[idx], pixels[idx].astype(np.int16)))
 
+    def _scan_poses(self):
+        if not self.candidates:
+            return self.poses
+        # Preserve the existing verified selection. Rotate through the whole
+        # candidate library even when the active-species filter is in fast mode.
+        selected = [p for p in self.poses if p[0] not in self.candidate_species]
+        batch = self.settings["candidate_batch"]
+        start = (self.candidate_tick * batch) % len(self.candidates)
+        self.candidate_tick += 1
+        selected.extend(p for i, p in enumerate(self.candidates)
+                        if (i - start) % len(self.candidates) < batch
+                        or self.recent_candidates.get(p[0], 0) >= self.candidate_tick)
+        return selected
+
     def detect(self, image):
         return self.detect_with_support(image, self.settings["min_fraction"])[0]
 
@@ -96,7 +139,7 @@ class TemplateProbe:
         tol = self.settings["anchor_tolerance"]
         pixel_tol = self.settings["pixel_tolerance"]
         threshold = self.settings["min_fraction"]
-        for species, name, flip, tw, th, anchors, dx, dy, colors in self.poses:
+        for species, name, flip, tw, th, anchors, dx, dy, colors in self._scan_poses():
             proposals = []
             for color, ax, ay in anchors:
                 if color not in cache:
@@ -113,7 +156,9 @@ class TemplateProbe:
                 yy, xx = np.divmod(positions[start:start + 512], w)
                 sampled = image[yy[:, None] + dy, xx[:, None] + dx]
                 ratio = (np.abs(sampled - colors).max(axis=2) <= pixel_tol).mean(axis=1)
-                for i in np.flatnonzero(ratio >= minimum):
+                cutoff = (max(threshold, self.settings["candidate_min_fraction"])
+                          if species in self.candidate_species else minimum)
+                for i in np.flatnonzero(ratio >= cutoff):
                     l, t, score = int(xx[i]), int(yy[i]), float(ratio[i])
                     boxes.append([l, t, tw, th])
                     scores.append(score)
@@ -124,4 +169,7 @@ class TemplateProbe:
         # NMS processes higher scores first, so weak proposals cannot suppress a strong one.
         for i in np.asarray(keep).reshape(-1):
             (strong if scores[i] >= threshold else weak).append(predictions[i])
+        for hit in strong:
+            if hit["species"] in self.candidate_species:
+                self.recent_candidates[hit["species"]] = self.candidate_tick + self.settings["candidate_hold_frames"]
         return strong, weak

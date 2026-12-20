@@ -187,6 +187,18 @@ def is_single_platform_combat_available() -> bool:
     return config.get("navigation.single_platform.enabled", False) is True
 
 
+def is_single_platform_candidates_available() -> bool:
+    """Return True only when single-platform combat is enabled and the profile configures candidate templates."""
+    if not is_single_platform_combat_available():
+        return False
+    sp_cfg = config.get("navigation.single_platform")
+    if not isinstance(sp_cfg, dict):
+        return False
+    candidate_dir = sp_cfg.get("candidate_directory")
+    has_dir = isinstance(candidate_dir, str) and bool(candidate_dir.strip())
+    return has_dir and "include_candidates" in sp_cfg
+
+
 def build_toggle_row_widget(
     spec: FeatureToggleSpec,
     parent: QWidget,
@@ -473,6 +485,18 @@ class FeatureTogglePanel(QFrame):
 
                 mode_layout.addLayout(mode_top)
                 mode_layout.addLayout(mode_bottom)
+
+                self.include_candidates_row = QWidget(mode_row)
+                include_candidates_layout = QHBoxLayout(self.include_candidates_row)
+                include_candidates_layout.setContentsMargins(18, 0, 0, 0)
+                include_candidates_layout.setSpacing(8)
+                self.cb_include_candidates = QCheckBox(self.include_candidates_row)
+                self.cb_include_candidates.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+                self.cb_include_candidates.toggled.connect(self._set_include_candidates)
+                include_candidates_layout.addWidget(self.cb_include_candidates)
+                include_candidates_layout.addStretch()
+                mode_layout.addWidget(self.include_candidates_row)
+
                 grid.addWidget(mode_row, 0, 0, 1, 2)
                 row_offset = 1
 
@@ -533,8 +557,17 @@ class FeatureTogglePanel(QFrame):
         self._apply_local_mode_ui_state(True, is_local_patrol_available())
         self.toggle_changed.emit("navigation.local_target_only", checked)
 
+    def _set_include_candidates(self, checked: bool) -> None:
+        if not is_single_platform_candidates_available():
+            self.refresh_from_config()
+            return
+        enabled = bool(checked)
+        config.save_user_override("navigation.single_platform.include_candidates", enabled)
+        self._apply_local_mode_ui_state(self._is_local_mode_ui_active(), is_local_patrol_available())
+        self.toggle_changed.emit("navigation.single_platform.include_candidates", enabled)
+
     def _apply_local_mode_ui_state(self, local_active: bool, local_available: bool) -> None:
-        """Apply visual-only labels, tooltips, and disabled state for local mode without writing config."""
+        """Apply visual-only labels, tooltips, and disabled state for local and single-platform modes."""
         if hasattr(self, "radio_mode_local"):
             self.radio_mode_local.setToolTip(self._local_mode_tooltip(local_available))
         if hasattr(self, "radio_mode_single_platform"):
@@ -549,6 +582,23 @@ class FeatureTogglePanel(QFrame):
         self.cb_target_only.setChecked(targeted)
         self.cb_target_only.blockSignals(False)
 
+        single_platform_active = str(config.get("navigation.patrol_mode", "generic")).strip().lower() == "single_platform"
+        candidates_available = is_single_platform_candidates_available()
+        show_candidates = single_platform_active and candidates_available
+        include_candidates = candidates_available and (
+            config.get("navigation.single_platform.include_candidates", False) is True
+        )
+        if hasattr(self, "include_candidates_row"):
+            self.include_candidates_row.setVisible(show_candidates)
+        if hasattr(self, "cb_include_candidates"):
+            self.cb_include_candidates.setVisible(show_candidates)
+            self.cb_include_candidates.setEnabled(show_candidates)
+            self.cb_include_candidates.setText(tr("toggles.items.single_platform_include_candidates"))
+            self.cb_include_candidates.setToolTip(tr("toggles.items.single_platform_include_candidates_tip"))
+            self.cb_include_candidates.blockSignals(True)
+            self.cb_include_candidates.setChecked(include_candidates)
+            self.cb_include_candidates.blockSignals(False)
+
         hunting_entry = self._checkboxes.get("enable_dynamic_hunting")
         if hunting_entry is not None:
             h_spec, h_cb = hunting_entry
@@ -559,7 +609,7 @@ class FeatureTogglePanel(QFrame):
                 h_cb.setText(str(tr(h_spec.i18n_key)))
                 h_cb.setToolTip(h_spec.tooltip)
 
-        limit_features = local_active or config.get("navigation.patrol_mode") == "single_platform"
+        limit_features = local_active or single_platform_active
         disabled_tip = str(tr("toggles.local_disabled_tip"))
         for tid in _LOCAL_DISABLED_TOGGLE_IDS:
             entry = self._checkboxes.get(tid)
@@ -661,6 +711,7 @@ class FeatureTogglePanel(QFrame):
             "navigation.patrol_mode",
             "navigation.local_target_only",
             "navigation.single_platform_mode",
+            "navigation.single_platform.include_candidates",
             "safety.health_monitor.hp_threshold",
             "safety.health_monitor.mp_threshold",
             "vision.detection.confidence_threshold",

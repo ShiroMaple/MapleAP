@@ -200,6 +200,9 @@ vision:
       anchor_tolerance: 8
       pixel_tolerance: 24
       min_fraction: 0.55
+      candidate_min_fraction: 0.82
+      candidate_batch: 40
+      candidate_hold_frames: 5
   camera:
     pixels_per_minimap_px: 16.0
     player_screen_y_ratio: 0.54
@@ -215,6 +218,8 @@ combat:
 
 navigation:
   single_platform:
+    include_candidates: false
+    candidate_directory: "assets/templates/profiles/mscw_classic/monsters/candidates"
     enabled: true
     attack_reach_px: 300
     support_timeout_sec: 6.0

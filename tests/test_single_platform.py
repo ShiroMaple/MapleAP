@@ -115,3 +115,35 @@ def test_guard_prerequisites(profile, change):
         profile["safety"][change]["enabled"] = False
     with pytest.raises(ValueError):
         PlatformSession(profile, 1, Mock())
+
+
+def test_candidate_coverage_and_detection(profile):
+    import cv2
+    from src.vision.mob_templates import pose_directory
+
+    options = profile["navigation"][MODE]
+    assert options["include_candidates"] is False
+    baseline = PlatformCombat(profile, None, Mock(), 1, SimpleQueue())
+    options["include_candidates"] = True
+    enabled = PlatformCombat(profile, None, Mock(), 1, SimpleQueue())
+    assert len(baseline.probe.poses_by_species) == 8
+    assert len(enabled.probe.poses_by_species) == 53
+    assert enabled.probe.identity["files"] == 675
+    assert len(profile["vision"]["detection"]["template_benchmark"]["folders"]) == 8
+    probe = enabled.probe._probe
+    batch = probe.settings["candidate_batch"]
+    cycle = (len(probe.candidates) + batch - 1) // batch
+    seen = {id(p) for _ in range(cycle) for p in probe._scan_poses()}
+    assert seen == {id(p) for p in enabled.probe.poses}
+    folder = pose_directory(options["candidate_directory"]) / "ribbon_pig"
+    image = cv2.imread(str(sorted(folder.glob("*.png"))[0]))
+    assert not baseline.probe.detect(image)
+    for _ in range(cycle):
+        if any(h["species"] == folder.name for h in enabled.probe.detect(image)):
+            break
+    else:
+        pytest.fail("Candidate never visited")
+    assert any(h["species"] == folder.name for h in enabled.probe.detect(image))
+    options["candidate_directory"] = ""
+    with pytest.raises(ValueError, match="directory"):
+        PlatformCombat(profile, None, Mock(), 1, SimpleQueue())

@@ -1,5 +1,15 @@
 # 🍁 MSAP (MapleStoryAutoPilot)
 
+## MSCW Classic 单平台战斗
+
+在主窗口选择 `mscw_classic`，开启巡航并勾选「单平台战斗」。先让角色站稳在水平平台上，确保名牌清晰可见。无需设置地图或路线。默认保留原巡航模式，只有主动选择才会使用这项策略。
+
+- 使用 V0.12.7 的 OpenCV 观测、场景推理、巡航和群怪战斗。只允许水平移动、主攻击和补给。关闭「自动索敌打怪」可以只巡航。离开当前平台会停机。不会自行爬绳、下跳、施放定时增益或拾取。
+- 主程序从当前配置读取攻击、HP 和 MP 键。默认分别是 A、Page Down、Page Up。请按实际游戏键位设置。曾用测试脚本的玩家请特别确认 Shift 和 End。药量识别限已校准的快捷栏槽位，未知库存不能保证药水充足。默认水平射程 300 px，参数位于 `navigation.single_platform.attack_reach_px`。
+- 仍需在场。F9 暂停或重新定位后恢复，F10 终止。保持焦点保护与测谎预警开启，检测到提示后人工接管。启动后失焦、低血量或无法识别画面时停止。该模式遵守应用的会话时限，未设置两分钟测试倒计时。
+- macOS 的校准样本是含标题栏的 1366 × 796 窗口。Windows 首轮请用 1366 × 768 的游戏客户区，不含标题栏。适配按底部对齐，不缩放。Windows 实际角色名牌、朝向模板和血条需在客户端复核。如提示 startup_unconfirmed，请先确认同一角色、名牌无遮挡和客户端尺寸。主程序日志位于 Windows 可执行文件旁的 logs/msap.log。
+- Windows x64 用 Python 3.12 安装 `requirements.txt` 和 PyInstaller 后执行 `python tools/build_msap.py`。输出为 `release/MSAP.exe`。可用 `MSAP.exe --check-platform mscw_classic` 在不操作游戏的情况下检查策略和模板。macOS 使用下文的 DEBUG 构建流程。
+
 > **专为基于 Unity 引擎的 MapleStory Worlds（如 Artale 等世界）打造的下一代工业级自动化框架。**
 
 本项目以 **[auto-maple](file:///g:/CodeSpace/MapleAP/reference/auto-maple)** 的多线程组件化、虚拟机/解释器架构（Routine + CommandBook + QuadTree/A*）为核心骨架，深度融合 **[MapleStoryAutoLevelUp](file:///g:/CodeSpace/MapleAP/reference/MapleStoryAutoLevelUp)** 在 Artale 游戏生态中的成熟闭环（独立喝药、血条读取、小地图特征、掉线重登、防封换频），并吸收 **[maplestory-worlds-automation](file:///g:/CodeSpace/MapleAP/reference/maplestory-worlds-automation)** 的现代轻量深度学习（YOLOv8-Nano / ONNX Runtime）目标检测能力。
@@ -203,7 +213,7 @@ sequenceDiagram
 - **混合分层算力架构 (Hybrid Computing)**：
   - **窗口捕获 (`ScreenCapturer`)**：调用 Win32 API 排除窗口边框与标题栏偏移，结合 MSS 实现 30~60 FPS 低延迟客户区截屏。
   - **极速低开销特征提取**：纯 CPU 模板匹配小地图边界，利用 HSV 掩膜毫秒级提取黄色玩家标记像素质心（单次耗时 <2ms）；结合形态学二值化实时读取血蓝百分比。
-  - **深度学习动态目标检测 (`YoloDetector`)**：集成 ONNX Runtime 驱动的轻量 **YOLOv8-Nano** 模型（11.6 MB），单次推理仅需 15~25ms，精准识别形变怪物、掉落物与 NPC。
+  - **动态目标检测 (`OnnxYoloDetector`)**：每个感知周期通过 ONNX Runtime 对全图运行一次 YOLOv8-Nano。MSCW Classic 的 1366 × 796 原始窗口另有实机校准的红蜗牛和橙蘑菇外观识别，配置位于 `vision.detection.mob_appearance`。
   - **符文方向解密 (`RuneSolver`)**：HSV 色彩过滤结合 4 方向箭头模板轮廓匹配，秒级完成防挂机符文交互。
 
 #### ③ 决策层 (Decision Layer · Think)
@@ -359,11 +369,99 @@ jump,start
 
 ---
 
-## 🧪 运行自动化测试
+## macOS DEBUG 构建
+
+在 macOS 的项目虚拟环境安装依赖和 PyInstaller。开发时先运行相关源码测试，实机验收时使用固定 DEBUG 包。
+DEBUG 与发行版使用独立的名称、Bundle ID 和用户配置。
 
 ```bash
-python -m pytest tests/ -v
+python -m pip install pyinstaller
+python tools/build_macos_debug.py --init-local-signing
+python tools/build_macos_debug.py
+python tools/build_macos_debug.py --verify-only
 ```
+
+初始化只做一次。脚本在当前用户的 `~/Library/Keychains/MSAP Debug Signing` 保存专用本地签名身份，
+独立于默认钥匙串与系统证书信任。后续构建固定使用 `io.github.shiromaple.msap.debug` 和同一证书。
+每次替换前会检查旧进程，而且只发布通过签名校验的包。需要保留签名身份时，请保留该目录。
+本地证书供开发机使用。跨机器分发需要单独的发行签名。
+
+```bash
+# 用与正常启动相同的应用身份读取权限
+diagnostics=$(mktemp -d)
+touch "$diagnostics/permissions.json"
+open -n -g -W --stdout "$diagnostics/permissions.json" \
+  "$PWD/build/macos/Debug/MSAP Debug.app" --args --permissions
+cat "$diagnostics/permissions.json"
+# 实机验收时，用完整路径打开唯一的 DEBUG 包
+open "$PWD/build/macos/Debug/MSAP Debug.app"
+```
+
+通过 `open` 运行诊断可以查询 App 自身的权限。终端直接运行包内可执行文件时，macOS 可能返回不同的权限状态。
+首次实机验收时，按系统提示为 **MSAP Debug** 开启录屏和输入权限。输入授权在「隐私与安全」中的
+「设备控制和数据访问」页面，旧版 macOS 将它显示为「辅助功能」。
+
+## 怪物采集、标注与离线基准
+
+选中 `mscw_classic` 后，点击标签栏右侧「怪物采集与标注」进行只读采集或导入 PNG。支持近似帧去重、候选框复核、复用已审姿态以及独立盲测。保持自动运行关闭。
+
+参见[基准运行、数据标注和自训指南](benchmarks/mobs/README.md)及[首轮比较](benchmarks/mobs/baseline.md)。
+可以分别评估指定 YOLO 权重、当前 OpenCV 模板、V0.3 混合检测与外部候选模板，无需启动客户端。
+
+## 局部巡航 DEMO（MSCW Classic）
+
+1. 站到一段有怪的连续平地，展开小地图，检查主攻、补血和补蓝键。在主程序选 `mscw_classic`。
+2. 勾选「巡航模式」，选择「局部 / Local」。关闭主攻可测试纯往返（V0.1）。勾选「V0.3 仅打有怪」「按需主攻」和「怪物YOLO识别」开启按需攻击。取消「V0.3 仅打有怪」并开启「V0.2 定时主攻」可切回对照组。切换策略会停止当前运行。
+3. 点击「运行 / Run」，让游戏保持前台。运行会自动开始采集。点击「暂停」松键，点击「停止采集」结束本次运行。换平台后重新运行。
+
+无需选择 CSV 或填写地图 ID。程序在本次运行中锁定起始位置和自动识别的地图，只在同一层水平行走。
+两帧地形稳定后，以起点左右各 12 个小地图像素为限，在平台边缘内收 4 像素。无法确认边界、区间太短、
+离开原层、画面过期或失焦时停止输入。卡住时暂停，不跳跃脱困。参数位于当前 Profile 的
+`navigation.local_patrol`，其他未校准的 Profile 不启用该模式。
+
+V0.2 每隔至少 1.25 秒主攻一次，空场也会消耗法力。V0.3 需要锁定角色铭牌，并在连续两次新鲜观测中
+直接识别到行进方向前方、同层且在射程内的怪物。失去目标、关掉检测或转向后需重新确认，不回退到定时攻击。
+当前 Profile 的 `navigation.local_target` 设置最短间隔为 0.85 秒。检测可能漏掉被遮挡或尚未采样的怪物。
+两种策略都受职业冷却约束，补药优先，跳过追击、补刀、拾取和定时 Buff。
+顶部显示完整往返圈数、主攻指令数和 OCR 经验增量。首次到端点后开始计圈。
+主攻次数不代表命中，经验读数缺失或升级回绕时需对照游戏 HUD。实测见[局部模式验收](tests/decision/README.md#局部巡航实测)。
+
+### 遇到测谎或其他需要人工处理的提示
+
+**请全程在场。** 定时主攻会空放，存在触发测谎的风险。先关闭「定时主攻」检查走位和接管。
+看到提示时立即点红色「人工接管 / Take Over」，或使用配置的急停键（默认 F10，部分 Mac 需配合 fn）。
+如果按键没有触发停机，直接点击按钮。普通失焦保护在焦点恢复后会继续运行，请使用人工接管。
+
+局部模式下开启「测谎预警」后，程序在游戏窗口内查找当前 Profile 的标题样本，并异步检查文字。
+命中疑似提示或识别报错、超时都会松键，停止移动、攻击和补药，锁定运行并发出界面提醒。开启测谎声音时会重复响铃。
+在游戏中自行处理后，点「已手动处理 / Handled」解锁。确认安全后另点「运行」才能开始新一轮。
+程序不会操作测谎内容。现有样例仅覆盖两种英文倒计时提示，缩放、遮挡和其他形式都可能漏报，聊天文字也可能误报。
+
+## 战斗地图决策巡航
+
+在目标客户端的 Profile 下设置 `navigation.decision_runtime.enabled`，并将实测战斗地图 ID
+填入 `navigation.decision_preview.battle_map_id`。在主窗口选择路线巡航和对应的 CSV 路线，
+启动捕获后点击「运行」。现有 Profile 默认沿用原巡航方式。地图未确认、画面过期或游戏失焦时，
+决策巡航会释放移动按键。
+
+战斗期间按 AutoPotion 配置随时检查 HP 和 MP。只有确认药水耗尽后才提示手动回城补给。
+地图识别、快捷栏校准与复测流程见 [决策层验收说明](tests/decision/README.md)。
+
+## 🧪 运行自动化测试
+
+安装 `requirements.txt` 里的依赖后，在 Windows 或 macOS 上从仓库根目录运行。
+
+```bash
+python -m pytest -ra
+```
+
+默认运行共享用例和当前系统的专属用例，并报告其他系统的跳过原因。Qt 测试默认使用离屏模式，无需启动游戏。
+
+- 共享用例无需平台标记，在两个系统上运行。测试核心行为时，可用替身隔离平台 API。
+- 直接使用 Windows API 或依赖独立 Buff 工具的用例标记 `windows`。macOS 应用包路径和适配器用例标记 `macos`。平台专属导入放在用例或夹具内，保证另一系统也能收集测试。
+- 使用 `python -m pytest -m "not windows and not macos"` 单独运行共享层。在对应系统上使用 `-m windows` 或 `-m macos` 单独运行该平台层。
+
+macOS 捕获和输入测试使用替身，无需屏幕录制或辅助功能权限。实机权限与游戏窗口捕获仍需手动验证。
 
 ---
 

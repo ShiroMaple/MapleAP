@@ -11,7 +11,7 @@ from src.combat.base import Move
 from src.combat.loader import CommandBookLoader
 from src.core.config import config
 from src.core.context import context
-from tests.test_physics import RecordingInput
+from tests.doubles import RecordingInput
 
 
 def test_quadtree_and_layout():
@@ -142,6 +142,29 @@ def test_closed_loop_move_horizontal_down_and_rope():
 
     context.routine = None
     context.set_ropes([])
+
+
+def test_single_platform_trial_uses_one_walk_step_within_frame_budget(monkeypatch):
+    from src.combat import base
+    from src.combat.physics import PhysicsController
+    from src.core.context import AppContext
+
+    state = AppContext()
+    state.player_pos = (155.0, 154.5)
+    monkeypatch.setattr(base, "context", state)
+    get = config.get
+    settings = {"navigation.single_platform_mode": True, "keybindings.left": "left"}
+    monkeypatch.setattr(config, "get", lambda key, default=None: settings.get(key, get(key, default)))
+    input_ctrl = RecordingInput()
+    physics = PhysicsController(input_ctrl)
+    waits = []
+    monkeypatch.setattr(physics, "_wait_ms", lambda duration, **kwargs: waits.append(duration))
+
+    Move(18.5, 154.5, input_ctrl, physics).execute(walk_budget_ms=95)
+
+    assert waits == [95]
+    assert [(kind, key) for kind, key, *_ in input_ctrl.events] == [("down", "left"), ("up", "left")]
+    assert not input_ctrl.held
 
 
 def test_adjust_reuses_physics_and_updates_facing():

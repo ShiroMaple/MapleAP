@@ -190,7 +190,7 @@ def test_frozen_portable_paths_and_bundle_fallback(tmp_path, monkeypatch):
     assert cfg.get("combat.buff_scheduler.cast_interval_ms") == 999
 
 
-def test_windows_admin_elevation_state_machine():
+def test_windows_admin_elevation_state_machine(tmp_path):
     calls = []
 
     def _fake_exec(exe: str, params: str, work_dir: str) -> int:
@@ -211,38 +211,41 @@ def test_windows_admin_elevation_state_machine():
     )
     assert calls == []
 
+    exe = tmp_path / "MASP_Buffer.exe"
+
     # 2. Missing admin on frozen Win32 -> relaunch via ShellExecuteW runas targeting EXE dir
     res = ensure_windows_admin(
-        argv=["C:\\Apps\\MASP_Buffer.exe", "--lang", "zh_CN"],
+        argv=[str(exe), "--lang", "zh_CN"],
         is_admin_fn=lambda: False,
         shell_execute_fn=_fake_exec,
         env={},
         platform="win32",
         frozen_override=True,
-        executable_override="C:\\Apps\\MASP_Buffer.exe",
+        executable_override=str(exe),
     )
     assert res == "relaunched"
     assert len(calls) == 1
-    assert calls[0][0] == "C:\\Apps\\MASP_Buffer.exe"
+    assert calls[0][0] == str(exe)
     assert "--lang" in calls[0][1]
-    assert calls[0][2] == "C:\\Apps"
+    assert calls[0][2] == str(tmp_path)
 
     # 3. User canceled UAC (code <= 32) -> explicit denial state
     assert (
         ensure_windows_admin(
-            argv=["C:\\Apps\\MASP_Buffer.exe"],
+            argv=[str(exe)],
             is_admin_fn=lambda: False,
             shell_execute_fn=lambda *_: 5,
             env={},
             platform="win32",
             frozen_override=True,
-            executable_override="C:\\Apps\\MASP_Buffer.exe",
+            executable_override=str(exe),
         )
         == "denied_or_failed"
     )
 
 
-def test_standalone_buff_app_imports_without_heavy_vision_deps(tmp_path):
+@pytest.mark.windows
+def test_standalone_buff_app_imports_without_heavy_vision_deps():
     """Run in a clean child process blocking OpenCV/NumPy/ONNX/Pillow/PyAutoGUI to match trimmed EXE runtime."""
     script = """
 import importlib.abc

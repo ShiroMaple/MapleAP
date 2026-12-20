@@ -8,7 +8,7 @@ import logging
 import math
 import sys
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from src.combat.base import Adjust, Move
 from src.combat.buff_scheduler import TimedBuffEntry, TimedBuffScheduler
@@ -756,6 +756,7 @@ class DualModeNavigator:
         self._last_target_side: Dict[Tuple[int, int], str] = {}
         self._track_last_dx: Dict[int, float] = {}
         self._held_dir: Optional[str] = None
+        self._held_direction_key: str | None = None
         self._last_mode: str = ""
         self._strategies: Dict[str, BasePatrolStrategy] = {
             "generic": GenericPatrolStrategy(),
@@ -1004,24 +1005,23 @@ class DualModeNavigator:
             return
 
         if self._held_dir is not None:
-            old_key = str(config.get(f"keybindings.{self._held_dir}", self._held_dir))
-            self.input_ctrl.key_up(old_key)
-            self._held_dir = None
+            self.release_movement()
 
         if direction in ("left", "right"):
             new_key = str(config.get(f"keybindings.{direction}", direction))
             self.input_ctrl.key_down(new_key)
             self._held_dir = direction
+            self._held_direction_key = new_key
             context.set_facing(direction)
             if self.physics is not None:
                 self.physics.facing = direction
 
     def release_movement(self) -> None:
         """Release any held directional key cleanly (e.g., on pause, stop, or mode change)."""
-        if self._held_dir is not None and self.input_ctrl is not None:
-            old_key = str(config.get(f"keybindings.{self._held_dir}", self._held_dir))
-            self.input_ctrl.key_up(old_key)
+        if self._held_direction_key is not None and self.input_ctrl is not None:
+            self.input_ctrl.key_up(self._held_direction_key)
         self._held_dir = None
+        self._held_direction_key = None
 
     def reset_patrol_state(self) -> None:
         """Release held movement and reset internal patrol memory."""
@@ -1223,7 +1223,13 @@ class DualModeNavigator:
             )
         )
 
-    def _progress_routine(self) -> None:
+    def _progress_routine(
+        self,
+        can_advance: Optional[Callable[[], bool]] = None,
+        *,
+        walk_budget_ms: float | None = None,
+        hold_walk: Callable[[str | None, float], None] | None = None,
+    ) -> None:
         routine: Routine = context.routine
         if not routine or len(routine) == 0:
             return
@@ -1257,11 +1263,25 @@ class DualModeNavigator:
                 self._stationary_attack_count = 0
                 context.last_move_time = time.time()
 
-                # Step to next instruction
-                routine.step()
+                if can_advance is None or can_advance():
+                    reached = routine.index + 1
+                    routine.step()
+                    if can_advance is None and config.get("navigation.decision_preview.enabled", False):
+                        logger.info("Routine reached waypoint %d at minimap position %s", reached, (px, py))
             else:
                 # Move towards point
-                Move(tx, ty, self.input_ctrl, physics=self.physics).execute()
+                if hold_walk is not None:
+                    dx = tx - px
+                    if abs(dx) > tol:
+                        hold_walk("right" if dx > 0 else "left", abs(dx) - tol * 0.5)
+                    else:
+                        hold_walk(None, 0.0)
+                    return
+                move = Move(tx, ty, self.input_ctrl, physics=self.physics)
+                if walk_budget_ms is None:
+                    move.execute()
+                else:
+                    move.execute(walk_budget_ms=walk_budget_ms)
         else:
             # Control flow instruction (Jump, Label, Setting, Wait)
             current_elem.execute()
@@ -1419,16 +1439,15 @@ class DualModeNavigator:
                 "track_id": int(target_mob.track_id),
             }
 
-    def _try_engage_nearby_mobs(self) -> bool:
-        """Engage a mob only if its bbox intersects weapon reach; otherwise resume cruising."""
-        now = time.time()
+    def find_routine_combat_target(self, now: float) -> Optional[DetectionBox]:
+        """Choose a reachable, responsive target or leave the tick to patrol."""
         anchor = self._get_player_screen_anchor()
         mobs = self._resolve_active_mobs(anchor[0], anchor[1], now)
         if not mobs:
             self._stationary_attack_count = 0
             self._consecutive_primary_hits = 0
             self._last_target_center = None
-            return False
+            return None
 
         hittable = [
             m
@@ -1440,28 +1459,38 @@ class DualModeNavigator:
             self._stationary_attack_count = 0
             self._consecutive_primary_hits = 0
             self._last_target_center = None
-            return False
+            return None
 
         max_attacks = int(config.get("combat.max_stationary_attacks", 4))
         if max_attacks > 0 and self._stationary_attack_count >= max_attacks:
             self._stationary_attack_count = 0
             self._consecutive_primary_hits = 0
-            return False
-
-        cooldown = float(config.get("combat.attack_cooldown_sec", 0.45))
-        if now - self.last_hunt_time < cooldown:
-            return True
+            return None
 
         psx, _ = anchor
-        target_mob = min(
+        return min(
             hittable,
             key=lambda m: (
                 0 if (m.hp_ratio is not None or m.status == "hp_bar_locked") else 1,
                 abs(m.center[0] - psx),
             ),
         )
-        use_finisher = self._should_use_sub_attack_finisher(target_mob)
-        self._execute_attack_on_target(target_mob, now, use_finisher=use_finisher)
+
+    def attack_routine_target(self, target: DetectionBox, now: float) -> bool:
+        """Run an attack command if the cooldown has elapsed."""
+        cooldown = float(config.get("combat.attack_cooldown_sec", 0.45))
+        if now - self.last_hunt_time < cooldown:
+            return False
+        self._execute_attack_on_target(target, now, use_finisher=self._should_use_sub_attack_finisher(target))
+        return True
+
+    def _try_engage_nearby_mobs(self) -> bool:
+        """Engage a mob only if its bbox intersects weapon reach; otherwise resume cruising."""
+        now = time.time()
+        target = self.find_routine_combat_target(now)
+        if target is None:
+            return False
+        self.attack_routine_target(target, now)
         return True
 
     def _handle_rune_priority(self) -> None:

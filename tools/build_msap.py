@@ -44,6 +44,21 @@ APP_AUTHOR = "SRMP"
 APP_VERSION = "0.1.0"
 APP_VERSION_TUPLE = (0, 1, 0, 0)
 
+REQUIRED_MODULES: Tuple[str, ...] = (
+    "src.gui.main_window",
+    "src.vision.detector",
+    "src.decision.single_platform",
+    "tools.trial_v127",
+    "benchmarks.mobs.v11.protocol",
+    "onnxruntime",
+    "rapidocr_onnxruntime",
+)
+
+EXPLICIT_TRIAL_HIDDENIMPORTS: Tuple[str, ...] = (
+    "tools.trial_v127",
+    "benchmarks.mobs.v11.protocol",
+)
+
 # Exclude test/dev tools, duplicate Qt bindings, and unused ML frameworks / heavy Qt6 modules
 MAIN_EXCLUDES: List[str] = [
     "pytest",
@@ -181,11 +196,11 @@ def _collect_msap_datas() -> List[Tuple[str, str]]:
 
     datas: List[Tuple[str, str]] = [
         (os.path.join(PROJECT_ROOT, "config", "config_default.yaml").replace("\\", "/"), "config"),
-        (os.path.join(PROJECT_ROOT, "config", "profiles", "*.yaml").replace("\\", "/"), "config/profiles"),
         (os.path.join(PROJECT_ROOT, "resources", "i18n", "*.yaml").replace("\\", "/"), "resources/i18n"),
         (os.path.join(PROJECT_ROOT, "resources", "command_books", "*.py").replace("\\", "/"), "resources/command_books"),
         (ICON_PATH.replace("\\", "/"), "resources/icons"),
     ]
+    datas.extend(collect_directory_datas("config/profiles"))
     datas.extend(collect_directory_datas("config/maps"))
     datas.extend(collect_directory_datas("assets"))
     datas.extend(collect_directory_datas("resources/routines"))
@@ -207,7 +222,11 @@ def write_spec_file(output_path: str = SPEC_PATH) -> str:
                 *_collect_src_hiddenimports(),
                 *collect_command_book_hiddenimports(),
                 *collect_submodules("rapidocr_onnxruntime"),
-                *collect_submodules("onnxruntime"),
+                *collect_submodules(
+                    "onnxruntime",
+                    filter=lambda name: name == "onnxruntime" or name.startswith("onnxruntime.capi"),
+                ),
+                *EXPLICIT_TRIAL_HIDDENIMPORTS,
                 "cv2",
                 "numpy",
                 "mss",
@@ -269,7 +288,7 @@ exe = EXE(
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
-    upx=True,
+    upx=False,
     upx_exclude=[],
     runtime_tmpdir=None,
     console=False,
@@ -288,25 +307,59 @@ exe = EXE(
     return output_path
 
 
+def get_required_data_substrings() -> Tuple[str, ...]:
+    """Return normalized archive path substrings that must exist in release/MSAP.exe."""
+    required: List[str] = [
+        "config/config_default.yaml",
+        "config/profiles/mscw_classic.yaml",
+        "assets/models/mob_yolov8n.onnx",
+        "assets/templates/profiles/mscw_classic/minimap_tl_template.png",
+        "assets/templates/profiles/mscw_classic/minimap_br_template.png",
+        "assets/templates/profiles/mscw_classic/player_template.png",
+        "assets/templates/profiles/mscw_classic/monsters/appearance.json",
+        "resources/routines/",
+        "rapidocr_onnxruntime/config.yaml",
+        "rapidocr_onnxruntime/models/",
+    ]
+    mscw_cfg_dir = os.path.join(PROJECT_ROOT, "config", "profiles", "mscw_classic")
+    if not os.path.isdir(mscw_cfg_dir):
+        raise FileNotFoundError(f"Missing required profile config directory: {mscw_cfg_dir}")
+    yaml_entries = [
+        f"config/profiles/mscw_classic/{fname}"
+        for fname in sorted(os.listdir(mscw_cfg_dir))
+        if fname.endswith((".yaml", ".yml")) and os.path.isfile(os.path.join(mscw_cfg_dir, fname))
+    ]
+    if not yaml_entries:
+        raise FileNotFoundError(f"No YAML files found in {mscw_cfg_dir}")
+    required.extend(yaml_entries)
+
+    mscw_tpl_dir = os.path.join(PROJECT_ROOT, "assets", "templates", "profiles", "mscw_classic")
+    if not os.path.isdir(mscw_tpl_dir):
+        raise FileNotFoundError(f"Missing required profile templates directory: {mscw_tpl_dir}")
+    tpl_subdirs = [
+        f"assets/templates/profiles/mscw_classic/{entry}/"
+        for entry in sorted(os.listdir(mscw_tpl_dir))
+        if entry != "__pycache__" and os.path.isdir(os.path.join(mscw_tpl_dir, entry))
+    ]
+    if not tpl_subdirs:
+        raise FileNotFoundError(f"No template subdirectories found in {mscw_tpl_dir}")
+    required.extend(tpl_subdirs)
+    return tuple(required)
+
+
 def verify_packaged_exe(
     exe_path: str = EXE_OUTPUT_PATH,
     forbidden_modules: Iterable[str] = ("pytest", "PySide6", "shiboken6", "torch", "ultralytics"),
 ) -> dict:
-    """Verify PE UAC manifest, metadata, core vision/OCR modules, and bundled models/maps/assets."""
+    """Verify PE UAC manifest, metadata, core vision/OCR/decision modules, and bundled configs/templates."""
     return inspect_pe_executable(
         exe_path=exe_path,
         app_name=APP_NAME,
         app_author=APP_AUTHOR,
         app_version=APP_VERSION,
         forbidden_modules=forbidden_modules,
-        required_modules=("src.gui.main_window", "src.vision.detector", "onnxruntime", "rapidocr_onnxruntime"),
-        required_data_substrings=(
-            "config/config_default.yaml",
-            "assets/models/mob_yolov8n.onnx",
-            "config/maps/",
-            "resources/routines/",
-            "rapidocr_onnxruntime/config.yaml",
-        ),
+        required_modules=REQUIRED_MODULES,
+        required_data_substrings=get_required_data_substrings(),
     )
 
 

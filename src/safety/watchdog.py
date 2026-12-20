@@ -38,7 +38,7 @@ class Watchdog:
         if elapsed > threshold:
             context.is_stuck = True
             logger.warning(f"Player appears stuck for {elapsed:.1f}s. Performing recovery maneuver...")
-            self._recover()
+            self.recover_once()
             context.last_move_time = time.time()
             return True
 
@@ -57,12 +57,19 @@ class Watchdog:
                         return "right" if dx > 0 else "left"
         return random.choice(["left", "right"])
 
-    def _recover(self) -> None:
+    def recover_once(self, *, walk_budget_ms: float | None = None) -> None:
         if not self.input_ctrl:
             return
 
-        # 1. Release all held keys
         self.input_ctrl.release_all()
+        if walk_budget_ms is not None:
+            direction = self._pick_recovery_direction()
+            key = str(config.get(f"keybindings.{direction}", direction))
+            self.input_ctrl.press(key, down_time=walk_budget_ms / 1000.0)
+            context.set_facing(direction)
+            return
+
+        # Legacy recovery allows longer movement and optional jumping.
         time.sleep(0.1)
 
         # 2. Safe flat walk pull-back using active Profile keys (jump only if explicitly allowed)

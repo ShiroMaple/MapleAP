@@ -1,7 +1,7 @@
 """
 MSAP FocusGuard & Global Safety Watchdog.
 Monitors foreground window focus and global hotkeys (F9 Pause/Resume, F10 Terminate)
-using Win32 GetAsyncKeyState and GetForegroundWindow without window focus dependency.
+using platform keyboard state and foreground window probes.
 """
 
 from __future__ import annotations
@@ -24,8 +24,15 @@ VK_F10 = 0x79
 
 
 def resolve_window_pid(hwnd: int) -> int:
-    """Resolve owning Win32 process ID for `hwnd` (returns 0 on failure or non-Windows)."""
-    if not hwnd or int(hwnd) <= 0 or sys.platform != "win32":
+    """Resolve the owning process ID for a native window handle."""
+    if not hwnd or int(hwnd) <= 0:
+        return 0
+    if sys.platform == "darwin":
+        from src.capture.macos_window import window_by_id
+
+        window = window_by_id(hwnd)
+        return window.pid if window else 0
+    if sys.platform != "win32":
         return 0
     try:
         pid_val = ctypes.c_ulong()
@@ -37,7 +44,13 @@ def resolve_window_pid(hwnd: int) -> int:
 
 def is_window_focused(target_hwnd: int, target_pid: int = 0) -> bool:
     """Return True if foreground window belongs to `target_hwnd` or its `target_pid`."""
-    if sys.platform != "win32" or not target_hwnd or int(target_hwnd) <= 0:
+    if not target_hwnd or int(target_hwnd) <= 0:
+        return False
+    if sys.platform == "darwin":
+        from src.capture.macos_window import is_window_focused as macos_window_focused
+
+        return macos_window_focused(target_hwnd, target_pid)
+    if sys.platform != "win32":
         return False
     user32 = ctypes.windll.user32
     fg_hwnd = int(user32.GetForegroundWindow() or 0)
@@ -57,7 +70,16 @@ def is_window_focused(target_hwnd: int, target_pid: int = 0) -> bool:
 def is_configured_game_window_focused(target_hwnd: int = 0) -> bool:
     """Return True if the configured target game window is currently focused."""
     hwnd = int(target_hwnd or 0)
-    if hwnd <= 0:
+    if hwnd <= 0 and sys.platform == "darwin":
+        from src.capture.macos_window import find_visible_window
+
+        window = find_visible_window(
+            config.get("window.title", ""),
+            config.get("window.macos_bundle_id", ""),
+            config.get("window.match_mode", "contains"),
+        )
+        hwnd = window.window_id if window else 0
+    elif hwnd <= 0 and sys.platform == "win32":
         from src.capture.win32_window import find_game_window_hwnd
 
         title_q = str(config.get("window.title", "") or "")
@@ -68,7 +90,13 @@ def is_configured_game_window_focused(target_hwnd: int = 0) -> bool:
 
 def focus_target_window(hwnd: int) -> bool:
     """Safely restore and bring `hwnd` to foreground focus across threads."""
-    if sys.platform != "win32" or not hwnd or int(hwnd) <= 0:
+    if not hwnd or int(hwnd) <= 0:
+        return False
+    if sys.platform == "darwin":
+        from src.capture.macos_window import activate_window
+
+        return activate_window(hwnd)
+    if sys.platform != "win32":
         return False
     user32 = ctypes.windll.user32
     try:
@@ -462,6 +490,11 @@ class FocusGuard:
         raw = str(config.get(config_path, default_key) or "").strip().lower()
         if not raw:
             return 0
+        if sys.platform == "darwin":
+            # Read the configured physical key only. Do not install a keyboard listener.
+            from pynput.keyboard import Key
+            key = Key.__members__.get(raw)
+            return int(key.value.vk or 0) if key else 0
         if sys.platform == "win32":
             try:
                 from src.input.windows import key_name_to_vk
@@ -473,6 +506,9 @@ class FocusGuard:
         return fallback_vk if raw == default_key.lower() else 0
 
     def _is_key_pressed(self, vk: int) -> bool:
+        if sys.platform == "darwin" and vk > 0:
+            import Quartz
+            return bool(Quartz.CGEventSourceKeyState(Quartz.kCGEventSourceStateCombinedSessionState, vk))
         if sys.platform != "win32" or vk <= 0:
             return False
         state = ctypes.windll.user32.GetAsyncKeyState(vk)
@@ -497,8 +533,8 @@ class FocusGuard:
             f10_down = self._is_key_pressed(term_vk)
             if f10_down and not self._last_f10_down:
                 logger.warning(f"[SAFETY] {term_lbl} Emergency Stop hotkey pressed! Terminating...")
-                self._trigger_release_keys()
                 self._set_state(GuardState.TERMINATED)
+                self._trigger_release_keys()
                 self._play_sound("terminate")
                 break
             self._last_f10_down = f10_down

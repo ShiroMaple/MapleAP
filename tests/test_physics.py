@@ -1,43 +1,14 @@
 """
 Unit tests for PhysicsController overlapping key sequences, jump regimes,
-false-positive-proof rope verification, and Windows PostMessage lParam builder.
+and rope verification.
 """
 
 from __future__ import annotations
-from typing import List, Set, Tuple
 import pytest
 
 from src.combat.physics import PhysicsController
 from src.core.config import config
-from src.input.base import BaseInput
-from src.input.windows import BackgroundWindowInput, SCAN_CODES
-
-
-class RecordingInput(BaseInput):
-    """Records exact key_down/key_up sequence and concurrent held-key states."""
-
-    def __init__(self) -> None:
-        self.events: List[Tuple[str, str, Set[str]]] = []
-        self.held: Set[str] = set()
-
-    def key_down(self, key: str) -> None:
-        self.held.add(key)
-        self.events.append(("down", key, set(self.held)))
-
-    def key_up(self, key: str) -> None:
-        self.held.discard(key)
-        self.events.append(("up", key, set(self.held)))
-
-    def press(self, key: str, down_time=None) -> None:
-        self.key_down(key)
-        self.key_up(key)
-
-    def click(self, target, button="left") -> None:
-        pass
-
-    def release_all(self) -> None:
-        for k in list(self.held):
-            self.key_up(k)
+from tests.doubles import RecordingInput
 
 
 def test_directional_jump_overlaps_direction_and_jump():
@@ -191,15 +162,3 @@ def test_jump_grab_rope_confirms_real_climb():
     assert grabbed is True
     assert len(rec.held) == 0
     assert any(ev[0] == "down" and ev[1] == "up" for ev in rec.events)
-
-
-def test_background_input_lparam_encoding():
-    sc_right, ext_right = SCAN_CODES["right"]
-    lp_down = BackgroundWindowInput._build_lparam(sc_right, ext_right, is_up=False)
-    lp_up = BackgroundWindowInput._build_lparam(sc_right, ext_right, is_up=True)
-
-    assert ext_right is True
-    assert (lp_down & (1 << 24)) != 0
-    assert (lp_down & (1 << 31)) == 0
-    assert (lp_up & (1 << 30)) != 0
-    assert (lp_up & (1 << 31)) != 0

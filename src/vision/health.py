@@ -24,6 +24,12 @@ _EXP_PCT_RE = re.compile(r"(\d{1,3}(?:\.\d{1,2})?)\s*%")
 _INT_TOKEN_RE = re.compile(r"(\d{1,9})")
 
 
+def health_numbers_match_bar(current: int, maximum: int, bar_pct: Optional[float]) -> bool:
+    if maximum <= 0 or not 0 <= current <= maximum:
+        return False
+    return bar_pct is None or abs(current * 100.0 / maximum - bar_pct) <= 30.0
+
+
 def _parse_ratio_pair_from_text(text: str, bar_pct: Optional[float] = None) -> Optional[Tuple[int, int]]:
     """Parse `(current, maximum)` from OCR text such as `'HP [344/344]'`, tolerating slash artifacts."""
     cleaned = (text or "").replace(",", "").strip()
@@ -34,12 +40,7 @@ def _parse_ratio_pair_from_text(text: str, bar_pct: Optional[float] = None) -> O
     if m:
         cur = int(m.group(1))
         mx = int(m.group(2))
-        if mx > 0 and cur <= mx * 2:
-            if bar_pct is not None and 2.0 <= bar_pct <= 98.0:
-                est_pct = (cur / float(mx)) * 100.0
-                if abs(est_pct - bar_pct) > 30.0:
-                    return None
-            return cur, mx
+        return (cur, mx) if health_numbers_match_bar(cur, mx, bar_pct) else None
 
     # Recover rare cases where '/' rendered as '7' or '1' (e.g. '3447344' for '344/344')
     digits_only = "".join(ch for ch in cleaned if ch.isdigit())
@@ -120,6 +121,8 @@ def parse_hud_bar_numbers_from_boxes(
             if 0.0 <= pct_val <= 100.0:
                 out["exp_ocr_pct"] = pct_val
             prefix = exp_text[: m_pct.start()]
+        # RapidOCR may render the thousands separator as a period on the compact HUD.
+        prefix = re.sub(r"(?<=\d)[. ](?=\d{3}(?!\d))", "", prefix)
         m_vals = _INT_TOKEN_RE.findall(prefix)
         if m_vals:
             out["exp_value"] = int(m_vals[0])
@@ -151,6 +154,7 @@ class HealthBarReader:
         self._last_ocr_hp: float = -100.0
         self._last_ocr_mp: float = -100.0
         self._last_ocr_exp: float = -100.0
+        self._pending_exp: Optional[int] = None
 
     def get_cached_boxes(
         self,
@@ -205,6 +209,15 @@ class HealthBarReader:
             hp_pct=hp_pct,
             mp_pct=mp_pct,
         )
+        # A misread bracket can append the percentage to the XP digits. Require
+        # a second OCR sample before publishing a jump of two orders of magnitude.
+        value, previous = parsed["exp_value"], context.exp_value
+        if (value is not None and previous is not None and value >= 100 * max(1, previous)
+                and (self._pending_exp is None or len(str(value)) != len(str(self._pending_exp)))):
+            self._pending_exp = value
+            parsed["exp_value"] = parsed["exp_ocr_pct"] = None
+        else:
+            self._pending_exp = None
         context.set_health_numbers(
             hp_current=int(parsed["hp_current"]) if parsed["hp_current"] is not None else None,
             hp_max=int(parsed["hp_max"]) if parsed["hp_max"] is not None else None,
@@ -722,7 +735,6 @@ def scan_combat_zone_mob_hp_bars(
                 track_id=0,
                 hp_ratio=ratio,
                 is_moving_x=True,
-                zone="hp_bar",
             )
         )
 

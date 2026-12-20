@@ -4,8 +4,11 @@ displaying raw YOLO candidates (detected/tracked/ghost/below-threshold) alongsid
 """
 
 from __future__ import annotations
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 import time
+
+import cv2
 
 from src.combat.reach_calibrator import resolve_player_screen_anchor
 from src.core.config import config
@@ -16,6 +19,7 @@ from src.gui.qt_compat import (
     QAbstractItemView,
     QCheckBox,
     QColor,
+    QFileDialog,
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
@@ -93,6 +97,11 @@ class LogDebugWidget(QWidget):
         self._apply_debug_btn_style(False)
         self.btn_debug_mode.toggled.connect(self._on_debug_toggled)
         toolbar.addWidget(self.btn_debug_mode)
+
+        self.btn_save_frame = QPushButton()
+        self.btn_save_frame.setFixedHeight(28)
+        self.btn_save_frame.clicked.connect(self.save_capture_frame)
+        toolbar.addWidget(self.btn_save_frame)
 
         self.chk_auto_scroll = QCheckBox()
         self.chk_auto_scroll.setChecked(True)
@@ -209,10 +218,36 @@ class LogDebugWidget(QWidget):
     def retranslate_ui(self) -> None:
         self.btn_clear.setText(tr("logs_ui.clear_btn"))
         self.btn_debug_mode.setText(tr("logs_ui.debug_mode_btn"))
+        self.btn_save_frame.setText(tr("logs_ui.save_frame_btn"))
         self.chk_auto_scroll.setText(tr("logs_ui.auto_scroll"))
         self.group_yolo.setTitle(tr("logs_ui.yolo_title"))
         self.group_decision.setTitle(tr("logs_ui.decision_title"))
         self.group_events.setTitle(tr("logs_ui.events_title"))
+
+    def save_capture_frame(self) -> None:
+        frame = context.latest_frame
+        if frame is None:
+            self.append_log(tr("logs_ui.save_frame_missing"))
+            return
+
+        original = frame.copy()
+        filename = time.strftime("capture-%Y%m%d-%H%M%S.png")
+        path, _ = QFileDialog.getSaveFileName(
+            self, tr("logs_ui.save_frame_btn"), filename, "PNG (*.png)",
+        )
+        if not path:
+            return
+        try:
+            if not Path(path).suffix:
+                path += ".png"
+            ok, encoded = cv2.imencode(".png", original)
+            if not ok:
+                raise ValueError("PNG encoding failed")
+            Path(path).write_bytes(encoded.tobytes())
+        except (OSError, ValueError, cv2.error) as exc:
+            self.append_log(tr("logs_ui.save_frame_failed", reason=str(exc)))
+            return
+        self.append_log(tr("logs_ui.save_frame_done", path=Path(path).name))
 
     def append_log(self, text: str) -> None:
         """Append a single line to the history log view and auto-scroll if enabled."""
@@ -308,6 +343,25 @@ class LogDebugWidget(QWidget):
         lines.append("Emitted / Planned Actions:")
         for act in analysis.get("emitted_actions") or []:
             lines.append(f"  * {act}")
+
+        trial = analysis.get("grinding_trial")
+        preview = trial or analysis.get("grinding_preview")
+        if preview:
+            heading = "Battle-map decision trial:" if trial else "Battle-map decision preview (read-only):"
+            stock = preview.get("inventory")
+            stock_text = "unobserved"
+            if stock:
+                hp = stock.get("hp")
+                mp = stock.get("mp")
+                stock_text = f"HP {hp if hp is not None else '?'} / MP {mp if mp is not None else '?'}"
+            lines.extend([
+                "",
+                heading,
+                f"  Map: {preview['map_id'] or '-'} | Waypoint: {preview['waypoint'] or '-'}",
+                f"  Action: {preview['action']} | Reason: {preview['reason']}",
+                f"  Potion: {preview['potion'] or '-'} | Stock: {stock_text}",
+                f"  Recovery attempts: {preview['recovery_attempts']}",
+            ])
 
         self.decision_view.setPlainText("\n".join(lines))
 

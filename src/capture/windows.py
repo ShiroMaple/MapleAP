@@ -242,7 +242,6 @@ class WindowsCapturer(BaseCapturer):
                 if not self.hwnd:
                     time.sleep(0.5)
                     continue
-                context.window_handle = self.hwnd
 
             rect = self.get_window_rect(self.hwnd)
             if not rect:
@@ -252,7 +251,7 @@ class WindowsCapturer(BaseCapturer):
             self.window_info = rect
             bgr = self.grab_frame()
             if bgr is not None:
-                context.update_frame(bgr, self.window_info)
+                context.update_frame(bgr, self.window_info, window_handle=self.hwnd)
             else:
                 time.sleep(0.05)
 

@@ -1,0 +1,22 @@
+# Local original game frames. Both contributed appearance samples, never use as test.
+profile: mscw_classic
+frames:
+  - file: captures/construction-25.png
+    split: replay
+    session: construction-dec19
+    objects:
+      - {species: orange_mushroom, box: [920, 31, 973, 86], occluded: true}
+      - {species: octopus, box: [1034, 29, 1092, 86], occluded: true}
+      - {species: blue_snail, box: [225, 585, 266, 619], occluded: false}
+      - {species: stump, box: [1033, 569, 1068, 619], occluded: true}
+  - file: captures/construction-45.png
+    split: replay
+    session: construction-dec19
+    objects:
+      - {species: octopus, box: [724, 29, 790, 85], occluded: true}
+      - {species: orange_mushroom, box: [1033, 30, 1072, 86], occluded: true}
+      - {species: octopus, box: [1323, 29, 1366, 80], occluded: true}
+      - {species: octopus, box: [1150, 282, 1210, 353], occluded: false}
+      - {species: blue_snail, box: [1291, 484, 1327, 518], occluded: true}
+      - {species: blue_snail, box: [121, 586, 157, 619], occluded: true}
+      - {species: stump, box: [1045, 569, 1105, 619], occluded: false}

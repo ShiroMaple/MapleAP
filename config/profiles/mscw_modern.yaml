@@ -11,6 +11,7 @@ description: "MapleStory Classic Worlds (Modern Style - WASD移动/Space跳跃/F
 window:
   title: "MapleStory"
   process: "MapleStory"
+  macos_bundle_id: "com.nexon.maplestoryna_classic_exe"
   match_mode: "contains"
   width: 1920
   height: 1080

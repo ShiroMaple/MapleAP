@@ -92,11 +92,6 @@ vision:
     model_path: "assets/models/mob_yolov8n.onnx"
     cpu_threads: 3                  # ONNX Runtime CPU intra-op threads (capping avoids multi-core thrashing)
     confidence_threshold: 0.55
-    far_confidence_threshold: 0.60        # Confidence threshold for outer/far-zone detections
-    partition_enabled: true               # Player-centered near/far spatial ROI partitioning
-    near_roi_width_px: 760                # Near-zone crop width around player (@ 1080p reference)
-    near_roi_height_px: 420               # Near-zone crop height around player (@ 1080p reference)
-    far_scan_interval_frames: 5           # Outer-zone alternating scan cadence (at most 1 YOLO pass/frame)
     candidate_confidence_threshold: 0.25  # Floor for debug raw candidates & tracking continuation
     hysteresis_enabled: true              # Prevent frame-to-frame blinking on low-res ONNX inference
     track_keep_confidence: 0.30           # Continuation threshold for matched active mob tracks
@@ -173,7 +168,12 @@ combat:
 
 # Navigation & Path Planning
 navigation:
-  patrol_mode: "generic"            # Mutually exclusive patrol mode: "generic", "routine", or "off" (assist-only)
+  decision_preview:
+    enabled: false                  # Evaluate the battle-map controller during read-only capture
+    battle_map_id: ""               # Set from a confirmed battle map in the active Profile
+  decision_runtime:
+    enabled: false                  # Guarded Routine trial, applied on the next Run
+  patrol_mode: "generic"            # Mutually exclusive patrol mode: "generic", "local", "routine", or "off" (assist-only)
   move_tolerance: 3.5               # Position tolerance in minimap pixels
   adjust_tolerance: 1.5             # Fine-tune position tolerance
   record_layout: true               # Auto learn map topology with QuadTree
@@ -213,7 +213,7 @@ safety:
     use_movement_keybindings: false # Map rune arrows through profile keybindings when true
     timeout_seconds: 60
   lie_detector:
-    enabled: true                   # Enable Anti-Bot Lie Detector safeguard (awaiting MSCW template capture)
+    enabled: true                   # Monitor warning titles and text when supported by the active profile and mode
     pause_on_detect: true           # Immediately release keys & pause automation awaiting manual solving
     alert_sound: true               # Play urgent beep alarm when Lie Detector challenge triggers
   player_alert:

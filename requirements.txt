@@ -2,11 +2,13 @@
 numpy>=1.24.0
 opencv-python>=4.8.0
 onnxruntime>=1.16.0
+rapidocr-onnxruntime>=1.3.24
 pillow>=10.0.0
 
 # Screen Capture & Window Management
 mss>=9.0.0
 pywin32>=306; sys_platform == 'win32'
+pyobjc-framework-ScreenCaptureKit>=10.0; sys_platform == 'darwin'
 pygetwindow>=0.0.9
 
 # Humanized Input Simulation

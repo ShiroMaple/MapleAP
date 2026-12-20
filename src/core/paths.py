@@ -3,12 +3,10 @@ Unified frozen-safe and portable resource / writable runtime path resolution.
 
 Design rules:
 - Inside a PyInstaller frozen executable (`sys.frozen`):
-  * Readable bundled defaults (`config/config_default.yaml`, `config/profiles/`,
-    `resources/i18n/`, `resources/command_books/`, icons) prefer an adjacent override
-    beside the executable (`get_runtime_root()`) first and fall back transparently to
-    `sys._MEIPASS` (`get_bundle_root()`).
-  * Writable files (`config/config_user.yaml`, `logs/buff_timer.log`) always resolve to
-    the portable directory beside the executable so user edits persist across launches.
+  * Readable defaults prefer overrides in `get_runtime_root()` and fall back to
+    the bundled copies in `get_bundle_root()`.
+  * Writable files use the portable directory beside the executable or, for a
+    macOS app bundle, the user's Application Support directory.
 - In source/pytest execution (`not sys.frozen`), relative paths preserve exact CWD
   semantics while also falling back to repository root if launched from another directory.
 """
@@ -26,9 +24,16 @@ def is_frozen() -> bool:
 
 
 def get_runtime_root() -> str:
-    """Return the portable application root directory (executable dir when frozen)."""
+    """Return the application directory for persistent files and overrides."""
     if is_frozen():
-        return os.path.dirname(os.path.abspath(sys.executable))
+        executable_dir = os.path.dirname(os.path.abspath(sys.executable))
+        if sys.platform == "darwin":
+            contents_dir = os.path.dirname(executable_dir)
+            app_dir = os.path.dirname(contents_dir)
+            if os.path.basename(contents_dir) == "Contents" and app_dir.endswith(".app"):
+                support_dir = os.environ.get("MSAP_MAC_APP_SUPPORT_DIR", "~/Library/Application Support/MSAP")
+                return os.path.abspath(os.path.expanduser(support_dir))
+        return executable_dir
     return os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 
 
@@ -88,7 +93,7 @@ def resolve_resource_dirs(rel_dir: str) -> List[str]:
 def resolve_writable_path(path: str) -> str:
     """
     Resolve a writable file path.
-    In frozen portable mode, relative paths always bind beside the executable rather than CWD or `_MEIPASS`.
+    In frozen mode, relative paths resolve under the persistent runtime root.
     """
     if not path or os.path.isabs(path):
         return path
@@ -100,7 +105,7 @@ def resolve_writable_path(path: str) -> str:
 def resolve_writable_from_path(path: str) -> str:
     """
     Map an existing file/dir path (possibly located inside read-only `_MEIPASS`)
-    to a persistent writable location beside the frozen executable.
+    to its equivalent under the persistent runtime root.
     """
     if not path:
         return path

@@ -1,7 +1,7 @@
 # ==============================================================================
 # MSAP Profile: MapleStory Classic Worlds - Classic Style (经典按键布局)
 # Target Process: MapleStory.exe (PID dynamic)
-# Movement: Arrow Keys | Jump: Alt | Interact: Space | Attack: Ctrl
+# Movement: Arrow Keys | Jump: Alt | Interact: Space | Attack: A
 # ==============================================================================
 
 profile_name: "mscw_classic"
@@ -11,6 +11,7 @@ description: "MapleStory Classic Worlds (Classic Style - 方向键移动/Alt跳�
 window:
   title: "MapleStory"
   process: "MapleStory"
+  macos_bundle_id: "com.nexon.maplestoryna_classic_exe"
   match_mode: "contains"
   width: 1920
   height: 1080
@@ -26,7 +27,7 @@ keybindings:
   jump: "alt"                       # Left Alt / Right Alt 跳跃
   
   # Combat & Interaction
-  attack: "ctrl"                    # Left Ctrl / Right Ctrl 主攻击 / 普通攻击
+  attack: "a"                       # 主攻击（当前 MSCW 角色）
   sub_attack: "c"                   # 副攻击补刀快捷键 (Sub-Attack Finisher)
   interact: "space"                 # Space 对话与采集 (NPC Chat / Interact)
   loot: "z"                         # Z 捡取物品 (Pick Up)
@@ -58,25 +59,150 @@ keybindings:
 
 # Visual Perception & Template Assets
 vision:
-  templates_dir: "assets/templates/profiles/mscw"
+  templates_dir: "assets/templates/profiles/mscw_classic"
+  player_tracker:
+    # Isolate name glyphs from the light industrial background at native resolution.
+    glyph_min_gray: 220
   minimap:
     auto_detect: true
-    manual_bounds: [10, 35, 200, 150]
+    require_profile_templates: true
+    # The marker still scores 0.806 while partly overlapping the bottom-right portal.
+    player_template_min_similarity: 0.78
+    # In Sunset Sky the left frame covers part of the marker. The visible slice scores at least 0.89.
+    player_left_edge:
+      clipped_columns: 2
+      search_width: 14
+      min_similarity: 0.85
+    # The visible slice at the Sunset Sky right wall scores 0.918.
+    player_right_edge:
+      clipped_columns: 2
+      search_width: 14
+      min_similarity: 0.88
+    # Native pixels inside the calibrated minimap widget.
+    map_title:
+      box: [48, 26, 142, 34]
+      right_inset: 4  # Exclude the bright frame on narrower maps such as Sunset Sky.
+      brightness_min: 240
+      max_difference: 0.5
     player_marker_mode: "auto"
   health_bar:
     enabled: true
     hp_box: [0.367, 0.976, 0.078, 0.020]
     mp_box: [0.446, 0.976, 0.079, 0.020]
     exp_box: [0.526, 0.976, 0.078, 0.020]
+  potion_stock:
+    # Native 1366x796 macOS window sample, including its title bar.
+    # Shift renders a visible 0 alongside the red potion icon when depleted.
+    frame_size: [1366, 796]
+    sample_period_seconds: 0.5
+    min_ocr_confidence: 0.94
+    layout:
+      box: [938, 723, 138, 5]
+      template: "potion_stock/quickbar.png"
+      min_similarity: 0.96
+    quantity_ocr:
+      foreground_rgb: [[255, 255, 255], [236, 255, 255], [144, 197, 253], [161, 197, 253],
+                       [238, 255, 255], [153, 204, 255], [170, 204, 255]]
+      color_tolerance: 5
+      scale: 6
+      positive_min_brightness: 175
+      positive_scale: 7
+      positive_width: 25  # Exclude the adjacent shortcut border when reading a single digit.
+    slots:
+      shift:
+        positive_fallback: true
+        item:
+          box: [947, 662, 21, 14]
+          template: "potion_stock/shift_red.png"
+          min_similarity: 0.97
+        quantity_box: [940, 677, 30, 10]
+        exhausted:
+          box: [940, 677, 7, 10]
+          template: "potion_stock/shift_zero_digit.png"
+          min_similarity: 0.952
+      end:
+        item:
+          box: [1018, 696, 22, 14]
+          template: "potion_stock/end_blue.png"
+          min_similarity: 0.97
+        quantity_box: [1010, 711, 30, 10]
   detection:
     model_path: "assets/models/mob_yolov8n.onnx"
     confidence_threshold: 0.55
     iou_threshold: 0.45
     target_classes: ["mob"]
+    mob_appearance:
+      model: "monsters/appearance.json"
+      frame_size: [1366, 796]       # Native macOS capture verified with red snails and orange mushrooms
+      anchor_tolerance: 42
+      max_mean_error: 20
+    # V0.6 offline motion hypotheses, pending dynamic capture validation.
+    motion:
+      ignore_rects: [[0, 29, 197, 220], [908, 29, 1366, 170]]
+      max_step_px: 64
+      inlier_px: 1.6
+      consensus: 0.62
+      plate_size: [44, 13]
+      plate_score: 0.72
+      plate_margin: 0.09
+      search_px: 80
+      walk_px_sec: 22
+      impulse_px_sec: 285
+      rise_px_sec: 135
+      support:
+        plate_offset: 10
+        contrast: 28
+        window: 21
+        votes: 13
+        bridge: 17
+        min_span: 76
+        settle_frames: 3
+        history: 9
+      settle_sec: 0.16
+    # V0.5 initial fixed-camera replay parameters. No combat consumer.
+    density:
+      motion_window: 10
+      horizon_sec: 0.5
+      near_multiple: 2.0
+      min_speed_px_sec: 12.0
+      duplicate_iou: 0.92
+    scene:
+      partial_fraction: 0.40   # Existing tracks only, below the full template threshold
+      partial_memory_sec: 0.50
+      max_gap_sec: 0.25
+      memory_sec: 0.35
+      overlay_memory_sec: 1.6  # Only for confirmed motion through a verified HUD region
+      speed_px_sec: 340.0
+      jitter_px: 18.0
+      level_px: 24.0
+      camera_shift_px: 5.0
+    # Shared by live detection and the annotation workspace. Candidates are separate.
+    sample_studio:
+      directory: "assets/templates/profiles/mscw_classic/monsters/verified"
+      reference: "https://meowdb.com/msclassic/zh-cn/monsters"
+      area: [0, 29, 1366, 796]   # Include platforms below the quickbar and both screen edges
+      # Native window coordinates. Exclude only verified overlays from similarity checks.
+      ignore_rects: [[283, 729, 1081, 796], [935, 652, 1081, 729]]
+      min_change: 0.001
+      reuse_score: 0.88
+    # V0.12.6 species allowlist in the original scan order (NMS tie breaks).
+    template_benchmark:
+      folders:
+        stump: stump
+        octopus: octopus
+        red_snail: red_snail
+        slime: slime
+        green_mushroom: green_mushroom
+        orange_mushroom: orange_mushroom
+        blue_snail: blue_snail
+        shroom: shroom
+      background_bgr: [0, 255, 0]
+      anchor_tolerance: 8
+      pixel_tolerance: 24
+      min_fraction: 0.55
   camera:
     pixels_per_minimap_px: 16.0
     player_screen_y_ratio: 0.54
-    minimap_content_bounds: null
 
 # Combat Reach & Navigation Policy
 combat:
@@ -88,11 +214,43 @@ combat:
   max_stationary_attacks: 4
 
 navigation:
+  single_platform:
+    enabled: true
+    attack_reach_px: 300
+    support_timeout_sec: 6.0
+    # Native macOS window and provisional Windows client size. Never scale sprites.
+    capture_sizes:
+      darwin: [[1366, 796]]
+      win32: [[1366, 768]]
+  local_target_only: false
+  local_target:
+    feet_offset_px: 34.0
+    floor_tolerance_px: 22.0
+    match_distance_px: 42.0
+    max_age_sec: 0.24
+    interval_sec: 0.85
+  # Local walking demo. Distances are in minimap pixels. Independent of saved map IDs and routes.
+  local_patrol:
+    radius_px: 12.0
+    edge_margin_px: 4.0
+    min_span_px: 7.0
+    level_tolerance_px: 3.0
+    turn_tolerance_px: 1.5
+    attack_interval_sec: 1.25
   use_jump_for_horizontal: false
   platform_drop_tolerance: 16.0
   max_hunt_deviation_pixels: 250
 
 safety:
+  lie_detector:
+    # Two user-supplied MSCW title samples. Alert only, no assumed popup position.
+    title_templates: ["lie_detector/guide_title.png", "lie_detector/dark_title.png"]
+    title_min_similarity: 0.90
+    title_interval_sec: 0.12
+    # Experimental fallback for other layouts. Keep a human present.
+    warning_terms: ["Lie Detector", "Lie Detection", "CAPTCHA", "测谎", "測謊"]
+    scan_interval_sec: 0.8
+    scan_timeout_sec: 4.0
   rune_solver:
     use_movement_keybindings: false
   player_alert:

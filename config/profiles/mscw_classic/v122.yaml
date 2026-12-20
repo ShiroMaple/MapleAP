@@ -1,0 +1,4 @@
+profile: mscw_classic
+hold_species: [green_mushroom]
+lost_target_sec: 0.95
+max_hold_sec: 3.5

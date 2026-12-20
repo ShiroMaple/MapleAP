@@ -1,0 +1,10 @@
+profile: mscw_classic
+attack_reach_px: 300
+# Camera votes only. Do not mask terrain, character or warning detection.
+camera_exclusions:
+  - [933, 615, 1084, 730]  # expanded hotbar
+  - [1136, 75, 1366, 334]  # expanded quest list
+recovery_sec: 0.48
+confirm_frames: 2
+tail_sec: 3.0
+tail_frames: 64

@@ -6,12 +6,16 @@ from __future__ import annotations
 import ctypes
 from ctypes import wintypes
 import logging
+import sys
 import threading
 import time
 from typing import Callable, Dict, Optional, Set, Tuple
 
 from src.input.base import BaseInput
 from src.input.humanizer import Humanizer
+
+if sys.platform != "win32":
+    raise ImportError("The Windows input backend requires Windows")
 
 logger = logging.getLogger("MSAP.Input.Windows")
 
@@ -277,8 +281,6 @@ class WindowsDirectInput(BaseInput):
             return key.lower().strip() in self._held_keys
 
     def key_down(self, key: str) -> None:
-        if self._is_input_blocked():
-            return
         norm_key = key.lower().strip()
         if norm_key not in SCAN_CODES:
             logger.warning(f"Unmapped key: '{key}'")
@@ -286,6 +288,8 @@ class WindowsDirectInput(BaseInput):
 
         scan_code, is_extended = SCAN_CODES[norm_key]
         with self._lock:
+            if self._is_input_blocked():
+                return
             self._send_key_event(scan_code, is_extended, is_up=False)
             self._held_keys.add(norm_key)
 

@@ -175,10 +175,11 @@ def detect_nameplate_pills(
     chroma = c_max.astype(np.int16) - c_min.astype(np.int16)
 
     # Neutral bright glyph strokes on darkened semi-transparent backdrop
+    glyph_min_gray = int(config.get("vision.player_tracker.glyph_min_gray", 145))
     k_dark = max(5, int(round(9 * scale)) | 1)
     local_dark = cv2.erode(gray, cv2.getStructuringElement(cv2.MORPH_RECT, (k_dark, k_dark)))
     anchored_white = (
-        (gray >= 145)
+        (gray >= glyph_min_gray)
         & (chroma <= 82)
         & (local_dark <= 105)
         & ((gray.astype(np.int16) - local_dark.astype(np.int16)) >= 65)
@@ -242,7 +243,7 @@ def detect_nameplate_pills(
         body_c = inner_c[r0:r1, c0:c1]
 
         dark_frac = float(np.mean(body_g <= 118))
-        white_mask = (body_g >= 145) & (body_c <= 82)
+        white_mask = (body_g >= glyph_min_gray) & (body_c <= 82)
         stroke_frac = float(np.mean(white_mask))
         horiz_cov = float(np.mean(np.any(white_mask, axis=0)))
         if dark_frac < 0.24 or not (0.05 <= stroke_frac <= 0.65) or horiz_cov < 0.42:

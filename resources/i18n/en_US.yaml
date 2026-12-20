@@ -500,6 +500,8 @@ config_schema:
     combat__character_stats__max_jump_pct: "Max Buffed Jump Cap (%)"
     navigation__move_tolerance: "Waypoint Arrival Tolerance (minimap px)"
     navigation__patrol_mode: "Patrol Mode (Generic / Routine / Local / Single-Platform Combat / Off)"
+    navigation__single_platform__capture_sizes__darwin: "macOS window capture sizes"
+    navigation__single_platform__capture_sizes__win32: "Windows client area capture sizes"
     navigation__single_platform__enabled: "Enable Single-Platform Combat Option"
     navigation__single_platform__attack_reach_px: "Single-platform attack range (px)"
     navigation__single_platform__support_timeout_sec: "Platform confirmation timeout (seconds)"

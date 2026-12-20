@@ -498,6 +498,8 @@ config_schema:
     combat__character_stats__max_jump_pct: "戰鬥最高有效跳躍力上限 (%)"
     navigation__move_tolerance: "路點到達容差 (小地圖 px)"
     navigation__patrol_mode: "巡航模式 (通用簡易 / 地圖路徑 / 局部 / 單平台戰鬥 / 關閉)"
+    navigation__single_platform__capture_sizes__darwin: "macOS 視窗擷取尺寸"
+    navigation__single_platform__capture_sizes__win32: "Windows 用戶端區域擷取尺寸"
     navigation__single_platform__enabled: "啟用單平台戰鬥模式選項"
     navigation__single_platform__attack_reach_px: "單平台水平攻擊距離（像素）"
     navigation__single_platform__support_timeout_sec: "等待角色站穩的最長時間（秒）"

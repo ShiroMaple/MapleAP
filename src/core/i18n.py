@@ -117,8 +117,7 @@ class I18nManager:
         logger.info(f"Switched interface language to: {lang_code} ({self.SUPPORTED_LANGUAGES[lang_code]})")
 
         # Update config
-        config.set("system.language", lang_code)
-        config.save_user_config()
+        config.save_user_override("system.language", lang_code)
 
         # Publish event
         event_bus.publish(LanguageChangedEvent(lang_code))

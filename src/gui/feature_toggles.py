@@ -559,18 +559,19 @@ class FeatureTogglePanel(QFrame):
                 h_cb.setText(str(tr(h_spec.i18n_key)))
                 h_cb.setToolTip(h_spec.tooltip)
 
+        limit_features = local_active or config.get("navigation.patrol_mode") == "single_platform"
         disabled_tip = str(tr("toggles.local_disabled_tip"))
         for tid in _LOCAL_DISABLED_TOGGLE_IDS:
             entry = self._checkboxes.get(tid)
             if entry is not None:
                 t_spec, t_cb = entry
-                t_cb.setEnabled(not local_active)
-                t_cb.setToolTip(disabled_tip if local_active else t_spec.tooltip)
+                t_cb.setEnabled(not limit_features)
+                t_cb.setToolTip(disabled_tip if limit_features else t_spec.tooltip)
             hk_entry = self._hotkey_buttons.get(tid)
             if hk_entry is not None:
                 _, hk_btn = hk_entry
-                hk_btn.setEnabled(not local_active)
-                if local_active:
+                hk_btn.setEnabled(not limit_features)
+                if limit_features:
                     hk_btn.setToolTip(disabled_tip)
                 else:
                     hk_btn.retranslate_ui()

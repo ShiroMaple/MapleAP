@@ -44,9 +44,6 @@ def isolated_gui_env(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "user_path", str(user_cfg))
     config.reload()
     i18n.set_language("zh_CN")
-    if user_cfg.exists():
-        user_cfg.unlink()
-    config.reload()
     config.switch_profile("mscw_classic", persist=False)
     context.is_running = False
     context.is_paused = False
@@ -68,6 +65,8 @@ def _find_patrol_combo(window: MainWindow):
 
 
 def test_single_platform_gate_and_default_preserved(qapp, isolated_gui_env):
+    i18n.set_language("en_US")
+    i18n.set_language("zh_CN")
     config.switch_profile("mscw_modern", persist=False)
     assert config.get("navigation.patrol_mode") == "generic"
     assert is_single_platform_combat_available() is False
@@ -137,7 +136,7 @@ def test_single_platform_selection_hints_and_i18n(qapp, isolated_gui_env):
         assert panel.radio_mode_local.isEnabled() is True
         assert panel.radio_mode_single_platform.isEnabled() is True
 
-        # Selecting single_platform keeps routine hidden, shows hint, preserves local-only disabled toggles
+        # Selecting single_platform keeps routine hidden, shows hint, disables incompatible features
         panel.radio_mode_single_platform.setChecked(True)
         qapp.processEvents()
         assert config.get("navigation.patrol_mode") == "single_platform"
@@ -147,9 +146,9 @@ def test_single_platform_selection_hints_and_i18n(qapp, isolated_gui_env):
         assert window.lbl_single_platform_hint.isVisible() is True
         assert window.lbl_local.isVisible() is False
         assert panel.get_checkbox("enable_dynamic_hunting").text() == tr("toggles.items.enable_dynamic_hunting")
-        assert panel.get_checkbox("finisher_enabled").isEnabled() is True
-        assert panel.get_checkbox("buffs_enabled").isEnabled() is True
-        assert panel.get_checkbox("auto_loot").isEnabled() is True
+        assert panel.get_checkbox("finisher_enabled").isEnabled() is False
+        assert panel.get_checkbox("buffs_enabled").isEnabled() is False
+        assert panel.get_checkbox("auto_loot").isEnabled() is False
 
         hint_text = window.lbl_single_platform_hint.text()
         radio_tip = panel.radio_mode_single_platform.toolTip()

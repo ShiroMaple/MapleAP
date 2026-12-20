@@ -244,7 +244,7 @@ class MainWindow(QMainWindow):
         mode = str(config.get("navigation.patrol_mode", "generic")).strip().lower()
         local = mode == "local"
         single_platform = mode == "single_platform"
-        self._sync_takeover(local)
+        self._sync_takeover(local or single_platform)
         self.lbl_routine.setVisible(not local and not single_platform)
         self.combo_routine.setVisible(not local and not single_platform)
         self.lbl_local.setVisible(local and not context.lie_detector_active)
@@ -284,7 +284,7 @@ class MainWindow(QMainWindow):
         # A key delivered directly to the Qt window need not update global key
         # state. It may stop the run, but must never acknowledge the warning.
         key = str(config.get("safety.focus_guard.terminate_hotkey", "") or "").strip().lower()
-        if (key and context.is_running and config.get("navigation.patrol_mode") == "local"
+        if (key and context.is_running and config.get("navigation.patrol_mode") in ("local", "single_platform")
                 and qt_key_to_canonical_name(event.key(), event.text()) == key):
             engine.request_takeover()
             event.accept()

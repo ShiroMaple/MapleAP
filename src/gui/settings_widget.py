@@ -856,13 +856,14 @@ class SettingsWidget(QWidget):
                     else entry.base_tooltip
                 )
             elif _is_disabled_in_local_mode(entry.key_path):
+                limited = local_active or single_platform_active
                 if entry.editor_widget is not None:
-                    entry.editor_widget.setEnabled(not local_active)
+                    entry.editor_widget.setEnabled(not limited)
                 if entry.name_label is not None:
-                    color = "#6b7280" if local_active else "#eef2f7"
+                    color = "#6b7280" if limited else "#eef2f7"
                     entry.name_label.setStyleSheet(f"color: {color}; font-size: 12.5px; font-weight: 500;")
                 entry.row_widget.setToolTip(
-                    f"{entry.base_tooltip}\n{disabled_tip}" if local_active else entry.base_tooltip
+                    f"{entry.base_tooltip}\n{disabled_tip}" if limited else entry.base_tooltip
                 )
 
     def _apply_setting(self, key_path: str, value: Any) -> None:

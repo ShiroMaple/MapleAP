@@ -125,7 +125,7 @@ toggles:
   mode_single_platform: "單平台戰鬥"
   mode_single_platform_tip: "需站穩在同層平台，無需路線；使用主程式「自動索敵打怪」攻擊開關與 HP/MP 補給開關，自動跨層已關閉。"
   mode_single_platform_unavailable_tip: "目前 Profile 未開啟 navigation.single_platform.enabled，無法新選擇單平台戰鬥模式"
-  local_disabled_tip: "局部模式不使用此功能（已保留原設定，未修改配置）"
+  local_disabled_tip: "目前巡航模式不使用此功能，原設定已保留"
   mode_off: "關閉"
   mode_off_tip: "勾選開啟自動巡航；取消勾選即關閉巡航（僅執行勾選的自動回HP/MP、定時Buff、安全防護等非位移輔助功能）"
   items:
@@ -499,6 +499,8 @@ config_schema:
     navigation__move_tolerance: "路點到達容差 (小地圖 px)"
     navigation__patrol_mode: "巡航模式 (通用簡易 / 地圖路徑 / 局部 / 單平台戰鬥 / 關閉)"
     navigation__single_platform__enabled: "啟用單平台戰鬥模式選項"
+    navigation__single_platform__attack_reach_px: "單平台水平攻擊距離（像素）"
+    navigation__single_platform__support_timeout_sec: "等待角色站穩的最長時間（秒）"
     navigation__decision_preview__enabled: "戰鬥地圖決策預覽（唯讀）"
     navigation__decision_preview__battle_map_id: "已驗證的戰鬥地圖 ID"
     navigation__decision_runtime__enabled: "戰鬥地圖實驗執行"

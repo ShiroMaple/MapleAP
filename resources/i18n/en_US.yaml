@@ -125,7 +125,7 @@ toggles:
   mode_single_platform: "Single-Platform Combat"
   mode_single_platform_tip: "Stand steadily on the same platform; no routine required. Uses the main Auto Engage Mobs attack switch and HP/MP supply switches; auto cross-platform travel is disabled."
   mode_single_platform_unavailable_tip: "Unavailable: active profile has not enabled navigation.single_platform.enabled"
-  local_disabled_tip: "Not used in Local mode (saved setting is preserved unchanged)"
+  local_disabled_tip: "Inactive in this patrol mode. Your settings are preserved."
   mode_off: "Off"
   mode_off_tip: "Check to enable autonomous patrol; uncheck to turn patrol OFF (runs checked non-movement modules such as Auto HP/MP, Timed Buffs, and Safety)"
   items:
@@ -501,6 +501,8 @@ config_schema:
     navigation__move_tolerance: "Waypoint Arrival Tolerance (minimap px)"
     navigation__patrol_mode: "Patrol Mode (Generic / Routine / Local / Single-Platform Combat / Off)"
     navigation__single_platform__enabled: "Enable Single-Platform Combat Option"
+    navigation__single_platform__attack_reach_px: "Single-platform attack range (px)"
+    navigation__single_platform__support_timeout_sec: "Platform confirmation timeout (seconds)"
     navigation__decision_preview__enabled: "Read-only Battle-map Decision Preview"
     navigation__decision_preview__battle_map_id: "Verified Battle Map ID"
     navigation__decision_runtime__enabled: "Experimental Battle-map Execution"

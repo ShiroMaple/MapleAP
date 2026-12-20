@@ -1,5 +1,6 @@
 """Offline desktop combat checks. No capture, OS input, or saved user settings."""
 from queue import SimpleQueue
+from copy import deepcopy
 from unittest.mock import Mock
 
 import numpy as np
@@ -31,6 +32,17 @@ def test_windows_client_alignment_keeps_pixels(profile):
     assert calibrated_frame(frame, profile, "darwin") is frame
     with pytest.raises(ValueError, match="Unsupported"):
         calibrated_frame(client[:, :-1], profile, "win32")
+
+
+def test_session_detects_live_strategy_changes(profile, monkeypatch, tmp_path):
+    cfg = ConfigManager(user_path=str(tmp_path / "state.yaml"))
+    assert cfg.switch_profile("mscw_classic", persist=False)
+    cfg.set("navigation.patrol_mode", MODE)
+    monkeypatch.setattr("src.decision.single_platform.config", cfg)
+    session = PlatformSession(deepcopy(profile), 1, Mock())
+    assert not session.changed()
+    cfg.set("navigation.single_platform.enabled", False)
+    assert session.changed()
 
 
 def test_frozen_combat_and_gui_supplies(profile, monkeypatch):

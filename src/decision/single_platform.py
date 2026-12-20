@@ -113,7 +113,7 @@ class PlatformSession:
         self.executor = None
         opts = profile["navigation"].get(MODE, {})
         safety = profile["safety"]
-        if (not opts.get("enabled") or not window or not safety["focus_guard"]["enabled"]
+        if (opts.get("enabled") is not True or not window or not safety["focus_guard"]["enabled"]
                 or not safety["lie_detector"]["enabled"]):
             raise ValueError("Single-platform combat requires profile support, game window, focus and warning guards")
         if profile["profile_name"] != profile["active_profile"]:
@@ -132,6 +132,7 @@ class PlatformSession:
     def changed(self):
         return (config.get("active_profile") != self.profile["active_profile"]
                 or config.get("navigation.patrol_mode") != MODE
+                or config.get("navigation.single_platform") != self.profile["navigation"][MODE]
                 or config.get("navigation.enable_dynamic_hunting") != self.profile["navigation"]["enable_dynamic_hunting"]
                 or config.get("keybindings") != self.profile["keybindings"]
                 or config.get("safety.health_monitor") != self.profile["safety"]["health_monitor"]

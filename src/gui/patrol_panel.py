@@ -238,19 +238,33 @@ def _build_job_key_meta(profile_name: str, base_kb: dict[str, Any], job: JobSpec
 
 
 class PatrolPanel(QFrame):
-    """Full-width dark-theme card configuring V0.15 trial_v15 arguments."""
+    """One settings card and input permission selector for all desktop clients."""
 
     annotation_requested = Signal(str)
     atlas_changed = Signal(str)
 
-    def __init__(self, profile: str, parent=None) -> None:
+    def __init__(self, profile: str, parent=None, *, client_controls=None) -> None:
         super().__init__(parent)
         self._profile = profile
-        self._spec: ProfilePatrolSpec = load_profile_spec(profile)
         self._syncing = False
         self._session_locked = False
         self._allow_map = False
         self._display_identity = None
+        self.client_controls = client_controls
+        if client_controls is not None:
+            # The client supplies just its fields. Never construct a second panel
+            # with unrelated job loadouts or persist those settings for this client.
+            layout = QVBoxLayout(self)
+            layout.setContentsMargins(0, 0, 0, 0)
+            layout.addWidget(client_controls)
+            self.form = client_controls.form
+            self.top_bar, self.common_bar = self.form.top_bar, self.form.common_bar
+            self.env_tabs = self.form.routes
+            self.spin_seconds = client_controls.seconds
+            self._build_authority()
+            self.retranslate_ui()
+            return
+        self._spec: ProfilePatrolSpec = load_profile_spec(profile)
         self._predict_attacks = True
         self._one_shot = False
 
@@ -323,6 +337,35 @@ class PatrolPanel(QFrame):
         self._lang_handler = _on_lang
         event_bus.subscribe(LanguageChangedEvent, self._lang_handler)
 
+    def _build_authority(self) -> None:
+        base_font = make_ui_font(pixel_size=MIN_UI_FONT_PX)
+        self.run_mode_box = QFrame(self.top_bar)
+        self.run_mode_box.setObjectName("runModeBox")
+        self.run_mode_box.setProperty("executeArmed", False)
+        self.run_mode_box.setFont(base_font)
+        self.run_mode_box.setStyleSheet(authority_style(MOON))
+        run_layout = QHBoxLayout(self.run_mode_box)
+        run_layout.setContentsMargins(3, 3, 3, 3)
+        run_layout.setSpacing(4)
+        self.run_mode_box.setMinimumHeight(36)
+
+        self.radio_read_only = QRadioButton()
+        self.radio_read_only.setObjectName("radioReadOnly")
+        self.radio_read_only.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.radio_read_only.setFont(base_font)
+        self.radio_execute = QRadioButton()
+        self.radio_execute.setObjectName("radioExecute")
+        self.radio_execute.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.radio_execute.setFont(base_font)
+        self.run_mode_group = QButtonGroup(self)
+        self.run_mode_group.addButton(self.radio_read_only)
+        self.run_mode_group.addButton(self.radio_execute)
+        self.radio_read_only.setChecked(True)
+        self.radio_read_only.toggled.connect(self._on_run_mode_changed)
+        self.radio_execute.toggled.connect(self._on_run_mode_changed)
+        run_layout.addWidget(self.radio_read_only, 1)
+        run_layout.addWidget(self.radio_execute, 1)
+
     def _build_ui(self) -> None:
         base_font = make_ui_font(pixel_size=MIN_UI_FONT_PX)
         self.form = PatrolForm(self)
@@ -369,32 +412,7 @@ class PatrolPanel(QFrame):
             self.combo_record.setCurrentIndex(default_rec_idx)
         _set_combo_item_enabled(self.combo_record, self.combo_record.findData("strikes"), False)
 
-        self.run_mode_box = QFrame(self.top_bar)
-        self.run_mode_box.setObjectName("runModeBox")
-        self.run_mode_box.setProperty("executeArmed", False)
-        self.run_mode_box.setFont(base_font)
-        self.run_mode_box.setStyleSheet(authority_style(MOON))
-        run_layout = QHBoxLayout(self.run_mode_box)
-        run_layout.setContentsMargins(3, 3, 3, 3)
-        run_layout.setSpacing(4)
-        self.run_mode_box.setMinimumHeight(36)
-
-        self.radio_read_only = QRadioButton()
-        self.radio_read_only.setObjectName("radioReadOnly")
-        self.radio_read_only.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.radio_read_only.setFont(base_font)
-        self.radio_execute = QRadioButton()
-        self.radio_execute.setObjectName("radioExecute")
-        self.radio_execute.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.radio_execute.setFont(base_font)
-        self.run_mode_group = QButtonGroup(self)
-        self.run_mode_group.addButton(self.radio_read_only)
-        self.run_mode_group.addButton(self.radio_execute)
-        self.radio_read_only.setChecked(True)
-        self.radio_read_only.toggled.connect(self._on_run_mode_changed)
-        self.radio_execute.toggled.connect(self._on_run_mode_changed)
-        run_layout.addWidget(self.radio_read_only, 1)
-        run_layout.addWidget(self.radio_execute, 1)
+        self._build_authority()
 
         top.addWidget(self.lbl_hp)
         top.addWidget(self.spin_hp)
@@ -792,13 +810,15 @@ class PatrolPanel(QFrame):
 
     def _on_run_mode_changed(self, _checked: bool) -> None:
         execute = self.radio_execute.isChecked()
+        self.run_mode_box.setProperty("executeArmed", execute)
+        self.run_mode_box.style().unpolish(self.run_mode_box)
+        self.run_mode_box.style().polish(self.run_mode_box)
+        if self.client_controls is not None:
+            return
         _set_combo_item_enabled(self.combo_record, self.combo_record.findData("strikes"), execute)
         if not execute and self.combo_record.currentData() == "strikes":
             fallback = self.combo_record.findData(_DEFAULT_RECORD_MODE)
             self.combo_record.setCurrentIndex(max(0, fallback))
-        self.run_mode_box.setProperty("executeArmed", execute)
-        self.run_mode_box.style().unpolish(self.run_mode_box)
-        self.run_mode_box.style().polish(self.run_mode_box)
         if not self._syncing:
             self._refresh_hints()
 
@@ -1215,6 +1235,11 @@ class PatrolPanel(QFrame):
     def set_session_locked(self, locked: bool, *, allow_map: bool = False) -> None:
         """Lock parameter editing during a run, optionally keeping current-page map controls active."""
         self._session_locked = bool(locked)
+        if self.client_controls is not None:
+            self.client_controls.setEnabled(not locked)
+            # The dashboard owns the selector widget after reparenting.
+            self.run_mode_box.setEnabled(not locked)
+            return
         self._allow_map = bool(allow_map) if self._session_locked else False
         self._sync_mode_constraints(preserve_atlas_draft=self._session_locked and self._allow_map)
         self._refresh_hints()
@@ -1463,7 +1488,8 @@ class PatrolPanel(QFrame):
 
     def set_identity(self, identity) -> None:
         self._display_identity = identity
-        self._refresh_hints()
+        if self.client_controls is None:
+            self._refresh_hints()
 
     def _refresh_hints(self) -> None:
         if not self._spec.jobs:
@@ -1638,6 +1664,13 @@ class PatrolPanel(QFrame):
 
     def retranslate_ui(self) -> None:
         """Retranslate all visible labels and tooltips without resetting any selections."""
+        self.radio_read_only.setText(str(tr("patrol_panel.run_read_only")))
+        self.radio_read_only.setToolTip(str(tr("patrol_panel.run_read_only_tip")))
+        self.radio_execute.setText(str(tr("patrol_panel.run_execute")))
+        self.radio_execute.setToolTip(str(tr("patrol_panel.run_execute_tip")))
+        if self.client_controls is not None:
+            self.client_controls.translate()
+            return
         self._syncing = True
         try:
             self.lbl_hp.setText(str(tr("patrol_panel.hp_label")))
@@ -1674,11 +1707,6 @@ class PatrolPanel(QFrame):
             self.cb_one_shot.setText(str(tr("patrol_panel.one_shot_cb")))
             self.cb_one_shot.setToolTip(str(tr("patrol_panel.one_shot_tip")))
             self.cb_pet_food.setText(str(tr("patrol_controls.pet_food_cb")))
-            self.radio_read_only.setText(str(tr("patrol_panel.run_read_only")))
-            self.radio_read_only.setToolTip(str(tr("patrol_panel.run_read_only_tip")))
-            self.radio_execute.setText(str(tr("patrol_panel.run_execute")))
-            self.radio_execute.setToolTip(str(tr("patrol_panel.run_execute_tip")))
-
             self.lbl_job_picker.setText(str(tr("patrol_controls.job_picker_label")))
             self.job_picker.retranslate_ui()
 

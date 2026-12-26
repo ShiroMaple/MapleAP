@@ -339,11 +339,11 @@ def console_style(t: Theme) -> str:
     QPushButton[patrolKey=true] {{ color: {t.info}; background: {t.low}; font-weight: 600; }}
     QPushButton[patrolKey=true][recording=true] {{ color: {t.warn}; border-color: {t.warn}; background: {t.warn_bg}; }}
     QPushButton[patrolKey=true]:disabled {{ color: {t.disabled}; }}
-    QFrame#classicCommands QPushButton#executeClassic:enabled, QPushButton#previewButton:enabled {{
+    QPushButton#previewButton:enabled {{
         background: {t.solid}; color: {t.on_solid}; font-weight: bold; border: 1px solid {t.solid};
         font-size: 13px; padding: 3px 14px;
     }}
-    QFrame#classicCommands QPushButton#executeClassic:hover, QPushButton#previewButton:hover:enabled {{
+    QPushButton#previewButton:hover:enabled {{
         background: {t.tint}; color: {t.accent}; border-color: {t.accent}; }}
     QFrame#modeTrack {{ background: {t.low}; border: 1px solid {t.rim}; border-radius: {control + 2}px; }}
     QFrame#modeTrack QLabel {{ color: {t.muted}; padding: 0 5px; font-size: 12px; }}
@@ -361,7 +361,6 @@ def console_style(t: Theme) -> str:
     QPushButton#takeover:hover {{ background: {t.danger}; color: {t.panel}; }}
     QPushButton#takeover:disabled {{ border-color: {t.line}; color: {t.muted}; background: {t.danger_bg}; }}
     QLabel#commandContext {{ font-size: 13px; color: {t.muted}; }}
-    QFrame#classicCommands QPushButton {{ min-height: 26px; font-size: 13px; }}
     QScrollBar:vertical {{ background: {t.low}; width: 11px; margin: 0; border-radius: 5px; }}
     QScrollBar::handle:vertical {{ background: {t.rim}; min-height: 20px; border-radius: 4px; }}
     QScrollBar::handle:vertical:hover {{ background: {t.muted}; }}

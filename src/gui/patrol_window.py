@@ -178,19 +178,18 @@ class PatrolWindow(QMainWindow, DesktopTools):
         self._remember = remember
         self.resize(1160, 800)
         self._build()
-        self._available = (not self._cn and not self.panel._spec.error and
-                           any(not job.error for job in self.panel._spec.jobs))
-        if self._available:
-            self._available = self.check_assets()
-        elif not self._cn:
-            self.check_assets()
+        self._has_loadouts = not self._cn and not self.panel._spec.error and any(
+            not job.error for job in self.panel._spec.jobs
+        )
+        self._available = self.check_assets() and self._has_loadouts
         self._hotkeys = config.get("desktop_hotkeys", {}) if self._available else {}
         if self._cn:
-            self._hotkeys = config.profile_data(self.profile)["desktop_hotkeys"]
+            self._hotkeys = self.classic.profile_data["desktop_hotkeys"]
         if desktop and (self._available or self._cn):
-            self._entry = DesktopEntry(self, config.raw, [
+            characters = [] if self._cn else [
                 (j.job, j.character) for j in self.panel._spec.jobs if not j.error
-            ])
+            ]
+            self._entry = DesktopEntry(self, config.raw, characters)
             self._entry.scanned.connect(self._identified)
             self._entry.focused.connect(self._start_focused)
             self._entry.failed.connect(self._entry_failed)
@@ -285,7 +284,8 @@ class PatrolWindow(QMainWindow, DesktopTools):
         settings.setContentsMargins(0, 0, 0, 0)
         settings.setSpacing(0)
         workspace.addWidget(self.settings_area)
-        self.panel = PatrolPanel(self.profile, self)
+        self.classic = self.build_client_controls()
+        self.panel = PatrolPanel(self.profile, self, client_controls=self.classic)
         self.dashboard.authority_row.addWidget(self.panel.run_mode_box)
         self.panel.spin_seconds.valueChanged.connect(self._tick)
         timer_box = getattr(self.panel, "cb_timer", None)
@@ -296,10 +296,11 @@ class PatrolWindow(QMainWindow, DesktopTools):
         atlas_signal = getattr(self.panel, "atlas_changed", None)
         if atlas_signal is not None:
             atlas_signal.connect(self._on_atlas_changed)
-        self.panel.job_tabs.currentChanged.connect(self._clear_annotation_note)
+        if not self._cn:
+            self.panel.job_tabs.currentChanged.connect(self._clear_annotation_note)
         self.panel.env_tabs.currentChanged.connect(self._clear_annotation_note)
         settings.addWidget(self.panel)
-        self.build_hud(settings)
+        self.mode_controls = self.mode_switch
         commands = QtWidgets.QFrame()
         commands.setObjectName("commands")
         self.commands = QtWidgets.QGridLayout(commands)
@@ -327,11 +328,23 @@ class PatrolWindow(QMainWindow, DesktopTools):
             grid.addWidget(self.mode_controls, 0, 0, 1, 2)
             grid.addWidget(self.capture, 1, 0)
             grid.addWidget(self.cancel_editor, 1, 0)
-            grid.addWidget(self.takeover, 1, 1)
+            self._place_compact_stop()
         else:
             for col, control in enumerate((self.capture, self.cancel_editor, self.command_context,
                                            self.mode_controls, self.takeover)):
                 grid.addWidget(control, 0, col)
+
+    def _place_compact_stop(self):
+        # During a run the preview control disappears. Use its space for the stop target.
+        grid = self.commands
+        split = not (self.capture.isHidden() and self.cancel_editor.isHidden())
+        pos = (1, 1, 1, 1) if split else (1, 0, 1, 2)
+        index = grid.indexOf(self.takeover)
+        if index >= 0:
+            if grid.getItemPosition(index) == pos:
+                return
+            grid.removeWidget(self.takeover)
+        grid.addWidget(self.takeover, *pos)
 
     def _is_protected_pause(self) -> bool:
         return (
@@ -412,7 +425,7 @@ class PatrolWindow(QMainWindow, DesktopTools):
         self.translate_tools()
         self.appearance.translate()
         if self._cn:
-            self.classic.translate()
+            self.panel.retranslate_ui()
         self.setWindowTitle(f"{label('title')}   ·   V{__version__}")
         d = self.dashboard
         d.tabs.setTabText(1, label("log"))
@@ -429,7 +442,7 @@ class PatrolWindow(QMainWindow, DesktopTools):
         # Keep the thumb on the current side until that worker releases its
         # keys. Clearing it during the handoff would skip the slide animation.
         active_mode = self._active_mode if busy and not annotating and not self._locked else None
-        panel_locked = busy or self.plan is not None or self._locked or self._closing or switching
+        panel_locked = busy or self.plan is not None or self._locked or self._closing or switching or self._confirming
         allow_map = (
             panel_locked
             and self.plan is not None
@@ -448,19 +461,33 @@ class PatrolWindow(QMainWindow, DesktopTools):
 
         can_mode = not (self._locked or self._support_blocked or annotating or switching
                         or self._closing or self._confirming)
-        self.run.setEnabled(can_mode and self._available)
-        self.manual.setEnabled(can_mode and self._available)
+        if self._cn:
+            self._available = self.classic.available and not self._asset_error
+            can_start = self._available and not self._offline and not panel_locked
+            self.panel.run_mode_box.setEnabled(can_start)
+            self.panel.radio_execute.setEnabled(can_start and not self._entry.key_error)
+            self.run.setEnabled(can_mode and can_start and self.classic.selected_mode() is not None)
+            # CN has no assist macros. Manual control only cancels or pauses an existing run.
+            self.manual.setEnabled(self.classic.can_pause())
+        else:
+            self.run.setEnabled(can_mode and self._available)
+            self.manual.setEnabled(can_mode and self._available)
         self.run.setText(label("auto_mode"))
-        self.manual.setText(label("manual_start"))
+        self.manual.setText(label("cn_manual" if self._cn else "manual_start"))
+        if self._cn:
+            self.run.setToolTip(label("cn_auto_tip"))
+            self.manual.setToolTip(label("cn_manual_tip"))
         self.mode_switch.key.setText(self._hotkeys.get("toggle", "").upper())
         self.mode_switch.key.setVisible(bool(self._hotkeys))
-        self.mode_switch.display(active_mode or self._scan_mode)
+        self.mode_switch.display(active_mode if self._cn else active_mode or self._scan_mode)
         self.cancel_editor.setVisible(annotating)
         self.cancel_editor.setText(label("annotation_cancel"))
         self.cancel_editor.setEnabled(annotating and not self._locked and self.state != "annotation_stopping")
         self.capture.setEnabled(not busy and not switching and not self._locked)
         self.capture.setVisible(not busy and not switching)
-        can_stop = busy or starting or bool(self.plan) or self._monitor
+        if self.appearance.compact:
+            self._place_compact_stop()
+        can_stop = busy or starting or self._confirming or bool(self.plan) or self._monitor
         self.takeover.setEnabled((can_stop and not self._locked) or (not busy and self._locked))
         stop_key = self._hotkeys.get("stop", "").upper()
         self.takeover.setText(label("ack") if self._locked and not busy else
@@ -480,7 +507,7 @@ class PatrolWindow(QMainWindow, DesktopTools):
         live = self.plan.execute if self.plan else self.panel.radio_execute.isChecked()
         in_manual = self._active_mode == "manual" and self.state in _MANUAL_WORKING
         frozen = in_manual and not self._manual_focused and self._picture is not None
-        d.tabs.setTabText(0, label("last_frame" if frozen else "live"))
+        d.tabs.setTabText(0, self._preview_badge() or label("last_frame" if frozen else "live"))
         if annotating:
             d.caption.setText(label("annotation_read"))
         elif in_manual:
@@ -499,6 +526,16 @@ class PatrolWindow(QMainWindow, DesktopTools):
             decision_role = "warn"
         tone(d.decision, decision_role)
 
+        if self._cn:
+            self.sync_hud()
+            if self._scan_mode:
+                d.decision.setText(label("identifying"))
+                d.detail.setText(label("identity_pending"))
+            elif self._deferred_args and self.classic.mode == "execute":
+                d.decision.setText(label("focus_delay"))
+                d.detail.setText(label("focus_once"))
+            self._tick()
+            return
         if in_manual:
             d.feedback_title.setText(label("manual_feedback" if live else "manual_feedback_mock"))
             d.feedback.setText(feedback_text(self._manual_feedback) if self._manual_feedback else "—")
@@ -781,22 +818,12 @@ class PatrolWindow(QMainWindow, DesktopTools):
         if (action != "toggle" or self._confirming or self._locked or self._closing
                 or QApplication.activeModalWidget() or QApplication.activePopupWidget()
                 or any(button.consumes_shortcut(self._hotkeys.get("toggle", ""))
-                       for button in (self.classic if self._cn else self.panel).findChildren(HotkeyButton))):
+                       for button in self.panel.findChildren(HotkeyButton))):
             return
         if self._entry and not self._entry.accepts_toggle():
             return
         if self._cn:
-            if self.transport.busy:
-                if self.classic.mode in ("read-only", "execute") and self.state != "stopping":
-                    self._request("pause")
-            elif self._scan_mode or self._deferred_args:
-                if self._entry:
-                    self._entry.cancel()
-                self._scan_mode = self._deferred_args = None
-                self.classic.message = label("cn_cancelled")
-                self._sync()
-            elif self.classic.run.isEnabled():
-                self.classic.start("execute")
+            self._choose_mode("manual" if self.classic.can_pause() else "auto")
             return
         if self._scan_mode:
             self._scan_mode = "manual" if self._scan_mode == "auto" else "auto"
@@ -815,6 +842,12 @@ class PatrolWindow(QMainWindow, DesktopTools):
 
     def _choose_mode(self, mode):
         if self._manager or not self._available or self._closing or self._locked or self._confirming:
+            return
+        if self._cn:
+            if mode == "manual" and self.manual.isEnabled():
+                self.classic.pause()
+            elif mode == "auto" and self.run.isEnabled():
+                self.classic.start_selected()
             return
         if (self._scan_mode or self._deferred_args or self._pending or self._annotation
                 or self.state == "stopping" or (self.transport.busy and mode == self._active_mode)):
@@ -857,8 +890,13 @@ class PatrolWindow(QMainWindow, DesktopTools):
         self.panel.set_identity(identity)
         self._preview_scan_due = monotonic() + 2.
         previous, self._identity = self._identity, identity
-        if self._cn and mode:
-            self.classic.identified(mode, target, identity, error)
+        if self._cn:
+            if mode and mode != "edit" and mode != self.classic.selected_mode():
+                self._entry_failed(label("cn_cancelled"))
+            elif mode:
+                self.classic.identified(mode, target, identity, error)
+            else:
+                self._sync()
             return
         self._sync()  # Release the scan's editing lock before selecting the verified job.
         if error or not identity or not identity.matched:
@@ -979,13 +1017,22 @@ class PatrolWindow(QMainWindow, DesktopTools):
         if self._interlock_active():
             self._entry_failed(label("interlock"))
             return
+        if self._cn:
+            if not self.classic.accepts_launch(args):
+                self._entry_failed(label("cn_cancelled"))
+                return
+            self.state = "starting"
+            self._active_mode = None if self.classic.mode == "edit" else "auto"
         self._sync()
         try:
             self.transport.start(args)
             if self._cn:
                 self._sync()
+                self._paint_preview()
         except (RuntimeError, OSError, ValueError) as exc:
             self._problem = str(exc)
+            if self._cn:
+                self.classic.message = self._problem
             self._finished(1)
 
     def _manual(self):
@@ -1070,11 +1117,18 @@ class PatrolWindow(QMainWindow, DesktopTools):
         self._problem = ""
         prefix = label("focus_to_manual") if from_focus else label("manual_start")
         self._log(prefix + "  ·  " + format_args_for_log(args))
+        if self._cn:
+            if not self.classic.accepts_launch(args):
+                self._entry_failed(label("cn_cancelled"))
+                return
+            self.state = "starting"
+            self._active_mode = None if self.classic.mode == "edit" else "auto"
         self._sync()
         try:
             self.transport.start(args)
             if self._cn:
                 self._sync()
+                self._paint_preview()
         except (RuntimeError, OSError, ValueError) as exc:
             self._problem = str(exc)
             self._finished(1)
@@ -1130,6 +1184,7 @@ class PatrolWindow(QMainWindow, DesktopTools):
         if self._locked or self._closing:
             return
         if self._cn:
+            self.classic.clear_result()
             self.classic.message = label("takeover")
         self._stop_epoch += 1
         if self._entry:
@@ -1415,6 +1470,8 @@ class PatrolWindow(QMainWindow, DesktopTools):
     def _finished(self, code):
         if self._cn and not self.transport.busy:
             self.classic.finished(code)
+            if not self._closing:
+                self._paint_preview()
             return
         if self.transport.busy:
             return
@@ -1640,7 +1697,8 @@ class PatrolWindow(QMainWindow, DesktopTools):
 
     def _start_preview(self):
         if self._cn:
-            self.classic.message = ""
+            self.classic.clear_result()
+            self._stop_preview()
         if self._offline:
             self._offline = False
             self._identity = self._picture = None
@@ -1655,6 +1713,7 @@ class PatrolWindow(QMainWindow, DesktopTools):
             if not self._picture_from_worker:
                 self._picture = None
             self._problem = self._problem or label("preview_failed")
+            self._paint_preview()
 
     def _stop_capture_only(self):
         if self._preview_scanning and self._entry:
@@ -1680,11 +1739,17 @@ class PatrolWindow(QMainWindow, DesktopTools):
                 self._stop_preview()
             self._sync()
 
+    def _preview_badge(self):
+        if self._cn and self._picture_from_worker and self._picture is not None and not self.transport.busy:
+            return label("cn_last_frame")
+        return ""
+
     def _paint_preview(self):
         box = self.dashboard.preview
+        box.frame_badge = self._preview_badge()
         box.idle = not (self._monitor or self.transport.busy or self._annotation)
         if self._picture is None:
-            if not self._available:
+            if not self._available or (self._cn and box.idle):
                 box.setText(label("inspect_hint" if self._cn else "no_jobs"))
             elif self._annotation and not self._monitor:
                 box.setText(label("annotation_browser"))
@@ -1733,12 +1798,19 @@ class PatrolWindow(QMainWindow, DesktopTools):
                 self._picture = QPixmap.fromImage(img)
                 self._paint_preview()
 
-    def closeEvent(self, event):
-        self._closing = True
+    def detach_entry(self):
+        """Drop the old window identity and hotkey listener before binding a new client."""
         if self._entry:
             self._entry.cancel()
             self._entry.poller.stop()
+            self._entry = None
+        self._target = self._identity = None
         self._scan_mode = self._deferred_args = None
+        self._preview_scanning = False
+
+    def closeEvent(self, event):
+        self._closing = True
+        self.detach_entry()
         self._pending = None
         self._pending_ann = None
         self._return_to_manual = False

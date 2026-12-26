@@ -91,7 +91,7 @@ class _FakeHost(QWidget):
         if self.classic is not None:
             self.classic.sync()
 
-    def _stop_capture_only(self) -> None:
+    def _stop_preview(self) -> None:
         pass
 
     def _entry_failed(self, error: str) -> None:
@@ -138,7 +138,9 @@ def _make_panel(qapp, monkeypatch, tmp_path, *, with_v19: bool = True, windows: 
     monkeypatch.setattr(config, "profile_data", _profile_data)
     host = _FakeHost(remember=prefs_path is not None)
     panel = ClassicPanel(host, prefs_path=prefs_path)
+    from src.gui.patrol_panel import PatrolPanel
     host.classic = panel
+    host.panel = PatrolPanel(host.profile, host, client_controls=panel)
     panel.sync()
     return host, panel, prof
 
@@ -167,13 +169,13 @@ def test_defaults_and_combat_mode_args_contract(qapp, monkeypatch, tmp_path):
         assert panel.range_spin.isEnabled() is True
         assert panel.include_candidates.isEnabled() is True
 
-        # Default target mode omits --range-px when 0 and omits candidates & supply.
+        # Zero range delegates to the job. Candidates and supply are opt-in.
         args = panel.build_args("read-only", _target(), _identity())
         assert args[0] == "--classic-patrol"
         assert "--read-only" in args
         assert args[args.index("--combat") + 1] == "target"
         assert args[args.index("--attack") + 1] == "ctrl"
-        assert "--range-px" not in args
+        assert args[args.index("--range-px") + 1] == "0"
         assert "--include-candidates" not in args
         assert "--hp-key" not in args and "--mp-key" not in args
         assert args[args.index("--seconds") + 1] == "0"
@@ -356,8 +358,9 @@ def test_duration_presets_and_execute_confirmation(qapp, monkeypatch, tmp_path):
 def test_non_windows_and_offline_edit_only(qapp, monkeypatch, tmp_path):
     host, panel, _prof = _make_panel(qapp, monkeypatch, tmp_path, windows=False)
     try:
-        assert panel.dry.isEnabled() is False
-        assert panel.run.isEnabled() is False
+        assert panel.selected_mode() is None
+        panel.start_selected()
+        assert not host.launched
         assert panel.edit.isEnabled() is False
         assert "Windows" in panel.status.text()
 
@@ -365,8 +368,9 @@ def test_non_windows_and_offline_edit_only(qapp, monkeypatch, tmp_path):
         host._offline_path = str(tmp_path / "shot.png")
         panel.sync()
         assert panel.edit.isEnabled() is True
-        assert panel.dry.isEnabled() is False
-        assert panel.run.isEnabled() is False
+        assert panel.selected_mode() is None
+        panel.start_selected()
+        assert not host.launched
         panel.start("execute")
         assert host.launched == []
         panel.start("edit")

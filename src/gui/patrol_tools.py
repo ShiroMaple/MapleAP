@@ -76,7 +76,7 @@ class DesktopTools:
                              ("offline_open", idle and not self._monitor),
                              ("draft", idle and bool(self._identity and self._identity.job
                                                     and self._identity.name and not self._identity.matched)),
-                             ("reset_ui", idle and self._available)):
+                             ("reset_ui", idle and self._available and not self._cn)):
             self.actions_menu[key].setEnabled(enabled)
 
     def translate_tools(self):
@@ -114,6 +114,8 @@ class DesktopTools:
 
     def show_checks(self):
         self.check_assets()
+        if self._cn:
+            self._sync()
         try:
             root = get_assets_root()
         except ValueError:
@@ -124,7 +126,7 @@ class DesktopTools:
         msg = [version, self.dashboard.identity.text(), self._read_error]
         msg += [label("assets_ok") + "  ·  " + (self._asset_error or
                 (label("assets_source") if self._asset_id == "source" else self._asset_id)), root]
-        if self._available:
+        if not self._cn and self._available:
             try:
                 self.panel.arguments()
                 problem = self.panel._key_errors.get(self.panel._active_job().job)
@@ -161,7 +163,7 @@ class DesktopTools:
         state = QtCore.QSettings().value("patrol/geometry")
         if isinstance(state, QtCore.QByteArray):
             self.restoreGeometry(state)
-        if self._available:
+        if not self._cn and self._available:
             self._prefs = PatrolPreferences(self.panel)
             self._prefs.restore()
             for issue in self._prefs.last_warnings:
@@ -174,7 +176,7 @@ class DesktopTools:
             self._log("\n".join(self._prefs.last_warnings))
 
     def restore_settings(self):
-        if not self.profile_box.isEnabled():
+        if self._cn or not self.profile_box.isEnabled():
             return
         if W.QMessageBox.question(self, label("reset_ui"), label("reset_ask")) == W.QMessageBox.StandardButton.Yes:
             if self._prefs:
@@ -211,7 +213,7 @@ class DesktopTools:
         self._offline = True
         self._offline_path = str(Path(path).resolve())
         if self._cn:
-            self.classic.message = ""
+            self.classic.clear_result()
         self._draft = self._last_read = None
         self._read_error = "" if self._identity else label("identity_missing")
         h, w = image.shape[:2]
@@ -282,23 +284,18 @@ class DesktopTools:
         except (OSError, ValueError) as exc:
             W.QMessageBox.warning(self, label("draft"), str(exc))
 
-    def build_hud(self, settings):
+    def build_client_controls(self):
+        """Supply client-specific fields to the single visible PatrolPanel."""
         self.hud_fields = {}
-        self.mode_controls = self.mode_switch
         if not self._cn:
-            return
+            return None
         from src.gui.classic_panel import ClassicPanel
 
-        # The same Tools actions remain available for every client.
         self.hud_fields = {key: self.actions_menu[key] for key in ("offline_open", "offline_save", "checks")}
         self.draft_button = self.actions_menu["draft"]
-        self.panel.hide()
-        self.panel.run_mode_box.hide()
-        self.mode_switch.hide()
-        self.classic = ClassicPanel(self)
-        self.mode_controls = self.classic.commands
-        self.classic.seconds.valueChanged.connect(self._refresh_classic_time)
-        settings.addWidget(self.classic)
+        controls = ClassicPanel(self)
+        controls.seconds.valueChanged.connect(self._refresh_classic_time)
+        return controls
 
     def _refresh_classic_time(self):
         self.dashboard.clock.setText(self.classic.seconds.text() if self.classic.seconds.value()
@@ -314,7 +311,8 @@ class DesktopTools:
                 d.note.setToolTip(self._asset_error)
             return
         hud = getattr(who, "hud", None) or {}
-        d.caption.setText(label("hud_read"))
+        if self._offline or not self._available:
+            d.caption.setText(label("hud_read"))
         self._refresh_classic_time()
         d.detail.setText(self._read_error or label("no_jobs"))
         if who:

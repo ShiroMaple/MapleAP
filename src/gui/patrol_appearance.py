@@ -199,13 +199,13 @@ class AppearanceBar(W.QWidget):
         host.centralWidget().setProperty("paper", t.pixel)
         host.setStyleSheet(console_style(t))
         host.panel.run_mode_box.setStyleSheet(authority_style(t))
-        host.panel.job_picker.apply_theme(t)
         host.dashboard.apply_theme(t)
         if host._manager:
             host._manager.apply_theme(t)
         if host._cn:
             decorations = ((host.classic.hp_enabled, "pixel-potion"),)
         else:
+            host.panel.job_picker.apply_theme(t)
             decorations = [(host.panel.cb_pet_food, "pixel-pet")]
             for job in host.panel._job_widgets.values():
                 decorations.extend((cb, "pixel-spark") for cb in job.buff_checks.values())
@@ -220,8 +220,6 @@ class AppearanceBar(W.QWidget):
         host.templates.setIconSize(QtCore.QSize(24, 24) if t.pixel else QtCore.QSize(17, 17))
         host.takeover.setIcon(symbol("stop", t.danger))
         host.capture.setIcon(symbol("eye", t.on_solid))
-        if host._cn:
-            host.classic.run.setIcon(symbol("play", t.on_solid))
         self.toggle.setIcon(symbol("sun" if t.dark else "moon", t.accent))
         self.button.setIcon(symbol("palette", t.accent))
         self.fold.setIcon(symbol("expand" if self.compact else "fold", t.accent))

@@ -43,7 +43,9 @@ class Desktop(QtCore.QObject):
                 return
             # Recheck after the event queue drains. A patrol may have started
             # between selecting a profile and receiving the queued signal.
-            if not self.window.profile_box.isEnabled() or self.window.profile == name:
+            if (not self.window.profile_box.isEnabled() or self.window.profile == name
+                    or self.window.transport.busy or self.window._confirming or self.window._locked
+                    or self.window._scan_mode or self.window._deferred_args or self.window._closing):
                 return
         if name not in config.list_profiles() or context.is_running:
             return
@@ -53,6 +55,8 @@ class Desktop(QtCore.QObject):
         patrol = has_patrol_console(name)
         if self.window:
             self.window.save_settings()
+            self.window.detach_entry()
+            self.window._stop_preview()
         new = PatrolWindow(name, desktop=QApplication.platformName() != "offscreen",
                            remember=self.remember)
         new.profile_changed.connect(self.select, Qt.ConnectionType.QueuedConnection)

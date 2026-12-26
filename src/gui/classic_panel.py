@@ -55,6 +55,8 @@ _ACTION_KEYS = (
     "wait",
     "stop",
     "wait_ocr",
+    "await_fresh",
+    "tap_busy",
     "attack_cooldown",
 )
 
@@ -213,6 +215,10 @@ def _action_text(raw: Any) -> tuple[str, bool]:
     base = raw[4:] if is_dry else raw
     if base in _ACTION_KEYS:
         return _label("cn_act_" + base), is_dry
+    for suffix in ("_cooldown", "_unconfigured"):
+        action = base.removesuffix(suffix)
+        if action != base and action in _ACTION_KEYS:
+            return _label("cn_act" + suffix, action=_label("cn_act_" + action)), is_dry
     return base, is_dry
 
 
@@ -298,6 +304,9 @@ class ClassicPanel(W.QFrame):
         self.row: dict[str, Any] | None = None
         self.mode = ""
         self.stop_reason = ""
+        self._approved: tuple[str, ...] | None = None
+        self._elapsed = ""
+        self._recovery_timeout = False
 
         self.setObjectName("cnPatrol")
         px = MIN_UI_FONT_PX
@@ -410,12 +419,8 @@ class ClassicPanel(W.QFrame):
         self.record.setFocusPolicy(Qt.FocusPolicy.NoFocus)
 
         self.edit = W.QPushButton()
-        self.dry = W.QPushButton()
-        self.run = W.QPushButton()
-        self.run.setObjectName("executeClassic")
-        for btn in (self.edit, self.dry, self.run):
-            btn.setMinimumHeight(30)
-            btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.edit.setMinimumHeight(30)
+        self.edit.setFocusPolicy(Qt.FocusPolicy.NoFocus)
 
         # Fill the same four areas as the MSCW controls. Only capabilities differ.
         top, common = self.form.top, self.form.common
@@ -455,16 +460,6 @@ class ClassicPanel(W.QFrame):
         route.addStretch(1)
         self.form.routes.addTab(page, "")
 
-        # The console moves this group to its shared footer. Keep its lock explicit.
-        self.commands = W.QFrame(self)
-        self.commands.setObjectName("classicCommands")
-        actions = W.QHBoxLayout(self.commands)
-        actions.setContentsMargins(0, 0, 0, 0)
-        actions.setSpacing(7)
-        actions.addWidget(self.dry)
-        actions.addWidget(self.run)
-        self.form.addWidget(self.commands)
-
     def _connect_signals(self) -> None:
         self.combat_mode.currentIndexChanged.connect(self._on_option_changed)
         self.attack_key.hotkey_changed.connect(self._on_option_changed)
@@ -483,8 +478,6 @@ class ClassicPanel(W.QFrame):
         self.btn_dur_5m.clicked.connect(lambda: self._set_preset_seconds(_PRESET_5M_SEC))
         self.btn_dur_30m.clicked.connect(lambda: self._set_preset_seconds(_PRESET_30M_SEC))
         self.edit.clicked.connect(lambda: self.start("edit"))
-        self.dry.clicked.connect(lambda: self.start("read-only"))
-        self.run.clicked.connect(lambda: self.start("execute"))
 
     def _set_preset_seconds(self, value: int) -> None:
         if self._max_duration_sec >= value:
@@ -698,16 +691,66 @@ class ClassicPanel(W.QFrame):
         self.btn_dur_5m.setText(_label("cn_dur_5m"))
         self.btn_dur_30m.setText(_label("cn_dur_30m"))
 
-        for widget, field in ((self.record, "rec"), (self.edit, "edit"), (self.dry, "dry"), (self.run, "run")):
-            widget.setText(_label("cn_" + field))
-        self.run.setText(f"{_label('cn_run')}  {self._toggle_key}")
+        self.record.setText(_label("cn_rec"))
+        self.edit.setText(_label("cn_edit"))
         self._sync_control_states()
+
+    @property
+    def available(self) -> bool:
+        return bool(patrol_platform.is_windows() and self.host._entry and self.patrol_cfg.get("enabled"))
+
+    def selected_mode(self) -> str | None:
+        """Read the same permission switch for clicks, shortcuts and the final launch gate."""
+        h = self.host
+        if not self.available or h._offline:
+            return None
+        if h.panel.radio_read_only.isChecked():
+            return "read-only"
+        if h.panel.radio_execute.isChecked() and not h._entry.key_error:
+            return "execute"
+        return None
+
+    def start_selected(self) -> None:
+        mode = self.selected_mode()
+        if mode:
+            self.start(mode)
+
+    def accepts_launch(self, args: list[str]) -> bool:
+        """Consume approval once. An old focus signal must never arm a different command."""
+        approved, self._approved = self._approved, None
+        if args[:2] != ["--classic-patrol", "--" + self.mode]:
+            return False
+        if self.mode == "edit":
+            return True
+        return self.mode == self.selected_mode() and (
+            self.mode == "read-only" or approved == tuple(args)
+        )
+
+    def can_pause(self) -> bool:
+        h = self.host
+        return bool(self.mode in ("read-only", "execute") and not self.stop_reason
+                    and not (h._closing or h._locked or h._confirming or h.state == "stopping")
+                    and (h.transport.busy or h._scan_mode or h._deferred_args))
+
+    def pause(self) -> None:
+        if not self.can_pause():
+            return
+        h = self.host
+        self._approved = None
+        if h.transport.busy:
+            h._request("pause")
+        else:
+            h._entry.cancel()
+            h._scan_mode = h._deferred_args = h._active_mode = None
+            h.state = "ended"
+            self.message = _label("cn_cancelled")
+            h._sync()
 
     def sync(self) -> None:
         h = self.host
-        busy = h.transport.busy or h._scan_mode or h._deferred_args or h._locked or h._closing
+        busy = bool(h.transport.busy or h._scan_mode or h._deferred_args or h._locked
+                    or h._closing or h._confirming or h.state in ("starting", "stopping"))
         self.setEnabled(not busy)
-        self.commands.setEnabled(not busy)
         h.tools.setEnabled(not busy)
         h.draft_button.setEnabled(h.draft_button.isEnabled() and not busy)
         h.hud_fields["offline_open"].setEnabled(not (busy or h._monitor))
@@ -723,10 +766,8 @@ class ClassicPanel(W.QFrame):
             )
         self.job.setItemText(0, " · ".join(filter(None, (_label("cn_auto"), self.labels.get(job)))))
 
-        native = patrol_platform.is_windows() and bool(h._entry)
+        native = self.available
         self.edit.setEnabled(native or h._offline)
-        self.run.setEnabled(native and not h._offline and not h._entry.key_error)
-        self.dry.setEnabled(native and not h._offline)
         self._sync_control_states()
 
         if h._offline:
@@ -738,23 +779,51 @@ class ClassicPanel(W.QFrame):
         self.status.setText(self.message or hint)
         self.status.setToolTip(self.status.text())
 
-        note = _label("cn_safe") if native else _label("hud_read")
-        live = h.transport.busy and self.mode == "execute"
+        selected = native and not h._offline and h.panel.radio_execute.isChecked()
+        live = (h.transport.busy and self.mode == "execute") or (not h.transport.busy and selected)
         ended = not busy and bool(self.message) and h.state in ("ended", "failed")
-        warning = ended and (h.state == "failed" or self.stop_reason == "hold_expired")
-        # Live packets already include the elapsed time in the caption.
+        warning = ended and (h.state == "failed" or self.stop_reason in ("hold_expired", "stale_frame"))
         h.dashboard.clock.setVisible(not (h.transport.busy and self.row))
         tone(h.dashboard.caption, "warn" if live else "normal")
+        note = _label("cn_safe") if native else _label("hud_read")
         if h._locked:
             note = _label("manual")
-        elif ended:
-            note = self.message
-        tone(h.dashboard.note, "warn" if h._locked or live or warning else "read")
+        elif ended or self.stop_reason:
+            note = _label("cn_recovery_timeout") if self._recovery_timeout else self.message
+        elif h._asset_error:
+            note = _label("assets_missing")
+        elif h._offline:
+            note = _label("cn_offline")
+        elif native and not h.transport.busy:
+            note = _label("armed" if selected else "cn_read_notice")
+        elif h.transport.busy and self.mode == "read-only":
+            note = _label("cn_read_notice")
+        tone(h.dashboard.note, "warn" if h._locked or live or warning or h._asset_error else "read")
         h.dashboard.note.setText(note)
-        h.dashboard.note.setToolTip(note)
-
-        if h.transport.busy and self.row:
+        h.dashboard.note.setToolTip(self.message if self._recovery_timeout else note)
+        if h.state == "stopping":
+            h.dashboard.decision.setText(_label("stopping"))
+        elif h._locked or ended:
+            if h._locked:
+                heading = "cn_rsn_human_required"
+            elif h.state == "failed":
+                heading = "failed"
+            else:
+                heading = "paused" if self.stop_reason == "paused" else "ended"
+            h.dashboard.decision.setText(_label(heading))
+            h.dashboard.detail.setText(_label("cn_elapsed", time=self._elapsed) if self._elapsed else "")
+            h.dashboard.detail.setToolTip(self.message)
+            if warning or h._locked:
+                tone(h.dashboard.decision, "warn")
+        elif h.transport.busy and self.row and not self.stop_reason:
             self._render_packet(self.row)
+        elif h.transport.busy and self.mode == "edit":
+            h.dashboard.caption.setText(_label("annotation_read"))
+            h.dashboard.decision.setText(_label("cn_edit"))
+            h.dashboard.detail.setText(self.message)
+        elif h.transport.busy and not self.stop_reason:
+            h.dashboard.decision.setText(_label("cn_launching_dry"))
+            h.dashboard.detail.setText(self.message)
 
     def _render_packet(self, p: Mapping[str, Any]) -> None:
         d = self.host.dashboard
@@ -775,11 +844,27 @@ class ClassicPanel(W.QFrame):
         detail_parts = [reason_label]
         if det_int is not None:
             detail_parts.append(_label("cn_detected_fmt", count=det_int))
+        if sent_raw == "await_fresh":
+            detail_parts = [_label("cn_wait_detail")]
+            tone(d.decision, "warn")
+        elif sent_raw == "wait_ocr":
+            detail_parts = [_label("cn_ocr_detail")]
+        elif reason_raw == "approach" and sent_raw in ("left", "right"):
+            d.decision.setText(reason_label)
+            detail_parts[0] = sent_text
+        elif action_text and not sent_text:
+            # A plan without an acknowledgement is never evidence of input.
+            d.decision.setText(_label("cn_intent", action=action_text))
         d.detail.setText("  ·  ".join(detail_parts))
 
         player_str = _format_pair(p.get("player"))
         xy_str = _format_pair(p.get("xy"))
         tip_parts = [str(p.get("action") or ""), str(sent_raw or ""), str(reason_raw or "")]
+        timing = p.get("timing")
+        if isinstance(timing, Mapping):
+            for key in ("frame_age_ms", "prior_walk_age_ms", "gap_ms", "capture_ms", "decision_ms"):
+                if timing.get(key) is not None:
+                    tip_parts.append(f"{key}={timing[key]}")
         if player_str:
             tip_parts.append(f"player={player_str}")
         if xy_str:
@@ -792,7 +877,13 @@ class ClassicPanel(W.QFrame):
         else:
             fb = "—"
         d.feedback.setText(fb)
-        d.feedback.setToolTip(str(sent_raw or ""))
+        hold = p.get("hold")
+        feedback_tip = str(sent_raw or "")
+        if isinstance(hold, Mapping):
+            for key in ("walk_expired", "tap_expired", "stale_dropped", "recoveries"):
+                if key in hold:
+                    feedback_tip += f"  {key}={hold[key]}"
+        d.feedback.setToolTip(feedback_tip)
 
         d.target_title.setText(_label("cn_target_title"))
         target_text = _format_target(p.get("target"))
@@ -834,8 +925,7 @@ class ClassicPanel(W.QFrame):
         if combat == "target":
             args.extend(["--attack", self.attack_key.key_name])
             range_px = self.range_spin.value()
-            if range_px > 0:
-                args.extend(["--range-px", str(range_px)])
+            args.extend(["--range-px", str(range_px)])
             if self.include_candidates.isChecked():
                 args.append("--include-candidates")
         elif combat == "timed":
@@ -943,23 +1033,42 @@ class ClassicPanel(W.QFrame):
         ]
         return "\n".join(lines)
 
+    def clear_result(self) -> None:
+        self.message = self.stop_reason = self._elapsed = ""
+        self.row = self._approved = None
+        self._recovery_timeout = False
+
     def start(self, mode: str) -> None:
         h = self.host
         if not self.isEnabled() or h._interlock_active() or h._confirming:
             return
-        if h._manager:
+        if h._manager or h._locked or h._closing or h.transport.busy or h._scan_mode or h._deferred_args:
             return
-        self.mode, self.row, self.stop_reason = mode, None, ""
+        if mode != "edit" and (mode not in ("read-only", "execute") or mode != self.selected_mode()):
+            return
+        self.clear_result()
+        self.mode = mode
+        h.state, h.reason = "ready", ""
         if h._offline:
             if mode == "edit" and h._offline_path:
-                self.launch(["--classic-patrol", "--edit", "--image", h._offline_path])
+                from tools.classic_session import validate_options
+                args = ["--classic-patrol", "--edit", "--image", h._offline_path]
+                try:
+                    validate_options(args[1:], self.profile_data)
+                except (ValueError, OSError) as exc:
+                    h._entry_failed(str(exc))
+                    return
+                self.launch(args)
             return
         if not h._entry or not patrol_platform.is_windows():
             return
         self.message = _label("cn_scanning")
         h._monitor = False
-        h._stop_capture_only()
+        h._stop_preview()
+        h.output = None
         h._scan_mode = mode
+        h._identity = h._target = None
+        h._read_error = ""
         h._sync()
         h._entry.scan()
 
@@ -973,13 +1082,11 @@ class ClassicPanel(W.QFrame):
             ):
                 raise ValueError(_label("cn_err_job_mismatch"))
             args = self.build_args(mode, target, identity)
+            from tools import classic_session
+            if mode == "execute" and (h._entry.key_error or not h.check_assets()):
+                raise ValueError(h._entry.key_error or h._asset_error)
+            classic_session.validate_options(args[1:], config.profile_data(h.profile))
             if mode != "edit":
-                if mode == "execute" and (h._entry.key_error or not h.check_assets()):
-                    raise ValueError(h._entry.key_error or h._asset_error)
-                from tools import classic_session
-
-                profile = config.profile_data(h.profile)
-                classic_session.validate_options(args[1:], profile)
                 self._validate_ui_guards()
             if mode == "execute":
                 if h._interlock_active():
@@ -1004,6 +1111,7 @@ class ClassicPanel(W.QFrame):
                     h._sync()
                     return
                 self.message = _label("cn_arming")
+                self._approved = tuple(args)
                 h._deferred_args = args
                 h._sync()
                 h._entry.arm(target)
@@ -1024,6 +1132,8 @@ class ClassicPanel(W.QFrame):
             h._apply_preview_payload(packet["jpeg"])
             return
         if kind == "classic_ready":
+            if h.state != "stopping":
+                h.state = "running"
             h.output = Path(packet["output"])
             h.dashboard.folder.show()
             self.message = _label("cn_ready_msg", left=packet["left"], right=packet["right"], name=h.output.name)
@@ -1033,20 +1143,40 @@ class ClassicPanel(W.QFrame):
                 if packet.get("range_px"):
                     self.message += f"  ·  {_label('cn_range_label')} {packet['range_px']} px"
         elif kind == "classic":
+            if self.stop_reason:
+                return
+            if h.state != "stopping":
+                h.state = "running"
+            waiting = packet.get("sent") == "await_fresh"
+            was_waiting = bool(self.row and self.row.get("sent") == "await_fresh")
+            if waiting and not was_waiting:
+                h._log(_label("cn_act_await_fresh") + "  ·  " + _label("cn_wait_detail"))
+            elif was_waiting and not waiting and not packet.get("stop") and packet.get("sent") not in (None, "stop"):
+                h._log(_label("cn_resumed"))
             self.row = dict(packet)
             h._sync()
             return
         elif kind == "final":
+            if h.transport.busy:
+                h.state = "stopping"
             stop = packet.get("stop", "")
             self.stop_reason = stop
             self.message = _reason_text(stop)
+            detail = str(packet.get("detail") or "")
+            self._recovery_timeout = stop == "stale_frame" and detail.startswith("recovery_timeout:")
+            if self._recovery_timeout:
+                self.message = _label("cn_recovery_timeout")
+            elif stop == "stale_frame" and detail == "hold_expired":
+                self.message = _reason_text(detail)
+                detail = ""
             if stop == "saved":
                 self.message += "  ·  " + _label("cn_inner_range", left=packet["left"], right=packet["right"])
             if packet.get("elapsed") is not None:
-                self.message += "  ·  " + _format_elapsed(packet["elapsed"])
-            if packet.get("detail"):
-                self.message += "  ·  " + str(packet["detail"])
-            if stop == "human_required":
+                self._elapsed = _format_elapsed(packet["elapsed"])
+                self.message += "  ·  " + self._elapsed
+            if detail:
+                self.message += "  ·  " + detail
+            if stop in ("human_required", "global_stop", "hotkey"):
                 h._locked = True
         elif kind == "error":
             self.message = str(packet.get("message", ""))
@@ -1062,6 +1192,12 @@ class ClassicPanel(W.QFrame):
         h = self.host
         h._deferred_args = h._scan_mode = None
         h._global_stopping = False
+        h._active_mode = h._target = None
+        self._approved = None
+        if h.state == "stopping" and not self.stop_reason and not code:
+            self.stop_reason = "global_stop" if h._locked else "paused"
+            self.message = _reason_text(self.stop_reason)
+            h._log(self.message)
         h.state = "failed" if code else "ended"
         self.row = None
         if h._closing:

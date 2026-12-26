@@ -598,8 +598,10 @@ def test_profile_router_and_transient_launch(qapp, env, monkeypatch):
             assert w.dashboard.detail.text() == label("cn_unread_detail")
             assert w.dashboard.note.text() in (label("cn_safe"), label("hud_read"))
             assert w.classic.status.text() and w.classic.isVisible()
-            assert w.panel.top_bar.isEnabled() is False and w.panel.common_bar.isEnabled() is False
-            assert w.panel.env_tabs.isEnabled() is False and w.panel.job_picker.isEnabled() is False
+            assert w.panel.isVisible() and w.panel.client_controls is w.classic
+            assert w.panel.run_mode_box.isVisible() and not w.panel.run_mode_box.isEnabled()
+            assert w.panel.radio_read_only.isChecked() and w.panel.env_tabs.count() == 1
+            assert not w.classic.edit.isEnabled() and not w.manual.isEnabled()
 
         # Switching back to calibrated profile restores PatrolWindow controls cleanly.
         cur = desktop.window

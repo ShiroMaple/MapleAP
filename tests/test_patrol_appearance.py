@@ -90,7 +90,8 @@ def test_shared_layout_and_no_selection_side_effects(qapp, console, tmp_path, pr
     assert isinstance(controls.form, PatrolForm)
     assert controls.form.routes.count() == (1 if win._cn else 4)
     assert win.mode_controls.isVisible()
-    assert win.mode_switch.isVisible() is not win._cn
+    assert win.mode_switch.isVisible() and win.panel.isVisible()
+    assert win.panel.run_mode_box.isVisible() and win.mode_controls is win.mode_switch
     if win._cn:
         controls.seconds.setValue(75)
         assert dash.clock.text() == controls.seconds.text()
@@ -203,8 +204,8 @@ def test_compact_retains_session_lock_and_stop(qapp, console, profile):
     assert not win.profile_box.isEnabled()
     assert not win.capture.isVisible()
     if win._cn:
-        assert not win.classic.commands.isEnabled()
-        assert not win.classic.dry.isEnabled() and not win.classic.run.isEnabled()
+        assert not win.classic.isEnabled() and not win.panel.run_mode_box.isEnabled()
+        assert not win.run.isEnabled() and not win.classic.edit.isEnabled()
     else:
         assert not win.panel.run_mode_box.isEnabled()
         assert not win.panel.job_picker.isEnabled()

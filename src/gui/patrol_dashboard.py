@@ -130,6 +130,7 @@ class PatrolPreview(QtWidgets.QLabel):
         self.art = QtGui.QPixmap()
         self._frame = None
         self.idle = True
+        self.frame_badge = ""
         self.radius = 12
 
     def setText(self, text):
@@ -152,9 +153,26 @@ class PatrolPreview(QtWidgets.QLabel):
         self.radius = 6 if theme.pixel else 11
         self.update()
 
+    @staticmethod
+    def _paint_badge(painter, chip):
+        width = painter.fontMetrics().horizontalAdvance(chip) + 36
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QtGui.QColor(13, 23, 39, 202))
+        painter.drawRoundedRect(12, 12, width, 27, 7, 7)
+        painter.setBrush(QtGui.QColor("#e9c078"))
+        painter.drawEllipse(21, 23, 6, 6)
+        painter.setPen(QtGui.QColor("#ffffff"))
+        painter.drawText(QtCore.QRect(33, 12, width - 25, 27), Qt.AlignmentFlag.AlignVCenter, chip)
+
     def paintEvent(self, event):
         if not self.idle or not self.text() or self.art.isNull():
             super().paintEvent(event)
+            if self._frame is not None and self.frame_badge:
+                # Overlay on the widget only. Keep the saved capture unchanged.
+                painter = QtGui.QPainter(self)
+                painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
+                self._paint_badge(painter, self.frame_badge)
+                painter.end()
             return
         painter = QtGui.QPainter(self)
         clip = QtGui.QPainterPath()
@@ -169,14 +187,7 @@ class PatrolPreview(QtWidgets.QLabel):
         painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
         # Clearly distinguish the illustration from an actual capture.
         chip = tr("appearance.preview_off")
-        width = painter.fontMetrics().horizontalAdvance(chip) + 36
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QtGui.QColor(13, 23, 39, 202))
-        painter.drawRoundedRect(12, 12, width, 27, 7, 7)
-        painter.setBrush(QtGui.QColor("#e9c078"))
-        painter.drawEllipse(21, 23, 6, 6)
-        painter.setPen(QtGui.QColor("#ffffff"))
-        painter.drawText(QtCore.QRect(33, 12, width - 25, 27), Qt.AlignmentFlag.AlignVCenter, chip)
+        self._paint_badge(painter, chip)
         if self.compact:
             painter.end()
             return

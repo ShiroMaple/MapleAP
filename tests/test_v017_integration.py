@@ -57,7 +57,9 @@ def test_switch_between_two_clients_and_real_layouts(qapp, isolated, monkeypatch
         desktop.select("classic_cn")
         cn = desktop.window
         assert cn.layout_box.isHidden() and cn.capture.isEnabled()
-        assert not cn._available and not cn.run.isEnabled() and cn.panel.isHidden()
+        assert not cn._available and not cn.run.isEnabled() and cn.panel.isVisible()
+        assert cn.mode_switch.isVisible() and cn.panel.radio_read_only.isChecked()
+        assert not cn.panel.radio_execute.isEnabled()
         cn.profile_box.setCurrentIndex(0)
         cn._switch()
         qapp.processEvents()

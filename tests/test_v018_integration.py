@@ -148,7 +148,7 @@ def test_offline_image_cannot_authorize_input(monkeypatch, tmp_path, qapp):
         win._offline = True
         win._offline_path = str(tmp_path / "dummy.png")
         win._sync()
-        assert not win.classic.run.isEnabled()
+        assert not win.run.isEnabled() and not win.panel.radio_execute.isEnabled()
         win.classic.start("execute")
         assert not win.transport.busy
         win.classic.edit.click()
@@ -202,18 +202,21 @@ def test_classic_desktop_only_starts_verified_target_and_honours_stop(monkeypatc
                             lambda *a, **kw: patrol_window.QMessageBox.StandardButton.Yes)
         win._sync()
         panel = win.classic
+        assert win.panel.radio_read_only.isChecked()
+        win.panel.radio_execute.click()
+        assert win.panel.radio_execute.isChecked()
         panel.job.setCurrentIndex(panel.job.findData("pirate"))
-        panel.run.click()
+        win.run.click()
         win._identified(4, target, who, "")
         assert not transport.busy and states == ["scan"]
         panel.job.setCurrentIndex(panel.job.findData("gunslinger"))
-        panel.run.click()
+        win.run.click()
         win._identified(4, target, who, "")
         assert states[-1] == target and not transport.busy
         win._shortcut("stop")
         win._start_focused()
         assert not transport.busy
-        panel.run.click()
+        win.run.click()
         win._identified(4, target, who, "")
         win._start_focused()
         assert transport.busy and not win.profile_box.isEnabled()
@@ -230,7 +233,7 @@ def test_classic_desktop_only_starts_verified_target_and_honours_stop(monkeypatc
         win._packet(dict(kind="final", stop="human_required"))
         transport.busy = False
         win._finished(0)
-        assert win._locked and not panel.run.isEnabled()
+        assert win._locked and not win.run.isEnabled() and not win.panel.run_mode_box.isEnabled()
     finally:
         transport.busy = False
         win._entry = None

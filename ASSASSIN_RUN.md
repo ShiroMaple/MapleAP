@@ -1,6 +1,6 @@
 # Assassin 运行命令
 
-适用于独立整合分支 `codex/integration-v015` 的 V0.19.0。MSCW 沿用 `tools.trial_v15` 命令行入口和原有输出目录。旧工作树的 `tools.trial_v14` 继续保留原有行为。双职业切换和验收步骤见 [V0.15.0 整合说明](V015_INTEGRATION.md)。
+适用于独立整合分支 `codex/integration-v015` 的 V0.19.1。MSCW 沿用 `tools.trial_v15` 命令行入口和原有输出目录。旧工作树的 `tools.trial_v14` 继续保留原有行为。双职业切换和验收步骤见 [V0.15.0 整合说明](V015_INTEGRATION.md)。
 
 Windows 国服怀旧服使用[国服单平台控制台](V019_INTEGRATION.md)。以下七组 MSCW 命令保持不变，国服单独配置攻击与补给，不套用跳镖或隐身按键。
 

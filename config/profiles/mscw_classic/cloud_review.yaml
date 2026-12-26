@@ -1,0 +1,45 @@
+# Offline translucent-cloud / veil matching review configuration.
+# Experiment-only: not loaded by live detection or patrol/navigation logic.
+profile_name: "mscw_classic"
+
+defaults:
+  min_corr: 0.92
+  min_denom: 1.0
+  min_samples: 4
+  min_anchors: 2
+  gain_min: 0.30
+  gain_max: 0.95
+  offset_min: 15.0
+  offset_max: 185.0
+  anchor_tolerance: 40.0
+  min_anchor_chroma: 18.0
+  chroma_percentile: 95
+  min_anchor_hits: 1
+  pixel_tolerance: 24.0
+  min_match_ratio: 0.55
+  min_bottom: 0
+  sample_box: null
+
+# Unmirrored [x0, y0, x1, y1] template crops (half-open); mirrored poses invert X automatically.
+species_overrides:
+  stone_mask:
+    sample_box: [7, 9, 52, 50]
+
+# Translucent veil scenarios for offline multi-species comparison.
+scenarios:
+  light_cloud:
+    kind: "veil"
+    color_bgr: [235, 235, 235]
+    alpha: 0.35
+  dense_cloud:
+    kind: "veil"
+    color_bgr: [235, 235, 235]
+    alpha: 0.60
+  tinted_haze:
+    kind: "veil"
+    color_bgr: [185, 215, 235]
+    alpha: 0.50
+  dark_haze:
+    kind: "veil"
+    color_bgr: [45, 50, 55]
+    alpha: 0.50

@@ -59,6 +59,13 @@ class StrangerDetectedEvent(Event):
 
 
 @dataclass
+class PotionStockDepletedEvent(Event):
+    """The active potion shortcut has a verified zero count."""
+
+    resource: str = ""
+
+
+@dataclass
 class BotStatusChangedEvent(Event):
     """Fired when the bot starts, pauses, stops, changes capture state, or updates step."""
     is_running: bool = False

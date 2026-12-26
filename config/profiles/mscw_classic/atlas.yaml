@@ -1,0 +1,36 @@
+profile: mscw_classic
+
+locate:
+  color_mode: gray
+  max_dy: 48
+  min_score: 0.88
+  min_peak_margin: 0.06
+  nms_radius_px: 20
+  max_peaks_per_landmark: 4
+  inlier_px: 3.0
+  min_matches: 2
+  min_unique_matches: 1
+  min_span_x_px: 40
+  min_cluster_lead: 1
+  min_score_lead: 0.08
+  min_std: 8.0
+  min_grad: 12.0
+  max_offset_x: null
+
+stitch:
+  color_mode: gray
+  strip_y_min_ratio: 0.20
+  strip_y_max_ratio: 0.78
+  patch_w: 68
+  patch_h: 48
+  grid_cols: 8
+  grid_rows: 5
+  min_std: 22.0
+  min_grad: 30.0
+  min_score: 0.90
+  peak_margin: 0.08
+  nms_radius_px: 20
+  max_dy: 24
+  inlier_px: 2.0
+  min_matches: 3
+  min_span_x_ratio: 0.15

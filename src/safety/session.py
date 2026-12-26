@@ -9,6 +9,7 @@ from typing import Optional
 import cv2
 import numpy as np
 
+from src.core.image_io import read_image
 from src.core.config import config
 from src.core.context import context
 from src.core.paths import resolve_resource_path
@@ -47,7 +48,7 @@ class SessionManager:
                 continue
             p = resolve_resource_path(raw_p)
             if p and os.path.exists(p):
-                self.login_template = cv2.imread(p, cv2.IMREAD_COLOR)
+                self.login_template = read_image(p, cv2.IMREAD_COLOR)
                 if "legacy" in p:
                     logger.warning(f"Using legacy login button template from: {p}")
                 else:

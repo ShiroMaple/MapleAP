@@ -1,0 +1,5 @@
+# Optional, isolated from the desktop environment.
+ultralytics>=8.3.149,<9
+onnx>=1.16,<2
+onnxruntime>=1.16,<2
+PyYAML>=6,<7

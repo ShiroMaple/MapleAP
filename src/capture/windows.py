@@ -3,6 +3,7 @@ High-performance Windows screen capture using Win32 API and MSS.
 """
 
 from __future__ import annotations
+from contextlib import ExitStack
 import ctypes
 from ctypes import wintypes
 import logging
@@ -28,6 +29,13 @@ from src.capture.win32_window import (
 from src.core.context import context
 
 logger = logging.getLogger("MSAP.Capture.Windows")
+
+_print_window = ctypes.windll.user32.PrintWindow
+_print_window.argtypes = (wintypes.HWND, wintypes.HDC, wintypes.UINT)
+_print_window.restype = wintypes.BOOL
+_bitmap_bits = ctypes.windll.gdi32.GetBitmapBits
+_bitmap_bits.argtypes = (wintypes.HBITMAP, wintypes.LONG, ctypes.c_void_p)
+_bitmap_bits.restype = wintypes.LONG
 
 # Ensure DPI awareness for crisp coordinates
 try:
@@ -125,50 +133,29 @@ class WindowsCapturer(BaseCapturer):
             return False
 
     def _grab_print_window(self, hwnd: int, width: int, height: int) -> Optional[np.ndarray]:
-        """Grab client frame via Win32 PrintWindow (supports partially occluded windows)."""
-        import win32ui
-
-        hdc_win = None
-        mfc_dc = None
-        save_dc = None
-        bmp = None
+        """Read native client pixels without requiring the optional Microsoft MFC runtime."""
         try:
-            hdc_win = win32gui.GetWindowDC(hwnd)
-            if not hdc_win:
-                return None
-            mfc_dc = win32ui.CreateDCFromHandle(hdc_win)
-            save_dc = mfc_dc.CreateCompatibleDC()
-            bmp = win32ui.CreateBitmap()
-            bmp.CreateCompatibleBitmap(mfc_dc, width, height)
-            save_dc.SelectObject(bmp)
-
-            # PW_CLIENTONLY(1) | PW_RENDERFULLCONTENT(2) = 3
-            res = ctypes.windll.user32.PrintWindow(hwnd, save_dc.GetSafeHdc(), 3)
-            if not res:
-                return None
-            bits = bmp.GetBitmapBits(True)
-            bgra = np.frombuffer(bits, dtype=np.uint8).reshape((height, width, 4))
+            with ExitStack() as cleanup:
+                dc = win32gui.GetWindowDC(hwnd)
+                if not dc:
+                    return None
+                cleanup.callback(win32gui.ReleaseDC, hwnd, dc)
+                memory = win32gui.CreateCompatibleDC(dc)
+                cleanup.callback(win32gui.DeleteDC, memory)
+                bitmap = win32gui.CreateCompatibleBitmap(dc, width, height)
+                cleanup.callback(win32gui.DeleteObject, bitmap)
+                original = win32gui.SelectObject(memory, bitmap)
+                # A bitmap cannot be deleted until it is deselected from the DC.
+                cleanup.callback(win32gui.SelectObject, memory, original)
+                if not _print_window(int(hwnd), int(memory), 3):  # PW_CLIENTONLY | PW_RENDERFULLCONTENT
+                    return None
+                bgra = np.empty((height, width, 4), dtype=np.uint8)
+                if _bitmap_bits(int(bitmap), bgra.nbytes, bgra.ctypes.data) != bgra.nbytes:
+                    return None
             return np.ascontiguousarray(bgra[:, :, :3])
         except Exception as e:
             logger.debug(f"PrintWindow capture error: {e}")
             return None
-        finally:
-            try:
-                if bmp is not None:
-                    win32gui.DeleteObject(bmp.GetHandle())
-            except Exception:
-                pass
-            for dc in (save_dc, mfc_dc):
-                if dc is not None:
-                    try:
-                        dc.DeleteDC()
-                    except Exception:
-                        pass
-            if hdc_win:
-                try:
-                    win32gui.ReleaseDC(hwnd, hdc_win)
-                except Exception:
-                    pass
 
     def _grab_mss(self, rect: Dict[str, int]) -> Optional[np.ndarray]:
         """Grab desktop region via MSS as fallback."""
@@ -242,7 +229,6 @@ class WindowsCapturer(BaseCapturer):
                 if not self.hwnd:
                     time.sleep(0.5)
                     continue
-                context.window_handle = self.hwnd
 
             rect = self.get_window_rect(self.hwnd)
             if not rect:
@@ -252,7 +238,7 @@ class WindowsCapturer(BaseCapturer):
             self.window_info = rect
             bgr = self.grab_frame()
             if bgr is not None:
-                context.update_frame(bgr, self.window_info)
+                context.update_frame(bgr, self.window_info, window_handle=self.hwnd)
             else:
                 time.sleep(0.05)
 

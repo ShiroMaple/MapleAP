@@ -1,0 +1,53 @@
+{
+  "v0.3": {
+    "manual_disagreement": [],
+    "skipped": [],
+    "counts": 18,
+    "exact": 2,
+    "under": 16,
+    "over": 0,
+    "absolute_error": 45,
+    "interval_hits": 2,
+    "positives": 21,
+    "negatives": 6,
+    "misses": [
+      125,
+      131,
+      137,
+      148,
+      154,
+      166,
+      172,
+      184,
+      190,
+      196,
+      202,
+      208,
+      214,
+      232,
+      238,
+      244,
+      255,
+      277
+    ],
+    "false_positives": []
+  },
+  "external": {
+    "manual_disagreement": [],
+    "skipped": [],
+    "counts": 18,
+    "exact": 7,
+    "under": 11,
+    "over": 0,
+    "absolute_error": 16,
+    "interval_hits": 14,
+    "positives": 21,
+    "negatives": 6,
+    "misses": [
+      166,
+      190,
+      196
+    ],
+    "false_positives": []
+  }
+}

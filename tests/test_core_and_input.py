@@ -25,8 +25,8 @@ def test_config_manager(tmp_path):
     
     # Test switching to mscw profile
     cfg.switch_profile("mscw")
-    assert cfg.get("window.title") == "MapleStory Worlds"
-    assert cfg.get("keybindings.attack") == "ctrl"
+    assert cfg.get("window.title") == "MapleStory"
+    assert cfg.get("keybindings.attack") == "a"
     
     # Test switching to mscw_classic profile
     cfg.switch_profile("mscw_classic")
@@ -47,6 +47,7 @@ def test_config_manager(tmp_path):
     assert cfg.get("keybindings.jump") == "space"
     assert cfg.get("keybindings.interact") == "f"
     assert cfg.get("keybindings.quest") == "j"
+    assert cfg.get("keybindings.attack") == "q"
     
     # Test switching to classic_cn profile
     cfg.switch_profile("classic_cn")
@@ -190,7 +191,7 @@ def test_frozen_portable_paths_and_bundle_fallback(tmp_path, monkeypatch):
     assert cfg.get("combat.buff_scheduler.cast_interval_ms") == 999
 
 
-def test_windows_admin_elevation_state_machine():
+def test_windows_admin_elevation_state_machine(tmp_path):
     calls = []
 
     def _fake_exec(exe: str, params: str, work_dir: str) -> int:
@@ -211,38 +212,41 @@ def test_windows_admin_elevation_state_machine():
     )
     assert calls == []
 
+    exe = tmp_path / "MASP_Buffer.exe"
+
     # 2. Missing admin on frozen Win32 -> relaunch via ShellExecuteW runas targeting EXE dir
     res = ensure_windows_admin(
-        argv=["C:\\Apps\\MASP_Buffer.exe", "--lang", "zh_CN"],
+        argv=[str(exe), "--lang", "zh_CN"],
         is_admin_fn=lambda: False,
         shell_execute_fn=_fake_exec,
         env={},
         platform="win32",
         frozen_override=True,
-        executable_override="C:\\Apps\\MASP_Buffer.exe",
+        executable_override=str(exe),
     )
     assert res == "relaunched"
     assert len(calls) == 1
-    assert calls[0][0] == "C:\\Apps\\MASP_Buffer.exe"
+    assert calls[0][0] == str(exe)
     assert "--lang" in calls[0][1]
-    assert calls[0][2] == "C:\\Apps"
+    assert calls[0][2] == str(tmp_path)
 
     # 3. User canceled UAC (code <= 32) -> explicit denial state
     assert (
         ensure_windows_admin(
-            argv=["C:\\Apps\\MASP_Buffer.exe"],
+            argv=[str(exe)],
             is_admin_fn=lambda: False,
             shell_execute_fn=lambda *_: 5,
             env={},
             platform="win32",
             frozen_override=True,
-            executable_override="C:\\Apps\\MASP_Buffer.exe",
+            executable_override=str(exe),
         )
         == "denied_or_failed"
     )
 
 
-def test_standalone_buff_app_imports_without_heavy_vision_deps(tmp_path):
+@pytest.mark.windows
+def test_standalone_buff_app_imports_without_heavy_vision_deps():
     """Run in a clean child process blocking OpenCV/NumPy/ONNX/Pillow/PyAutoGUI to match trimmed EXE runtime."""
     script = """
 import importlib.abc
@@ -361,9 +365,9 @@ def test_msap_main_admin_elevation_and_frozen_resources(tmp_path, monkeypatch):
     monkeypatch.setattr(sys, "_MEIPASS", str(bundle_dir), raising=False)
 
     try:
-        # Model fallback to _MEIPASS -> portable override takes precedence
+        # Stale embedded assets are ignored, even when the separate pack is absent.
         assert resolve_resource_path("assets/models/mob_yolov8n.onnx") == os.path.normpath(
-            str(bundle_dir / "assets" / "models" / "mob_yolov8n.onnx")
+            str(portable_dir / "assets" / "models" / "mob_yolov8n.onnx")
         )
         (portable_dir / "assets" / "models").mkdir(parents=True)
         (portable_dir / "assets" / "models" / "mob_yolov8n.onnx").write_bytes(b"custom-onnx")

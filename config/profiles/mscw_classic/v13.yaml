@@ -1,0 +1,7 @@
+profile: mscw_classic
+# Local visible connections only. Hop envelope is provisional until attended trials.
+clear_sec: 3.0
+retry_sec: 12.0
+max_hop_rise_px: 65
+max_hop_dx_px: 95
+hop_timeout_sec: 1.6

@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import logging
 import re
+from threading import Lock
 import time
 from typing import Any, Callable, List, Optional, Sequence, Tuple
 import numpy as np
@@ -21,6 +22,7 @@ from src.input.base import BaseInput
 logger = logging.getLogger("MSAP.Vision.StatChecker")
 
 _OCR_INSTANCE: Any = None
+_OCR_LOCK = Lock()
 _PCT_PATTERN = re.compile(r"(\d{2,3})\s*%?")
 
 
@@ -91,8 +93,8 @@ def run_ocr_on_frame(frame: np.ndarray) -> List[OcrTextBox]:
     """Run OCR on a BGR frame and return normalized `OcrTextBox` detections."""
     if frame is None or frame.size == 0:
         return []
-    ocr = _get_ocr_engine()
-    raw, _ = ocr(frame)
+    with _OCR_LOCK:
+        raw, _ = _get_ocr_engine()(frame)
     if not raw:
         return []
     boxes: List[OcrTextBox] = []

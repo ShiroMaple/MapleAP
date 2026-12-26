@@ -1,0 +1,53 @@
+{
+  "sequence_sha256": "01003f0c363ef04bc973fad9fcca8f158c7b660eda165b15de0ddea9f7f924ee",
+  "platform": {
+    "left": 314,
+    "right": 1240,
+    "x": 700,
+    "feet": 441
+  },
+  "spans": [
+    {
+      "first": 1,
+      "last": 4,
+      "count": 3,
+      "occupied": true
+    },
+    {
+      "first": 9,
+      "last": 14,
+      "count": 2,
+      "occupied": true
+    },
+    {
+      "first": 43,
+      "last": 75,
+      "count": 0,
+      "occupied": false
+    },
+    {
+      "first": 83,
+      "last": 130,
+      "count": 3,
+      "occupied": false
+    },
+    {
+      "first": 145,
+      "last": 227,
+      "count": 3,
+      "occupied": true
+    },
+    {
+      "first": 236,
+      "last": 252,
+      "count": 3,
+      "occupied": false
+    },
+    {
+      "first": 266,
+      "last": 298,
+      "count": 4,
+      "occupied": true
+    }
+  ]
+}

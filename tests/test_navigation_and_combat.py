@@ -11,7 +11,7 @@ from src.combat.base import Move
 from src.combat.loader import CommandBookLoader
 from src.core.config import config
 from src.core.context import context
-from tests.test_physics import RecordingInput
+from tests.doubles import RecordingInput
 
 
 def test_quadtree_and_layout():
@@ -144,6 +144,29 @@ def test_closed_loop_move_horizontal_down_and_rope():
     context.set_ropes([])
 
 
+def test_single_platform_trial_uses_one_walk_step_within_frame_budget(monkeypatch):
+    from src.combat import base
+    from src.combat.physics import PhysicsController
+    from src.core.context import AppContext
+
+    state = AppContext()
+    state.player_pos = (155.0, 154.5)
+    monkeypatch.setattr(base, "context", state)
+    get = config.get
+    settings = {"navigation.single_platform_mode": True, "keybindings.left": "left"}
+    monkeypatch.setattr(config, "get", lambda key, default=None: settings.get(key, get(key, default)))
+    input_ctrl = RecordingInput()
+    physics = PhysicsController(input_ctrl)
+    waits = []
+    monkeypatch.setattr(physics, "_wait_ms", lambda duration, **kwargs: waits.append(duration))
+
+    Move(18.5, 154.5, input_ctrl, physics).execute(walk_budget_ms=95)
+
+    assert waits == [95]
+    assert [(kind, key) for kind, key, *_ in input_ctrl.events] == [("down", "left"), ("up", "left")]
+    assert not input_ctrl.held
+
+
 def test_adjust_reuses_physics_and_updates_facing():
     from src.combat.base import Adjust
 
@@ -189,14 +212,14 @@ def test_dual_mode_navigator_reach_only_offcenter_and_guards(tmp_path, monkeypat
         context.detected_mobs = [far_center_mob, upper_mob]
         assert nav._try_engage_nearby_mobs() is False
 
-        # Mob directly to the LEFT within reach (x2=140 >= 200-135=65) -> turn 'a' & attack 'ctrl'
+        # Mob directly to the LEFT within reach (x2=140 >= 200-135=65) -> turn 'a' & attack 'q'
         near_left_mob = DetectionBox("mob", 0.9, (90, 540, 140, 585), (115, 562), 85.0)
         context.detected_mobs = [far_center_mob, near_left_mob]
         rec.events.clear()
         assert nav._try_engage_nearby_mobs() is True
         keys = [ev[1] for ev in rec.events if ev[0] == "down"]
         assert "a" in keys
-        assert "ctrl" in keys
+        assert "q" in keys
         assert context.facing_direction == "left"
 
         # 2. Anti-starvation cap prevents infinite camping at one spot
@@ -299,7 +322,7 @@ def test_generic_patrol_strategy_platform_bounds_mob_approach_and_cliff_turnarou
         rec.events.clear()
         nav.cycle()
         assert len(rec.held) == 0
-        assert any(ev[0] == "down" and ev[1] == "ctrl" for ev in rec.events)
+        assert any(ev[0] == "down" and ev[1] == "q" for ev in rec.events)
 
         # 7. Drop adapt updates platform anchor when guard is OFF; Drop guard pauses when ON
         context.detected_mobs = []
@@ -558,7 +581,7 @@ def test_generic_patrol_strategy_platform_bounds_mob_approach_and_cliff_turnarou
         rec.events.clear()
         nav.cycle()
         assert len(rec.held) == 0
-        assert any(ev[0] == "down" and ev[1] == "ctrl" for ev in rec.events)
+        assert any(ev[0] == "down" and ev[1] == "q" for ev in rec.events)
 
         # 7. Drop adapt updates platform anchor when guard is OFF; Drop guard pauses when ON
         context.detected_mobs = []

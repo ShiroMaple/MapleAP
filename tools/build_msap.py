@@ -1,11 +1,12 @@
 """
 Standalone build & verification pipeline for packaging the main MSAP desktop application
-into a self-contained Windows administrator-elevated single-file executable (`release/MSAP.exe`).
+into a Windows administrator-elevated single-file program (`release/MSAP.exe`).
+Game templates and the project detector are distributed independently.
 
 Metadata:
 - Product Name: MSAP
 - Author / Company: SRMP
-- Version: 0.1.0 (v0.1.0)
+- Version: src.version
 """
 
 from __future__ import annotations
@@ -14,7 +15,10 @@ import argparse
 import os
 import pkgutil
 import sys
+from pathlib import Path
 from typing import Iterable, List, Tuple
+
+import yaml
 
 _THIS_DIR = os.path.dirname(os.path.abspath(__file__))
 _PROJ_ROOT = os.path.abspath(os.path.join(_THIS_DIR, ".."))
@@ -27,11 +31,12 @@ from _build_common import (
     PROJECT_ROOT,
     RELEASE_DIR,
     collect_command_book_hiddenimports,
-    collect_directory_datas,
     inspect_pe_executable,
     run_pyinstaller_build,
     write_version_info_file,
 )
+from _desktop_package import config_files, desktop_datas, verify_desktop_data
+from src.version import __version__
 
 BUILD_WORK_DIR = os.path.join(PROJECT_ROOT, "build", "msap")
 ICON_PATH = os.path.join(PROJECT_ROOT, "resources", "icons", "MSAP.ico")
@@ -41,8 +46,40 @@ EXE_OUTPUT_PATH = os.path.join(RELEASE_DIR, "MSAP.exe")
 
 APP_NAME = "MSAP"
 APP_AUTHOR = "SRMP"
-APP_VERSION = "0.1.0"
-APP_VERSION_TUPLE = (0, 1, 0, 0)
+APP_VERSION = __version__
+APP_VERSION_TUPLE = (*map(int, APP_VERSION.split(".")), 0)
+
+CPP_RUNTIME = ("msvcp140.dll", "msvcp140_1.dll")
+EXPLICIT_TRIAL_HIDDENIMPORTS = (
+    "tools.trial_v127",
+    "benchmarks.mobs.v11.protocol",
+    "tools.trial_v15",
+    "tools.patrol_worker",
+    "tools.patrol_winpipe",
+    "tools.patrol_platform",
+    "tools.patrol_annotation",
+    "tools.patrol_bounds_editor",
+    "tools.paired_editor",
+    "tools.patrol_assist",
+    "tools.patrol_macros",
+    "tools.patrol_handoff",
+    "tools.patrol_journal",
+)
+
+REQUIRED_MODULES: Tuple[str, ...] = (
+    "src.gui.main_window",
+    "src.gui.patrol_window",
+    "src.gui.patrol_transport",
+    "src.gui.patrol_check",
+    "src.version",
+    "src.capture.windows",
+    "src.input.windows",
+    "src.vision.detector",
+    "src.decision.single_platform",
+    *EXPLICIT_TRIAL_HIDDENIMPORTS,
+    "onnxruntime",
+    "rapidocr_onnxruntime",
+)
 
 # Exclude test/dev tools, duplicate Qt bindings, and unused ML frameworks / heavy Qt6 modules
 MAIN_EXCLUDES: List[str] = [
@@ -175,20 +212,38 @@ def _collect_src_hiddenimports() -> List[str]:
     return sorted(set(mods))
 
 
+def _windows_defaults() -> str:
+    """Start new portable installations on the calibrated console, keeping user overrides."""
+    source = Path(PROJECT_ROOT) / "config" / "config_default.yaml"
+    defaults = yaml.safe_load(source.read_text(encoding="utf-8"))
+    defaults["active_profile"] = defaults["desktop_profile"]
+    output = Path(PROJECT_ROOT) / "build" / "windows-defaults" / source.name
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(yaml.safe_dump(defaults, allow_unicode=True, sort_keys=False), encoding="utf-8")
+    return output.as_posix()
+
+
+def _windows_runtime_binaries() -> list[tuple[str, str]]:
+    """Make the redistributables used by OCR available before importing Qt."""
+    if sys.platform != "win32":
+        return []  # Allow spec inspection on the development host.
+    from PyQt6.QtCore import QLibraryInfo
+
+    qt_bin = Path(QLibraryInfo.path(QLibraryInfo.LibraryPath.BinariesPath))
+    binaries = []
+    for name in CPP_RUNTIME:
+        path = qt_bin / name
+        if not path.is_file():
+            raise FileNotFoundError(f"Missing Qt C++ runtime: {path}")
+        binaries.append((path.as_posix(), "."))
+    return binaries
+
+
 def _collect_msap_datas() -> List[Tuple[str, str]]:
-    """Collect bundled configs, pre-cached map topologies, assets, RapidOCR models, and icons."""
+    """Keep game assets and user-specific files out of the desktop executable."""
     from PyInstaller.utils.hooks import collect_data_files
 
-    datas: List[Tuple[str, str]] = [
-        (os.path.join(PROJECT_ROOT, "config", "config_default.yaml").replace("\\", "/"), "config"),
-        (os.path.join(PROJECT_ROOT, "config", "profiles", "*.yaml").replace("\\", "/"), "config/profiles"),
-        (os.path.join(PROJECT_ROOT, "resources", "i18n", "*.yaml").replace("\\", "/"), "resources/i18n"),
-        (os.path.join(PROJECT_ROOT, "resources", "command_books", "*.py").replace("\\", "/"), "resources/command_books"),
-        (ICON_PATH.replace("\\", "/"), "resources/icons"),
-    ]
-    datas.extend(collect_directory_datas("config/maps"))
-    datas.extend(collect_directory_datas("assets"))
-    datas.extend(collect_directory_datas("resources/routines"))
+    datas = desktop_datas(Path(PROJECT_ROOT), Path(_windows_defaults()))
 
     # RapidOCR bundles YAML config + PP-OCRv4 ONNX models + dictionaries inside its package dir
     for src_f, dest_dir in collect_data_files("rapidocr_onnxruntime", include_py_files=False):
@@ -207,7 +262,11 @@ def write_spec_file(output_path: str = SPEC_PATH) -> str:
                 *_collect_src_hiddenimports(),
                 *collect_command_book_hiddenimports(),
                 *collect_submodules("rapidocr_onnxruntime"),
-                *collect_submodules("onnxruntime"),
+                *collect_submodules(
+                    "onnxruntime",
+                    filter=lambda name: name == "onnxruntime" or name.startswith("onnxruntime.capi"),
+                ),
+                *EXPLICIT_TRIAL_HIDDENIMPORTS,
                 "cv2",
                 "numpy",
                 "mss",
@@ -223,7 +282,6 @@ def write_spec_file(output_path: str = SPEC_PATH) -> str:
                 "win32con",
                 "win32gui",
                 "win32process",
-                "win32ui",
                 "pywintypes",
             ]
         )
@@ -234,6 +292,7 @@ def write_spec_file(output_path: str = SPEC_PATH) -> str:
     icon_posix = ICON_PATH.replace("\\", "/")
     ver_posix = VERSION_INFO_PATH.replace("\\", "/")
     datas = _collect_msap_datas()
+    binaries = _windows_runtime_binaries()
 
     spec_text = f"""# -*- mode: python ; coding: utf-8 -*-
 # Auto-generated PyInstaller spec for {APP_NAME} v{APP_VERSION} by {APP_AUTHOR}
@@ -243,7 +302,7 @@ block_cipher = None
 a = Analysis(
     [{entry_script!r}],
     pathex=[{root_posix!r}],
-    binaries=[],
+    binaries={binaries!r},
     datas={datas!r},
     hiddenimports={hidden!r},
     hookspath=[],
@@ -264,12 +323,12 @@ exe = EXE(
     a.binaries,
     a.zipfiles,
     a.datas,
-    [],
+    [("X utf8", None, "OPTION")],
     name={APP_NAME!r},
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
-    upx=True,
+    upx=False,
     upx_exclude=[],
     runtime_tmpdir=None,
     console=False,
@@ -288,26 +347,40 @@ exe = EXE(
     return output_path
 
 
+def get_required_data_substrings() -> Tuple[str, ...]:
+    """Return normalized archive path substrings that must exist in release/MSAP.exe."""
+    return (
+        "config/config_default.yaml",
+        *config_files(Path(PROJECT_ROOT)),
+        "tools/patrol_bounds.html",
+        "tools/paired_editor.html",
+        "resources/routines/sample.csv",
+        "rapidocr_onnxruntime/config.yaml",
+        "rapidocr_onnxruntime/models/",
+    )
+
+
 def verify_packaged_exe(
     exe_path: str = EXE_OUTPUT_PATH,
     forbidden_modules: Iterable[str] = ("pytest", "PySide6", "shiboken6", "torch", "ultralytics"),
 ) -> dict:
-    """Verify PE UAC manifest, metadata, core vision/OCR modules, and bundled models/maps/assets."""
-    return inspect_pe_executable(
+    """Verify PE UAC manifest, metadata, core vision/OCR/decision modules, and the standalone configuration."""
+    summary = inspect_pe_executable(
         exe_path=exe_path,
         app_name=APP_NAME,
         app_author=APP_AUTHOR,
         app_version=APP_VERSION,
         forbidden_modules=forbidden_modules,
-        required_modules=("src.gui.main_window", "src.vision.detector", "onnxruntime", "rapidocr_onnxruntime"),
-        required_data_substrings=(
-            "config/config_default.yaml",
-            "assets/models/mob_yolov8n.onnx",
-            "config/maps/",
-            "resources/routines/",
-            "rapidocr_onnxruntime/config.yaml",
-        ),
+        required_modules=REQUIRED_MODULES,
+        required_data_substrings=get_required_data_substrings(),
     )
+    from PyInstaller.archive.readers import CArchiveReader
+    files = {key.replace("\\", "/").lower() for key in CArchiveReader(exe_path).toc}
+    missing = set(CPP_RUNTIME) - files
+    if missing:
+        raise RuntimeError(f"Missing C++ runtime at archive root: {sorted(missing)}")
+    verify_desktop_data(files, Path(PROJECT_ROOT))
+    return summary
 
 
 def build_exe(clean: bool = True) -> dict:

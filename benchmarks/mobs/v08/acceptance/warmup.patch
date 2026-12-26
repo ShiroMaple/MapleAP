@@ -1,0 +1,10 @@
+--- a/tools/scene_trial.py
++++ b/tools/scene_trial.py
+@@ -58,6 +58,7 @@
+     args.output.mkdir(parents=True, exist_ok=False)
+     cap.focus_window(window)
+     sleep(config.get("input.humanizer.action_interval_mean") * 6)
++    assert cap.grab_frame() is not None and cap.hwnd == window
+     start = monotonic()
+     executor = SceneExecution(keys, profile["keybindings"], config.get("input.humanizer"),
+                               rt.policy.cfg, guard, start+args.seconds, config.get("safety.health_monitor.hp_threshold"))

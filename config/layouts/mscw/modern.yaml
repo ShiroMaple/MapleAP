@@ -1,0 +1,19 @@
+# Differential only. Never substitute another client calibration.
+game_version: mscw
+keyboard_layout: modern
+keybindings:
+  left: a
+  right: d
+  up: w
+  down: s
+  jump: space
+  attack: q
+  interact: f
+  ability: y
+  equipment: u
+  quest: j
+  minimap: n
+  world_map: m
+character_fields:
+- attack
+- jump

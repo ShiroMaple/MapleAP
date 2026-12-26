@@ -1,0 +1,554 @@
+[
+  {
+    "run": "r1",
+    "stats": {
+      "frames": 0,
+      "actions": {},
+      "reasons": {},
+      "stop": "stale_result",
+      "captured": 2,
+      "unsaved": 0,
+      "sent": {}
+    },
+    "errors": [],
+    "last_decision_sec": null,
+    "longest_capture_interval_ms": 0,
+    "empty_seconds": 0,
+    "empty_bouts": [],
+    "empty_presses": 0,
+    "attacks": [],
+    "interrupted_presses": []
+  },
+  {
+    "run": "r1b",
+    "stats": {
+      "frames": 0,
+      "actions": {},
+      "reasons": {},
+      "stop": "stale_result",
+      "captured": 2,
+      "unsaved": 0,
+      "sent": {}
+    },
+    "errors": [],
+    "last_decision_sec": null,
+    "longest_capture_interval_ms": 0,
+    "empty_seconds": 0,
+    "empty_bouts": [],
+    "empty_presses": 0,
+    "attacks": [],
+    "interrupted_presses": []
+  },
+  {
+    "run": "r1c",
+    "stats": {
+      "frames": 0,
+      "actions": {},
+      "reasons": {},
+      "stop": "decision_error",
+      "captured": 2,
+      "unsaved": 0,
+      "sent": {}
+    },
+    "errors": [
+      "ValueError('No nameplate contrast')"
+    ],
+    "last_decision_sec": null,
+    "longest_capture_interval_ms": 0,
+    "empty_seconds": 0,
+    "empty_bouts": [],
+    "empty_presses": 0,
+    "attacks": [],
+    "interrupted_presses": []
+  },
+  {
+    "run": "r1d",
+    "stats": {
+      "frames": 0,
+      "actions": {},
+      "reasons": {},
+      "stop": "stale_result",
+      "captured": 2,
+      "unsaved": 0,
+      "sent": {}
+    },
+    "errors": [],
+    "last_decision_sec": null,
+    "longest_capture_interval_ms": 0,
+    "empty_seconds": 0,
+    "empty_bouts": [],
+    "empty_presses": 0,
+    "attacks": [],
+    "interrupted_presses": []
+  },
+  {
+    "run": "one",
+    "stats": {
+      "frames": 18,
+      "actions": {
+        "pause": 11,
+        "wait": 1,
+        "left": 6
+      },
+      "reasons": {
+        "warning_startup": 11,
+        "confirm_direction": 1,
+        "approach": 6
+      },
+      "fps": 15.12,
+      "warning_ms": {
+        "median": 7.68,
+        "p95": 20.95,
+        "max": 21.6
+      },
+      "detect_ms": {
+        "median": 46.15,
+        "p95": 54.28,
+        "max": 54.77
+      },
+      "process_ms": {
+        "median": 70.5,
+        "p95": 81.93,
+        "max": 82.59
+      },
+      "age_ms": {
+        "median": 164.03,
+        "p95": 180.3,
+        "max": 190.14
+      },
+      "stop": "expired",
+      "captured": 20,
+      "unsaved": 0,
+      "sent": {
+        "idle": 12,
+        "left": 3,
+        "superseded": 2,
+        "expired": 1
+      }
+    },
+    "errors": [],
+    "last_decision_sec": 1.315,
+    "longest_capture_interval_ms": 114.96,
+    "empty_seconds": 0,
+    "empty_bouts": [],
+    "empty_presses": 0,
+    "attacks": [],
+    "interrupted_presses": []
+  },
+  {
+    "run": "oneb",
+    "stats": {
+      "frames": 308,
+      "actions": {
+        "pause": 13,
+        "wait": 256,
+        "left": 37,
+        "attack": 2
+      },
+      "reasons": {
+        "warning_startup": 13,
+        "empty": 237,
+        "confirm_direction": 2,
+        "approach": 37,
+        "unconfirmed": 6,
+        "direct": 2,
+        "cooldown": 11
+      },
+      "fps": 16.42,
+      "warning_ms": {
+        "median": 0.01,
+        "p95": 17.52,
+        "max": 23.14
+      },
+      "detect_ms": {
+        "median": 30.1,
+        "p95": 37.87,
+        "max": 50.64
+      },
+      "process_ms": {
+        "median": 47.52,
+        "p95": 65.32,
+        "max": 77.08
+      },
+      "age_ms": {
+        "median": 111.09,
+        "p95": 133.59,
+        "max": 195.05
+      },
+      "stop": "expired",
+      "captured": 309,
+      "unsaved": 0,
+      "sent": {
+        "idle": 267,
+        "left": 23,
+        "superseded": 14,
+        "await_fresh": 2,
+        "attack": 1,
+        "expired": 1
+      }
+    },
+    "errors": [],
+    "last_decision_sec": 18.889,
+    "longest_capture_interval_ms": 77.9,
+    "empty_seconds": 14.396,
+    "empty_bouts": [
+      [
+        14,
+        212,
+        12.023
+      ],
+      [
+        251,
+        288,
+        2.252
+      ]
+    ],
+    "empty_presses": 0,
+    "attacks": [
+      [
+        236,
+        14.424,
+        "left"
+      ]
+    ],
+    "interrupted_presses": []
+  },
+  {
+    "run": "onec",
+    "stats": {
+      "frames": 984,
+      "actions": {
+        "pause": 12,
+        "attack": 7,
+        "wait": 965
+      },
+      "reasons": {
+        "warning_startup": 12,
+        "direct": 7,
+        "cooldown": 41,
+        "unconfirmed": 18,
+        "empty": 906
+      },
+      "fps": 16.4,
+      "warning_ms": {
+        "median": 0.01,
+        "p95": 17.51,
+        "max": 25.93
+      },
+      "detect_ms": {
+        "median": 30.07,
+        "p95": 37.0,
+        "max": 71.08
+      },
+      "process_ms": {
+        "median": 47.09,
+        "p95": 63.93,
+        "max": 93.51
+      },
+      "age_ms": {
+        "median": 109.83,
+        "p95": 131.89,
+        "max": 169.79
+      },
+      "stop": "deadline",
+      "captured": 984,
+      "unsaved": 0,
+      "sent": {
+        "idle": 967,
+        "left": 4,
+        "await_fresh": 8,
+        "attack": 4,
+        "deadline": 1
+      }
+    },
+    "errors": [],
+    "last_decision_sec": 60.024,
+    "longest_capture_interval_ms": 115.86,
+    "empty_seconds": 54.996,
+    "empty_bouts": [
+      [
+        89,
+        984,
+        54.353
+      ]
+    ],
+    "empty_presses": 0,
+    "attacks": [
+      [
+        16,
+        1.114,
+        "left"
+      ],
+      [
+        38,
+        2.481,
+        "left"
+      ],
+      [
+        54,
+        3.44,
+        "left"
+      ],
+      [
+        79,
+        5.019,
+        "left"
+      ]
+    ],
+    "interrupted_presses": []
+  },
+  {
+    "run": "two",
+    "stats": {
+      "frames": 0,
+      "actions": {},
+      "reasons": {},
+      "stop": "focus",
+      "captured": 0,
+      "unsaved": 0,
+      "sent": {}
+    },
+    "errors": [],
+    "last_decision_sec": null,
+    "longest_capture_interval_ms": 0,
+    "empty_seconds": 0,
+    "empty_bouts": [],
+    "empty_presses": 0,
+    "attacks": [],
+    "interrupted_presses": []
+  },
+  {
+    "run": "twob",
+    "stats": {
+      "frames": 0,
+      "actions": {},
+      "reasons": {},
+      "stop": "decision_error",
+      "captured": 1,
+      "unsaved": 0,
+      "sent": {}
+    },
+    "errors": [
+      "ValueError('No nameplate contrast')"
+    ],
+    "last_decision_sec": null,
+    "longest_capture_interval_ms": 0,
+    "empty_seconds": 0,
+    "empty_bouts": [],
+    "empty_presses": 0,
+    "attacks": [],
+    "interrupted_presses": []
+  },
+  {
+    "run": "twoc",
+    "stats": {
+      "frames": 1045,
+      "actions": {
+        "pause": 10,
+        "wait": 960,
+        "right": 43,
+        "attack": 17,
+        "left": 15
+      },
+      "reasons": {
+        "warning_startup": 10,
+        "confirm_direction": 6,
+        "approach": 58,
+        "unconfirmed": 34,
+        "direct": 17,
+        "cooldown": 103,
+        "empty": 817
+      },
+      "fps": 17.41,
+      "warning_ms": {
+        "median": 0.01,
+        "p95": 16.24,
+        "max": 21.31
+      },
+      "detect_ms": {
+        "median": 27.74,
+        "p95": 34.92,
+        "max": 70.9
+      },
+      "process_ms": {
+        "median": 43.4,
+        "p95": 59.94,
+        "max": 83.73
+      },
+      "age_ms": {
+        "median": 102.19,
+        "p95": 124.07,
+        "max": 168.4
+      },
+      "stop": "deadline",
+      "captured": 1045,
+      "unsaved": 0,
+      "sent": {
+        "idle": 952,
+        "right": 33,
+        "superseded": 25,
+        "await_fresh": 17,
+        "attack": 8,
+        "left": 10
+      }
+    },
+    "errors": [],
+    "last_decision_sec": 60.043,
+    "longest_capture_interval_ms": 107.08,
+    "empty_seconds": 46.594,
+    "empty_bouts": [
+      [
+        98,
+        193,
+        5.541
+      ],
+      [
+        228,
+        327,
+        5.783
+      ],
+      [
+        389,
+        481,
+        5.421
+      ],
+      [
+        518,
+        1045,
+        29.666
+      ]
+    ],
+    "empty_presses": 0,
+    "attacks": [
+      [
+        18,
+        1.153,
+        "right"
+      ],
+      [
+        34,
+        2.121,
+        "right"
+      ],
+      [
+        65,
+        3.91,
+        "right"
+      ],
+      [
+        81,
+        4.825,
+        "right"
+      ],
+      [
+        214,
+        12.564,
+        "left"
+      ],
+      [
+        353,
+        20.687,
+        "right"
+      ],
+      [
+        374,
+        21.898,
+        "right"
+      ],
+      [
+        502,
+        29.482,
+        "right"
+      ]
+    ],
+    "interrupted_presses": []
+  },
+  {
+    "run": "three",
+    "stats": {
+      "frames": 1035,
+      "actions": {
+        "pause": 10,
+        "wait": 979,
+        "right": 40,
+        "attack": 6
+      },
+      "reasons": {
+        "warning_startup": 10,
+        "empty": 930,
+        "confirm_direction": 2,
+        "approach": 40,
+        "direct": 6,
+        "cooldown": 37,
+        "unconfirmed": 10
+      },
+      "fps": 17.25,
+      "warning_ms": {
+        "median": 0.01,
+        "p95": 16.3,
+        "max": 27.72
+      },
+      "detect_ms": {
+        "median": 27.91,
+        "p95": 32.85,
+        "max": 47.49
+      },
+      "process_ms": {
+        "median": 42.88,
+        "p95": 59.18,
+        "max": 80.13
+      },
+      "age_ms": {
+        "median": 102.71,
+        "p95": 123.93,
+        "max": 151.9
+      },
+      "stop": "deadline",
+      "captured": 1035,
+      "unsaved": 0,
+      "sent": {
+        "idle": 984,
+        "right": 26,
+        "superseded": 18,
+        "await_fresh": 4,
+        "attack": 2,
+        "deadline": 1
+      }
+    },
+    "errors": [],
+    "last_decision_sec": 60.018,
+    "longest_capture_interval_ms": 99.72,
+    "empty_seconds": 53.793,
+    "empty_bouts": [
+      [
+        11,
+        58,
+        2.63
+      ],
+      [
+        109,
+        194,
+        4.773
+      ],
+      [
+        240,
+        1035,
+        46.284
+      ]
+    ],
+    "empty_presses": 0,
+    "attacks": [
+      [
+        94,
+        5.428,
+        "right"
+      ],
+      [
+        224,
+        12.836,
+        "right"
+      ]
+    ],
+    "interrupted_presses": []
+  }
+]

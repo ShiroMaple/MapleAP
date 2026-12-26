@@ -8,8 +8,13 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 import yaml
 
 from src.core.config import config
+from src.core.context import context
 from src.core.event_bus import event_bus
 from src.core.i18n import LanguageChangedEvent, i18n, tr
+from src.gui.feature_toggles import (
+    is_local_patrol_available,
+    is_single_platform_combat_available,
+)
 from src.gui.qt_compat import (
     QCheckBox,
     QComboBox,
@@ -83,6 +88,9 @@ class _FieldEntry:
     group_name: str
     row_widget: QWidget
     group_widget: QFrame
+    name_label: Optional[QLabel] = None
+    editor_widget: Optional[QWidget] = None
+    base_tooltip: str = ""
 
 
 # Ordered top-level navigation categories -> matching top-level YAML keys
@@ -99,13 +107,38 @@ _CATEGORY_TOP_KEYS: List[Tuple[str, Tuple[str, ...]]] = [
 
 _READONLY_KEYS = {"active_profile", "profile_name", "description"}
 
+_HIDDEN_SETTINGS = {
+    "combat.jobs",
+    "combat.buff_scheduler.entries",
+    "vision.detection.scene",
+    "vision.detection.motion",
+    "vision.detection.density",
+    "vision.detection.sample_studio",
+    "vision.detection.template_benchmark",  # Profile controls the live species allowlist.
+    # Older user configs can still contain the retired near/far YOLO settings.
+    "vision.detection.far_confidence_threshold",
+    "vision.detection.partition_enabled",
+    "vision.detection.near_roi_width_px",
+    "vision.detection.near_roi_height_px",
+    "vision.detection.far_scan_interval_frames",
+}
+
 _ENUM_OPTIONS: Dict[str, List[str]] = {
     "window.match_mode": ["contains", "exact", "regex"],
     "input.backend": ["auto", "windows", "macos"],
     "vision.detection.device": ["auto", "cpu", "cuda"],
     "vision.minimap.player_marker_mode": ["auto", "hsv_yellow", "template"],
-    "navigation.patrol_mode": ["generic", "routine", "off"],
+    "navigation.patrol_mode": ["generic", "routine", "local", "single_platform", "off"],
 }
+
+
+def _is_disabled_in_local_mode(key_path: str) -> bool:
+    return (
+        key_path == "combat.buffs_enabled"
+        or key_path.startswith("combat.buff_scheduler.")
+        or key_path.startswith("combat.finisher.")
+        or key_path.startswith("combat.auto_loot.")
+    )
 
 
 def _category_for_key(key_path: str) -> str:
@@ -176,7 +209,7 @@ def _numeric_params(key_path: str, is_float: bool) -> Tuple[float, float, float,
         return (1, 16, 1, 0, "")
     if leaf == "burst_taps":
         return (1, 10, 1, 0, "")
-    if leaf in ("far_scan_interval_frames", "unresponsive_mob_max_hits"):
+    if leaf == "unresponsive_mob_max_hits":
         return (1, 30, 1, 0, "")
     if leaf in ("width", "height"):
         return (100, 7680, 1, 0, " px")
@@ -202,6 +235,8 @@ class SettingsWidget(QWidget):
         self._checkbox_sync_cbs: List[Tuple[QCheckBox, QLabel]] = []
         self._dirty_overrides: Dict[str, Any] = {}
         self._selected_category: str = "all"
+        self._lbl_single_platform_hint: Optional[QLabel] = None
+        self._patrol_mode_combo: Optional[QComboBox] = None
 
         self._init_ui()
         self.retranslate_ui()
@@ -322,9 +357,20 @@ class SettingsWidget(QWidget):
         self.combo_profile.blockSignals(False)
 
     def _on_profile_selected(self) -> None:
+        if context.lie_detector_active:
+            self.sync_profile_combo()
+            return
         p_id = self.combo_profile.currentData()
         if p_id and p_id != config.get("active_profile"):
+            prev_mode = str(config.get("navigation.patrol_mode", "generic")).strip().lower()
             config.switch_profile(p_id, persist=True)
+            new_mode = str(config.get("navigation.patrol_mode", "generic")).strip().lower()
+            if context.is_running and (
+                (prev_mode != new_mode and "single_platform" in (prev_mode, new_mode))
+                or (new_mode == "single_platform" and not is_single_platform_combat_available())
+            ):
+                from src.engine import engine
+                engine.stop()
             self.populate_tree()
             parent = self.window()
             if hasattr(parent, "sync_profile_combo"):
@@ -404,6 +450,8 @@ class SettingsWidget(QWidget):
         self._group_cards.clear()
         self._pending_commits.clear()
         self._checkbox_sync_cbs.clear()
+        self._lbl_single_platform_hint = None
+        self._patrol_mode_combo = None
 
         for i in reversed(range(self.cards_layout.count())):
             item = self.cards_layout.itemAt(i)
@@ -422,7 +470,7 @@ class SettingsWidget(QWidget):
         def _collect(data: Dict[str, Any], prefix: str = "") -> None:
             for k, v in data.items():
                 kp = f"{prefix}.{k}" if prefix else str(k)
-                if kp in ("combat.jobs", "combat.buff_scheduler.entries"):
+                if kp in _HIDDEN_SETTINGS:
                     continue
                 if isinstance(v, dict):
                     _collect(v, kp)
@@ -448,6 +496,7 @@ class SettingsWidget(QWidget):
 
         self._rebuild_category_list()
         self._block_signals = False
+        self._sync_local_mode_visuals()
         self._apply_filters()
 
     def _create_group_card(
@@ -511,6 +560,15 @@ class SettingsWidget(QWidget):
 
             label_col.addWidget(lbl_name)
             label_col.addWidget(lbl_raw_key)
+            if kp == "navigation.patrol_mode":
+                hint_lbl = QLabel(str(tr("toggles.mode_single_platform_tip")))
+                hint_lbl.setWordWrap(True)
+                hint_lbl.setStyleSheet(
+                    "color: #93c5fd; font-size: 12px; padding-top: 2px;"
+                )
+                hint_lbl.setVisible(False)
+                self._lbl_single_platform_hint = hint_lbl
+                label_col.addWidget(hint_lbl)
             row_layout.addLayout(label_col, stretch=1)
 
             editor = self._create_editor_widget(kp, val)
@@ -526,6 +584,9 @@ class SettingsWidget(QWidget):
                     group_name=group_name,
                     row_widget=row,
                     group_widget=card,
+                    name_label=lbl_name,
+                    editor_widget=editor,
+                    base_tooltip=tooltip,
                 )
             )
 
@@ -566,16 +627,79 @@ class SettingsWidget(QWidget):
             combo.setMinimumWidth(250)
             combo.setMaximumWidth(290)
             norm = key_path.replace(".", "__")
+            local_available = is_local_patrol_available() if key_path == "navigation.patrol_mode" else True
+            single_platform_available = (
+                is_single_platform_combat_available() if key_path == "navigation.patrol_mode" else True
+            )
             for opt in _ENUM_OPTIONS[key_path]:
                 label_key = f"config_schema.enums.{norm}.{opt}"
                 lbl = tr(label_key)
                 combo.addItem(opt if lbl == label_key else str(lbl), opt)
-            idx = combo.findData(str(value))
+                if key_path == "navigation.patrol_mode" and opt == "local":
+                    row_idx = combo.count() - 1
+                    if local_available:
+                        combo.setItemData(row_idx, str(tr("toggles.mode_local_tip")), Qt.ItemDataRole.ToolTipRole)
+                    else:
+                        unavail_tip = f"{tr('toggles.mode_local_tip')}\n{tr('toggles.mode_local_unavailable_tip')}"
+                        combo.setItemData(row_idx, unavail_tip, Qt.ItemDataRole.ToolTipRole)
+                        model = combo.model()
+                        item = model.item(row_idx) if hasattr(model, "item") else None
+                        if item is not None:
+                            item.setEnabled(False)
+                elif key_path == "navigation.patrol_mode" and opt == "single_platform":
+                    row_idx = combo.count() - 1
+                    if single_platform_available:
+                        combo.setItemData(
+                            row_idx,
+                            str(tr("toggles.mode_single_platform_tip")),
+                            Qt.ItemDataRole.ToolTipRole,
+                        )
+                    else:
+                        unavail_tip = (
+                            f"{tr('toggles.mode_single_platform_tip')}\n"
+                            f"{tr('toggles.mode_single_platform_unavailable_tip')}"
+                        )
+                        combo.setItemData(row_idx, unavail_tip, Qt.ItemDataRole.ToolTipRole)
+                        model = combo.model()
+                        item = model.item(row_idx) if hasattr(model, "item") else None
+                        if item is not None:
+                            item.setEnabled(False)
+            if key_path == "navigation.patrol_mode":
+                self._patrol_mode_combo = combo
+            lookup_val = str(value).strip().lower() if key_path == "navigation.patrol_mode" else str(value)
+            idx = combo.findData(lookup_val)
             if idx >= 0:
                 combo.setCurrentIndex(idx)
-            combo.currentIndexChanged.connect(
-                lambda _i, kp=key_path, c=combo: self._apply_setting(kp, c.currentData())
-            )
+
+            def _on_enum_changed(_i: int, kp: str = key_path, c: QComboBox = combo) -> None:
+                if self._block_signals:
+                    return
+                selected = c.currentData()
+                if kp == "navigation.patrol_mode" and selected == "local" and not is_local_patrol_available():
+                    cur_mode = str(config.get("navigation.patrol_mode", "generic")).strip().lower()
+                    if cur_mode != "local":
+                        prev_idx = c.findData(cur_mode)
+                        c.blockSignals(True)
+                        if prev_idx >= 0:
+                            c.setCurrentIndex(prev_idx)
+                        c.blockSignals(False)
+                    return
+                if (
+                    kp == "navigation.patrol_mode"
+                    and selected == "single_platform"
+                    and not is_single_platform_combat_available()
+                ):
+                    cur_mode = str(config.get("navigation.patrol_mode", "generic")).strip().lower()
+                    if cur_mode != "single_platform":
+                        prev_idx = c.findData(cur_mode)
+                        c.blockSignals(True)
+                        if prev_idx >= 0:
+                            c.setCurrentIndex(prev_idx)
+                        c.blockSignals(False)
+                    return
+                self._apply_setting(kp, selected)
+
+            combo.currentIndexChanged.connect(_on_enum_changed)
             return combo
 
         if isinstance(value, bool):
@@ -694,12 +818,76 @@ class SettingsWidget(QWidget):
         self._pending_commits.append(_commit_text)
         return le
 
+    def _sync_patrol_mode_combo_availability(self) -> None:
+        combo = self._patrol_mode_combo
+        if combo is None:
+            return
+        sp_idx = combo.findData("single_platform")
+        if sp_idx < 0:
+            return
+        available = is_single_platform_combat_available()
+        tip = str(tr("toggles.mode_single_platform_tip"))
+        if not available:
+            tip = f"{tip}\n{tr('toggles.mode_single_platform_unavailable_tip')}"
+        combo.setItemData(sp_idx, tip, Qt.ItemDataRole.ToolTipRole)
+        model = combo.model()
+        item = model.item(sp_idx) if hasattr(model, "item") else None
+        if item is not None:
+            item.setEnabled(available)
+
+    def _sync_local_mode_visuals(self) -> None:
+        """Visually reflect local and single_platform patrol mode constraints without mutating configuration."""
+        cur_mode = str(config.get("navigation.patrol_mode", "generic")).strip().lower()
+        local_active = cur_mode == "local"
+        single_platform_active = cur_mode == "single_platform"
+        if self._lbl_single_platform_hint is not None:
+            self._lbl_single_platform_hint.setText(str(tr("toggles.mode_single_platform_tip")))
+            self._lbl_single_platform_hint.setVisible(single_platform_active)
+        targeted = bool(config.get("navigation.local_target_only", False))
+        disabled_tip = str(tr("toggles.local_disabled_tip"))
+        for entry in self._field_entries:
+            if entry.key_path == "navigation.enable_dynamic_hunting":
+                if entry.name_label is not None:
+                    entry.name_label.setText(
+                        str(tr("toggles.items.local_target" if targeted else "config_schema.fields.navigation__enable_dynamic_hunting_local"))
+                        if local_active
+                        else entry.display_name
+                    )
+                entry.row_widget.setToolTip(
+                    str(tr("toggles.items.local_target_tip" if targeted else "toggles.items.enable_dynamic_hunting_local_tip"))
+                    if local_active
+                    else entry.base_tooltip
+                )
+            elif _is_disabled_in_local_mode(entry.key_path):
+                limited = local_active or single_platform_active
+                if entry.editor_widget is not None:
+                    entry.editor_widget.setEnabled(not limited)
+                if entry.name_label is not None:
+                    color = "#6b7280" if limited else "#eef2f7"
+                    entry.name_label.setStyleSheet(f"color: {color}; font-size: 12.5px; font-weight: 500;")
+                entry.row_widget.setToolTip(
+                    f"{entry.base_tooltip}\n{disabled_tip}" if limited else entry.base_tooltip
+                )
+
     def _apply_setting(self, key_path: str, value: Any) -> None:
         if self._block_signals:
             return
+        prev_mode = (
+            str(config.get("navigation.patrol_mode", "generic")).strip().lower()
+            if key_path == "navigation.patrol_mode"
+            else ""
+        )
         config.set(key_path, value)
         self._dirty_overrides[key_path] = value
+        if key_path in ("navigation.patrol_mode", "navigation.local_target_only"):
+            self._sync_local_mode_visuals()
+        if key_path == "navigation.single_platform.enabled":
+            self._sync_patrol_mode_combo_availability()
         from src.engine import engine
+        if key_path == "navigation.patrol_mode":
+            new_mode = str(value).strip().lower()
+            if context.is_running and prev_mode != new_mode and "single_platform" in (prev_mode, new_mode):
+                engine.stop()
         engine.sync_runtime_toggles()
         parent = self.window()
         if hasattr(parent, "sync_feature_toggles"):
@@ -719,7 +907,8 @@ class SettingsWidget(QWidget):
             for cat_id, _ in _CATEGORY_TOP_KEYS:
                 counts[cat_id] = 0
             for entry in self._field_entries:
-                haystack = f"{entry.display_name} {entry.key_path} {entry.group_name}".lower()
+                label_text = entry.name_label.text() if entry.name_label is not None else entry.display_name
+                haystack = f"{entry.display_name} {label_text} {entry.key_path} {entry.group_name}".lower()
                 if query in haystack:
                     counts["all"] += 1
                     counts[entry.category_id] = counts.get(entry.category_id, 0) + 1
@@ -732,7 +921,8 @@ class SettingsWidget(QWidget):
 
         for entry in self._field_entries:
             in_cat = selected_cat == "all" or entry.category_id == selected_cat
-            haystack = f"{entry.display_name} {entry.key_path} {entry.group_name}".lower()
+            label_text = entry.name_label.text() if entry.name_label is not None else entry.display_name
+            haystack = f"{entry.display_name} {label_text} {entry.key_path} {entry.group_name}".lower()
             matches_query = (not query) or (query in haystack)
             visible = in_cat and matches_query
             entry.row_widget.setVisible(visible)
@@ -746,10 +936,14 @@ class SettingsWidget(QWidget):
         self.lbl_empty_state.setVisible(total_visible == 0)
 
     def _on_reload(self) -> None:
+        prev_mode = str(config.get("navigation.patrol_mode", "generic")).strip().lower()
         self._dirty_overrides.clear()
         config.reload()
+        new_mode = str(config.get("navigation.patrol_mode", "generic")).strip().lower()
         self.populate_tree()
         from src.engine import engine
+        if context.is_running and prev_mode != new_mode and "single_platform" in (prev_mode, new_mode):
+            engine.stop()
         engine.sync_runtime_toggles()
         parent = self.window()
         if hasattr(parent, "sync_feature_toggles"):

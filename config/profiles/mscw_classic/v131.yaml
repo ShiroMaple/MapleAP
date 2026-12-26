@@ -1,0 +1,16 @@
+profile: mscw_classic
+# Independent lower-floor discovery and single-shot down+jump parameters (provisional until attended trials).
+min_drop_px: 60
+max_drop_px: 340
+landing_margin_px: 24
+edge_margin_px: 64
+min_overlap_px: 12
+align_tol_px: 12
+hud_edge_px: 24
+allow_hud_bridge: true
+align_timeout_sec: 6.0
+align_settle_sec: 0.15
+fail_detect_sec: 0.55
+drop_timeout_sec: 2.2
+drop_retry_sec: 15.0
+landing_recovery_sec: 1.0

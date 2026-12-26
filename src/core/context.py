@@ -24,7 +24,6 @@ class DetectionBox:
     track_id: int = 0
     hp_ratio: Optional[float] = None
     is_moving_x: bool = False
-    zone: str = "near"               # "near" | "far" | "hp_bar"
 
 
 class AppContext:
@@ -49,7 +48,9 @@ class AppContext:
         self.latest_frame: Optional[np.ndarray] = None
         self.latest_perception_frame: Optional[np.ndarray] = None
         self.latest_frame_time: float = 0.0
+        self.latest_frame_monotonic: float | None = None
         self.latest_frame_seq: int = 0
+        self._frame_recorder = None
         self.perception_seq: int = 0
         self.yolo_scan_seq: int = -1
         self.fps: float = 0.0
@@ -97,7 +98,6 @@ class AppContext:
         self.detected_items: List[DetectionBox] = []
         self.raw_yolo_detections: List[DetectionBox] = []
         self.yolo_infer_ms: float = 0.0
-        self.yolo_near_roi_rect: Optional[Tuple[int, int, int, int]] = None
         self.detected_strangers: List[Tuple[int, int]] = []
         self.decision_analysis: Dict[str, Any] = {}
         self.active_job: str = "beginner"
@@ -126,7 +126,20 @@ class AppContext:
         # Input & Controller
         self.input_controller: Any = None
 
-    def update_frame(self, frame: np.ndarray, rect: dict[str, int]) -> None:
+    def attach_recorder(self, recorder) -> None:
+        with self._lock:
+            if self._frame_recorder is not None:
+                raise RuntimeError("A frame recorder is already active")
+            self._frame_recorder = recorder
+
+    def detach_recorder(self, recorder) -> None:
+        with self._lock:
+            if self._frame_recorder is recorder:
+                self._frame_recorder = None
+
+    def update_frame(
+        self, frame: np.ndarray, rect: dict[str, int], *, window_handle: int | None = None
+    ) -> None:
         """Update the latest captured game frame and window geometry."""
         with self._lock:
             now = time.time()
@@ -137,8 +150,35 @@ class AppContext:
                     self.fps = 0.9 * self.fps + 0.1 * current_fps
             self.latest_frame = frame
             self.latest_frame_time = now
+            self.latest_frame_monotonic = time.monotonic()
             self.latest_frame_seq += 1
             self.window_rect = rect
+            if window_handle is not None:
+                self.window_handle = window_handle
+            recorder = self._frame_recorder
+            if recorder is not None:
+                seq, at, window = self.latest_frame_seq, self.latest_frame_monotonic, self.window_handle
+        if recorder is not None:
+            recorder.offer(frame, seq, at, window)
+
+    def clear_captured_frame(self) -> None:
+        with self._lock:
+            self.latest_frame = None
+            self.latest_frame_monotonic = None
+            self.latest_frame_time = 0.0
+            self.window_handle = 0
+            self.fps = 0.0
+
+    def capture_time(self, frame: np.ndarray, sequence: int) -> float | None:
+        """Return the monotonic timestamp for an exact published frame."""
+        identity = self.capture_identity(frame, sequence)
+        return identity[0] if identity else None
+
+    def capture_identity(self, frame: np.ndarray, sequence: int) -> tuple[float, int] | None:
+        with self._lock:
+            if self.latest_frame is frame and self.latest_frame_seq == sequence and self.latest_frame_monotonic is not None:
+                return self.latest_frame_monotonic, self.window_handle
+        return None
 
     def set_player_pos(self, x: float, y: float) -> None:
         """Update player minimap coordinates and reset stuck timer if position changed."""

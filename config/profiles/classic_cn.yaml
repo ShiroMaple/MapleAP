@@ -4,6 +4,10 @@
 # ==============================================================================
 
 profile_name: "classic_cn"
+game_version: classic_cn
+desktop_hotkeys: {toggle: f8, stop: f12}
+keybindings:
+  attack: ctrl
 description: "中国冒险岛怀旧服 (Maplestory_Classic.exe, 1366x768)"
 
 # Target Game Window Configuration
@@ -18,32 +22,370 @@ window:
 # Visual Perception & Template Assets
 vision:
   templates_dir: "assets/templates/profiles/classic_cn"
+  # Independent CN client HUD identity & level regions (native 1366x768 client area).
+  player_identity:
+    reader: classic_hud
+    frame_size: [1366, 768]
+    native_window_size: [1368, 800]
+    client_offset: [1, 31]
+    job_box: [105, 732, 220, 16]
+    name_box: [105, 748, 220, 17]
+    level_box: [50, 738, 52, 24]
+    level_badge_hsv:
+      h_min: 8
+      h_max: 26
+      s_min: 140
+      s_max: 255
+      v_min: 140
+      v_max: 255
+    level_badge_min_pixels: 40
+    level_white_s_max: 100
+    level_white_v_min: 180
+    level_white_min_pixels: 6
+    level_white_max_ratio: 0.70
+    level_pad_px: 6
+    level_ocr_scale: 5
+    level_ocr_confidence: 0.85
+    level_range: [1, 250]
+    glyph_min: 150
+    max_glyph_gap: 5
+    bg_max_gray: 125
+    min_ink_ratio: 0.005
+    max_ink_ratio: 0.55
+    ocr_pad_px: 4
+    ocr_scale: 3
+    name_ocr_scale: 4
+    ocr_confidence: 0.80
+    min_score: 0.91
+    min_margin: 0.09
+    min_coverage: 0.94
+    name_pattern: "^[\\w\\u4e00-\\u9fff]+$"
+    job_labels:
+      beginner: "新手"
+      warrior: "战士"
+      fighter: "剑客"
+      page: "准骑士"
+      spearman: "枪战士"
+      magician: "魔法师"
+      fp_wizard: "火毒法师"
+      il_wizard: "冰雷法师"
+      cleric: "牧师"
+      bowman: "弓箭手"
+      hunter: "猎人"
+      crossbowman: "弩弓手"
+      thief: "飞侠"
+      assassin: "刺客"
+      bandit: "侠客"
+      pirate: "海盗"
+      brawler: "拳手"
+      gunslinger: "火枪手"
+      marauder: "斗士"
+      outlaw: "大副"
+      buccaneer: "冲锋队长"
+      corsair: "船长"
+    # Parallel English labels use the GMS job names. The HUD stays Chinese.
+    english_labels:
+      pirate: Pirate
+      brawler: Brawler
+      gunslinger: Gunslinger
+      marauder: Marauder
+      outlaw: Outlaw
+      buccaneer: Buccaneer
+      corsair: Corsair
+  classic_player:
+    # Playable vertical bounds in client-area coordinates (excludes bottom HUD bar).
+    # HUD identity/bar text starts at y=730 in classic_cn.yaml.
+    playable_top_y: 0
+    playable_max_y: 720
+    exclude_minimap_widget: true
+    exclude_hud_boxes: true
+    # Optional extra [x, y, w, h] client-area exclusion rectangles (e.g. expanded chat UI).
+    exclude_boxes: []
+
+    # Soft white-glyph extraction (c_min ramp + max chroma rejects colored NPC/chat/mob text).
+    white_soft_min: 115
+    white_soft_max: 245
+    max_chroma: 50
+    fg_threshold: 64
+    template_blur_sigma: 0.65
+
+    # HUD template sanity bounds (size/ink checks after trimming trailing artifacts).
+    min_template_width: 6
+    min_template_height: 5
+    max_template_width: 200
+    max_template_height: 24
+    min_template_ink_pixels: 12
+    min_template_std: 10.0
+
+    # Small [scale_x, scale_y] set covering minor HUD vs world font raster differences.
+    template_scales:
+      - [0.91, 0.92]
+      - [1.0, 1.0]
+      - [0.94, 0.92]
+      - [0.98, 0.92]
+
+    # Fast global candidate proposal (white glyph strokes anchored next to dark pill pixels).
+    cand_white_min: 140
+    anchor_kernel_size: 7
+    anchor_dark_max: 160
+    anchor_min_contrast: 50
+    merge_kernel_w: 11
+    merge_kernel_h: 3
+    min_component_pad_x: 4
+    min_component_pad_y: 4
+    roi_pad_px: 8
+    max_peaks_per_roi: 16
+    peak_nms_kernel: 5
+
+    # Match verification gates (suppresses other players, mobs, chat lines, and bright clouds).
+    min_score: 0.65
+    min_margin: 0.09
+    min_ink_gray: 170.0
+    bg_max_gray: 145.0
+    min_contrast: 70.0
+    glyph_dilate_px: 1
+    min_glyph_recall: 0.72
+    min_glyph_precision: 0.72
+    min_half_check_width: 16
+    min_half_score: 0.42
+
+    # Horizontal clean-margin check rejects longer names and chat lines containing self name.
+    side_margin_gap_px: 2
+    side_margin_width_px: 5
+    side_fg_threshold: 64
+    side_cloud_pad_px: 3
+    side_max_white_pixels: 3
+
+    # Duplicate suppression across scales / overlapping detections.
+    nms_iou: 0.30
+    nms_center_x_ratio: 0.50
+    nms_center_y_ratio: 0.80
+
+    # Feet anchor offset relative to matched glyph box (horizontal center, top edge).
+    feet_offset_x: 0
+    feet_offset_y: -10
   minimap:
     auto_detect: true
+    # Outer widget frame on 1366x768 client area: [x, y, w, h]
+    widget_bounds: [0, 0, 156, 204]
     # Exact fallback bounds for 1366x768: [x, y, w, h] of the inner map canvas
-    manual_bounds: [10, 70, 116, 97]
+    manual_bounds: [6, 72, 144, 118]
+    canvas_detect:
+      enabled: true
+      require_border: true
+      origin: [6, 72]
+      min_size: [60, 40]
+      max_size: [360, 260]
+      border_white_min: 240
+      border_fraction: 0.90
+    map_title:
+      roman_floor_suffix: true
+      box: [45, 24, 105, 38]
+      brightness_min: 230
+      min_ink_ratio: 0.005
+      max_ink_ratio: 0.55
+      pad_px: 8
+      ocr_scale: 2
+      ocr_confidence: 0.70
     player_marker_mode: "hsv_yellow"
-    # HSV thresholds for yellow diamond player dot
+    # HSV thresholds for bright yellow diamond player dot (excludes yellow-brown terrain)
     player_hsv:
-      h_min: 20
-      h_max: 38
-      s_min: 160
+      h_min: 25
+      h_max: 35
+      s_min: 220
       s_max: 255
-      v_min: 190
+      v_min: 230
       v_max: 255
+    player_marker:
+      min_area: 6
+      max_area: 40
+      min_bbox_size: 3
+      max_bbox_size: 10
+      max_aspect_ratio: 1.8
   health_bar:
     enabled: true
     # Exact pixel boxes on 1366x768: [x, y, w, h]
     hp_box_px: [466, 747, 165, 16]
     mp_box_px: [634, 747, 165, 16]
-    exp_box_px: [802, 747, 165, 16]
+    exp_box_px: [810, 747, 165, 16]
     # Relative ratios [x_ratio, y_ratio, w_ratio, h_ratio]
-    hp_box: [0.341, 0.973, 0.121, 0.021]
-    mp_box: [0.464, 0.973, 0.121, 0.021]
-    exp_box: [0.587, 0.973, 0.121, 0.021]
+    hp_box: [0.3412, 0.9727, 0.1208, 0.0209]
+    mp_box: [0.4642, 0.9727, 0.1208, 0.0209]
+    exp_box: [0.5930, 0.9727, 0.1208, 0.0209]
+    text_strip_box_px: [460, 730, 520, 17]
+    text_ocr_scale: 3
+    text_ocr_confidence: 0.75
+    ocr_bar_tolerance_pct: 30.0
+    frame_border_white_min: 200
+    frame_border_dark_max: 45
+    frame_border_fraction: 0.85
+    hp_hsv_ranges:
+      - [0, 65, 65, 10, 255, 255]
+      - [170, 65, 65, 180, 255, 255]
+    mp_hsv_ranges:
+      - [90, 65, 65, 135, 255, 255]
   detection:
+    # Only the poses reviewed for this client are eligible. The shared store
+    # contains other clients' images as well as local, unreviewed additions.
+    library_profile: classic_cn
+    template_benchmark:
+      background_bgr: [0, 255, 0]
+      folders:
+        red_snail: red_snail
+        blue_snail: blue_snail
+        slime: slime
+      anchor_tolerance: 14
+      pixel_tolerance: 32
+      min_fraction: 0.55
+      candidate_min_fraction: 0.82
+      candidate_batch: 24
+      candidate_hold_frames: 5
     enabled: true
     model_path: "assets/models/mob_yolov8n.onnx"
     confidence_threshold: 0.45
     iou_threshold: 0.45
     target_classes: ["mob"]           # Filter detections to only target classes
+    mob_appearance:
+      frame_size: [1366, 768]         # Native client resolution; sprites are never scaled
+
+# Capture sizes only. Legacy navigation is independent of classic_patrol.
+navigation:
+  single_platform:
+    enabled: false
+    capture_sizes:
+      win32: [[1366, 768]]
+      windows: [[1366, 768]]
+
+# Independent classic_cn single-platform yellow-dot patrol calibration
+classic_patrol:
+  enabled: true
+  # patrol_bounds / tools.patrol_bounds_editor settings (minimap px unless noted)
+  start_y_tolerance_px: 1.5
+  default_tolerance_px: 2.0
+  min_width_px: 6.0
+  max_tolerance_px: 8.0
+  editor_timeout_sec: 120.0
+  recover_timeout_sec: 4.0
+  lost_timeout_sec: 1.0
+  turn_margin_px: 1.5
+  same_layer_y_px: 2.5
+  pixels_per_minimap_px: 16.0
+  patrol_inset_px: 128.0
+  idle_width_px: 256.0
+  max_height_tolerance_px: 10.0
+  # Title-ink signature matching (0/100 float32 mask)
+  header_max_diff: 1.0
+  header_min_iou: 0.85
+  # Stuck detection while commanding left/right
+  stuck_timeout_sec: 3.0
+  stuck_min_move_px: 1.0
+  frame_interval_sec: 0.075
+  attack_interval_sec: 1.25
+  record_interval_sec: 0.25
+  max_duration_sec: 86400
+  # On maps with the continuous green ledge and brown soil seen in the CN
+  # training field. Only propose a temporary range directly under the dot.
+  auto_surface:
+    top_hsv: [[33, 80, 90], [82, 255, 255]]
+    base_hsv: [[3, 80, 50], [32, 255, 255]]
+    marker_to_ground_px: [3, 4, 5]
+    min_span_px: 22
+    edge_inset_px: 2
+# Starting suggestions for a bound skill, not measured weapon ranges.
+# Adjust the distance in the panel when the actual weapon differs.
+classic_combat:
+  default_range_px: 76
+  job_ranges_px:
+    magician: 195
+    fp_wizard: 220
+    il_wizard: 220
+    cleric: 195
+    bowman: 300
+    hunter: 320
+    crossbowman: 320
+    assassin: 350
+    gunslinger: 280
+    outlaw: 300
+    corsair: 300
+  max_range_px: 600
+  layer_tolerance_px: 32
+  approach_limit_px: 640
+  attack_interval_sec: 0.65
+  direction_bias_px: 36
+  center_deadband_px: 12
+  target_hold_sec: 0.30
+  # Ignore objects overlapping the HUD. Use sprite feet to select a layer.
+  playfield: [0, 0, 1366, 690]
+  scan_above_px: 164
+  scan_below_px: 48
+# Suggestions only. Neither key is armed without the corresponding checkbox.
+classic_supply:
+  hp_key: insert
+  mp_key: home
+  hp_pct: 60
+  mp_pct: 50
+classic_controls:
+  frame_size: [1366, 768]
+  keybindings:
+    left: "left"
+    right: "right"
+    attack: "ctrl"
+  hotkeys:
+    pause: "f9"
+    terminate: "f10"
+    stop: "f12"
+  health:
+    hp_stop_pct: 35.0
+    mp_stop_pct: null
+  timing:
+    stale_frame_sec: 0.45
+    max_walk_hold_sec: 0.60
+    attack_tap_sec: 0.055
+    face_tap_sec: 0.045
+    potion_cooldown_sec: 0.95
+    attack_cooldown_sec: 0.45
+    watchdog_interval_sec: 0.02
+    future_clock_tolerance_sec: 0.05
+    max_runtime_sec: 120.0
+  lie_detector:
+    enabled: true
+    ocr_full_screen: true
+    warning_terms:
+      - "测谎"
+      - "測謊"
+      - "测谎仪"
+      - "測謊儀"
+      - "测谎机"
+      - "人机验证"
+      - "人機驗證"
+      - "防外挂"
+      - "防外掛"
+      - "反外挂"
+      - "验证码"
+      - "驗證碼"
+      - "安全验证"
+      - "行为验证"
+      - "图形验证"
+      - "滑动验证"
+      - "输入图中"
+      - "请输入图中"
+      - "请输入验证码"
+      - "非机器人"
+      - "不是机器人"
+      - "GM检测"
+      - "GM验证"
+      - "Lie Detector"
+      - "Lie Detection"
+      - "CAPTCHA"
+    suspect_terms:
+      - "输入数字"
+      - "输入字母"
+      - "输入图片"
+      - "验证失败"
+      - "异常行为检测"
+      - "anti-bot"
+      - "antibot"
+    min_ocr_confidence: 0.35
+    scan_interval_sec: 0.80
+    scan_timeout_sec: 4.00
+    max_frame_age_sec: 0.80

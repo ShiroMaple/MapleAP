@@ -12,28 +12,22 @@
 
 | 层次/模块 | 核心文件与链接 | 实现亮点 |
 | :--- | :--- | :--- |
-| **翻译字典** | [zh_CN.yaml](file:///g:/CodeSpace/MapleAP/resources/i18n/zh_CN.yaml)<br>[zh_TW.yaml](file:///g:/CodeSpace/MapleAP/resources/i18n/zh_TW.yaml)<br>[en_US.yaml](file:///g:/CodeSpace/MapleAP/resources/i18n/en_US.yaml) | 独立 YAML 结构化字典，支持点分层级键检索（如 `tabs.monitor`、`settings.general.language`）。 |
-| **i18n 核心单例** | [i18n.py](file:///g:/CodeSpace/MapleAP/src/core/i18n.py) | 基于 `locale.getdefaultlocale()` 自动探测系统区域；支持点分键查找与缺省后备（Fallback）；提供 `get_game_asset_suffix()` 动态映射视觉资产后缀。 |
-| **GUI 响应式热重绘** | [main_window.py](file:///g:/CodeSpace/MapleAP/src/gui/main_window.py)<br>[routine_editor.py](file:///g:/CodeSpace/MapleAP/src/gui/routine_editor.py)<br>[settings_widget.py](file:///g:/CodeSpace/MapleAP/src/gui/settings_widget.py) | 各组件实现 `retranslate_ui()` 接口，统一监听 `LANGUAGE_CHANGED` 全局事件，无须重启窗口即可完成所有 Label、Button、Tab Title、Table Header 与 ComboBox 的全量刷新。 |
-| **持久化与安全保护** | [config.py](file:///g:/CodeSpace/MapleAP/src/core/config.py)<br>[session.py](file:///g:/CodeSpace/MapleAP/src/safety/session.py) | 语言变更即时保存至 `config_user.yaml`；视觉会话看门狗与自动重连模块自动使用当前语言模板。 |
+| **翻译字典** | [zh_CN.yaml](../resources/i18n/zh_CN.yaml)<br>[zh_TW.yaml](../resources/i18n/zh_TW.yaml)<br>[en_US.yaml](../resources/i18n/en_US.yaml) | 独立 YAML 结构化字典，支持点分层级键检索（如 `tabs.monitor`、`settings.general.language`）。 |
+| **i18n 核心单例** | [i18n.py](../src/core/i18n.py) | 基于 `locale.getdefaultlocale()` 自动探测系统区域；支持点分键查找与缺省后备（Fallback）；提供 `get_game_asset_suffix()` 动态映射视觉资产后缀。 |
+| **GUI 响应式热重绘** | [main_window.py](../src/gui/main_window.py)<br>[routine_editor.py](../src/gui/routine_editor.py)<br>[settings_widget.py](../src/gui/settings_widget.py) | 各组件实现 `retranslate_ui()` 接口，统一监听 `LANGUAGE_CHANGED` 全局事件，无须重启窗口即可完成所有 Label、Button、Tab Title、Table Header 与 ComboBox 的全量刷新。 |
+| **持久化与安全保护** | [config.py](../src/core/config.py)<br>[session.py](../src/safety/session.py) | 语言变更即时保存至 `config_user.yaml`；视觉会话看门狗与自动重连模块自动使用当前语言模板。 |
 
 ---
 
 ## 3. 界面实机渲染展示
 
-````carousel
-![简体中文界面](file:///C:/Users/shiro/.gemini/antigravity-ide/brain/dd4b635f-a7ce-40da-a7e7-227387b5e9fe/gui_zh_CN.png)
-<!-- slide -->
-![繁體中文界面](file:///C:/Users/shiro/.gemini/antigravity-ide/brain/dd4b635f-a7ce-40da-a7e7-227387b5e9fe/gui_zh_TW.png)
-<!-- slide -->
-![English Settings Tab](file:///C:/Users/shiro/.gemini/antigravity-ide/brain/dd4b635f-a7ce-40da-a7e7-227387b5e9fe/gui_en_US_settings.png)
-````
+历史界面截图未随源码分发。
 
 ---
 
 ## 4. 自动化测试与质量验证
 
-针对本次多语言重构，我们新增了专门的 [test_i18n.py](file:///g:/CodeSpace/MapleAP/tests/test_i18n.py) 单元测试，并全面升级了 [test_gui.py](file:///g:/CodeSpace/MapleAP/tests/test_gui.py) 的热重绘与交互断言。
+针对本次多语言重构，我们新增了专门的 [test_i18n.py](../tests/test_i18n.py) 单元测试，并全面升级了 [test_gui.py](../tests/test_gui.py) 的热重绘与交互断言。
 
 执行 `python -m pytest tests/ -v`，全套 **22 项自动化测试 100% 全部通过**（耗时 3.74s）：
 - `tests/test_i18n.py`:

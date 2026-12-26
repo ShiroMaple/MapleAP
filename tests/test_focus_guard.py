@@ -686,6 +686,7 @@ def test_focus_guard_blocks_startup_and_requires_continuous_1000ms_settle():
         config.set("combat.buff_scheduler.focus_delay_ms", prev_delay)
 
 
+@pytest.mark.windows
 def test_engine_and_standalone_buff_focus_gate_parity_when_focus_guard_disabled(tmp_path, monkeypatch):
     from src.buff_app import StandaloneBuffRunner
     from src.core.config import config

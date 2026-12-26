@@ -1,0 +1,35 @@
+profile: mscw_classic
+camera:
+  consensus: 0.55
+  recovery_sec: 1.2
+  landing_recovery_sec: 1.6
+floor_switch:
+  reserve_sec: 0
+  max_switches_per_min: 12
+  min_combat_after_switch: 2.0
+supply:
+  hp_stop_pct: 25
+  hp_heal_pct: 50
+  mp_heal_pct: 50
+# Each anchor is relative to its own crop, never to a map or window.
+ladder:
+  head: head.png
+  tails: [tail.png, tail_short.png]
+  step: step.png
+  head_anchor: [26, 19]
+  tail_anchor: [27, 42]
+  step_anchor: [44, 9]
+  head_score: 0.65
+  tail_score: 0.78
+  step_score: 0.78
+  axis_slop: 4
+  min_length: 95
+  step_rise: 78
+  step_margin: 18
+drop:
+  prefer_in_place: true
+  flank_slop_px: 2
+  minimap_probe:
+    profile: mscw_classic
+    min_gap_px: 14
+    min_span_px: 12

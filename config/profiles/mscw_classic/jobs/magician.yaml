@@ -1,0 +1,24 @@
+profile: mscw_classic
+job: magician
+status: verified
+attack_strategy: direct
+exit_strategy: release
+skill: Magic Claw
+combat:
+  attack_reach_x: 300
+  attack_reach_up: 90
+  attack_reach_down: 55
+  attack_cooldown_sec: 0.45
+settle_sec: 0.16
+patrol_settle_frames: 3
+input_timing:
+  turn_sec: 0.035
+  attack_hold_sec: 0.055
+  move_sec: 0.095
+followup_sec: 0.55
+repeat_sec: 0.85
+# Optional V0.15 trial, disabled unless --predict-attacks is requested.
+prediction:
+  memory_repeat_mult: 1.0
+  memory_pad_sec: 0.15
+  max_predicted_attacks: 1

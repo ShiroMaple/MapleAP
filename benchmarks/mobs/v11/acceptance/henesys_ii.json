@@ -1,0 +1,307 @@
+{
+  "version": "0.11",
+  "commit": "19d11ec",
+  "local_evidence": "build/v11/henesys-1797706826862",
+  "read_only": {
+    "log": "check",
+    "stop": "deadline",
+    "mode": "read_only",
+    "scene": "Henesys_II",
+    "settings": "ea531c838f0f356fb69b6a6b44f217cab6d756bc97b77afd5e2d9ab8ae963e1e",
+    "frames": 2228,
+    "fps": 18.57,
+    "age_ms": {
+      "median": 86.82,
+      "p95": 112.85,
+      "max": 184.91
+    },
+    "unsaved": 0,
+    "capture_count": 2228,
+    "x_offset_range": [
+      -245,
+      442
+    ]
+  },
+  "rounds": [
+    {
+      "log": "r1",
+      "stop": "deadline",
+      "mode": "execute",
+      "scene": "Henesys_II_bottom",
+      "settings": "ea531c838f0f356fb69b6a6b44f217cab6d756bc97b77afd5e2d9ab8ae963e1e",
+      "frames": 2182,
+      "fps": 18.19,
+      "age_ms": {
+        "median": 106.22,
+        "p95": 130.21,
+        "max": 214.11
+      },
+      "unsaved": 0,
+      "capture_count": 2182,
+      "x_offset_range": [
+        -175,
+        742
+      ],
+      "review": {
+        "trial": "cf73dfca0cea7f349d639f663dc94e2a63d89d119f2462a012ec4c6764e92aa0",
+        "no_intervention": true,
+        "same_platform": true,
+        "exp_delta": 30,
+        "ranges": [
+          [
+            7,
+            45,
+            "effective"
+          ],
+          [
+            54,
+            61,
+            "missed"
+          ],
+          [
+            62,
+            137,
+            "effective"
+          ],
+          [
+            149,
+            173,
+            "effective"
+          ],
+          [
+            174,
+            182,
+            "blocked"
+          ],
+          [
+            184,
+            203,
+            "effective"
+          ],
+          [
+            215,
+            235,
+            "effective"
+          ],
+          [
+            242,
+            268,
+            "effective"
+          ],
+          [
+            275,
+            2182,
+            "empty"
+          ]
+        ],
+        "attacks": {
+          "30": "hit",
+          "149": "hit",
+          "166": "hit",
+          "215": "hit",
+          "250": "hit"
+        }
+      },
+      "score": {
+        "scene": "Henesys_II_bottom",
+        "mode": "execute",
+        "stop": "deadline",
+        "full_round": true,
+        "clean_round": true,
+        "settings": "ea531c838f0f356fb69b6a6b44f217cab6d756bc97b77afd5e2d9ab8ae963e1e",
+        "seconds": {
+          "empty": 105.054,
+          "missed": 0.434,
+          "effective": 11.358,
+          "blocked": 0.456,
+          "unknown": 2.699
+        },
+        "review_hints_sec": {
+          "uncertain": 1.577,
+          "no_target": 107.206,
+          "target": 11.216
+        },
+        "missed_while_no_target_sec": 0.382,
+        "missed_pct_of_reviewed_opportunities": 3.68,
+        "attacks": 5,
+        "hits": 5,
+        "air": 0,
+        "unresolved": 0,
+        "air_pct": 0.0,
+        "exp_min": 15.0,
+        "potion_keys_min": {
+          "hp_sent": 0.0,
+          "mp_sent": 0.0
+        },
+        "trial": "cf73dfca0cea7f349d639f663dc94e2a63d89d119f2462a012ec4c6764e92aa0",
+        "review_queue": []
+      },
+      "last_move_s": 20.311
+    },
+    {
+      "log": "r2",
+      "stop": "deadline",
+      "mode": "execute",
+      "scene": "Henesys_II_bottom",
+      "settings": "ea531c838f0f356fb69b6a6b44f217cab6d756bc97b77afd5e2d9ab8ae963e1e",
+      "frames": 2141,
+      "fps": 17.84,
+      "age_ms": {
+        "median": 111.59,
+        "p95": 145.62,
+        "max": 210.78
+      },
+      "unsaved": 0,
+      "capture_count": 2145,
+      "x_offset_range": [
+        -197,
+        6
+      ],
+      "review": {
+        "trial": "717d5d68020ac2662ebf4042d65b6ee18f52be1788734cfa5e60c75369e06837",
+        "no_intervention": true,
+        "same_platform": true,
+        "exp_delta": 0,
+        "ranges": [
+          [
+            1,
+            2145,
+            "empty"
+          ]
+        ],
+        "attacks": {}
+      },
+      "score": {
+        "scene": "Henesys_II_bottom",
+        "mode": "execute",
+        "stop": "deadline",
+        "full_round": true,
+        "clean_round": true,
+        "settings": "ea531c838f0f356fb69b6a6b44f217cab6d756bc97b77afd5e2d9ab8ae963e1e",
+        "seconds": {
+          "empty": 120.0,
+          "missed": 0.0,
+          "effective": 0.0,
+          "blocked": 0.0,
+          "unknown": 0.0
+        },
+        "review_hints_sec": {
+          "uncertain": 0.578,
+          "no_target": 119.422
+        },
+        "missed_while_no_target_sec": 0.0,
+        "missed_pct_of_reviewed_opportunities": null,
+        "attacks": 0,
+        "hits": 0,
+        "air": 0,
+        "unresolved": 0,
+        "air_pct": null,
+        "exp_min": 0.0,
+        "potion_keys_min": {
+          "hp_sent": 0.0,
+          "mp_sent": 0.0
+        },
+        "trial": "717d5d68020ac2662ebf4042d65b6ee18f52be1788734cfa5e60c75369e06837",
+        "review_queue": []
+      },
+      "last_move_s": 19.302
+    },
+    {
+      "log": "r3",
+      "stop": "deadline",
+      "mode": "execute",
+      "scene": "Henesys_II_bottom",
+      "settings": "ea531c838f0f356fb69b6a6b44f217cab6d756bc97b77afd5e2d9ab8ae963e1e",
+      "frames": 2168,
+      "fps": 18.07,
+      "age_ms": {
+        "median": 109.09,
+        "p95": 133.59,
+        "max": 198.47
+      },
+      "unsaved": 0,
+      "capture_count": 2169,
+      "x_offset_range": [
+        -183,
+        0
+      ],
+      "review": {
+        "trial": "952deaef36d8f265185b0f4f6398fcaeb95995e5e6c9cbf747822777533cc3ef",
+        "no_intervention": true,
+        "same_platform": true,
+        "exp_delta": 0,
+        "ranges": [
+          [
+            1,
+            2169,
+            "empty"
+          ]
+        ],
+        "attacks": {}
+      },
+      "score": {
+        "scene": "Henesys_II_bottom",
+        "mode": "execute",
+        "stop": "deadline",
+        "full_round": true,
+        "clean_round": true,
+        "settings": "ea531c838f0f356fb69b6a6b44f217cab6d756bc97b77afd5e2d9ab8ae963e1e",
+        "seconds": {
+          "empty": 120.0,
+          "missed": 0.0,
+          "effective": 0.0,
+          "blocked": 0.0,
+          "unknown": 0.0
+        },
+        "review_hints_sec": {
+          "uncertain": 0.101,
+          "no_target": 119.898
+        },
+        "missed_while_no_target_sec": 0.0,
+        "missed_pct_of_reviewed_opportunities": null,
+        "attacks": 0,
+        "hits": 0,
+        "air": 0,
+        "unresolved": 0,
+        "air_pct": null,
+        "exp_min": 0.0,
+        "potion_keys_min": {
+          "hp_sent": 0.0,
+          "mp_sent": 0.0
+        },
+        "trial": "952deaef36d8f265185b0f4f6398fcaeb95995e5e6c9cbf747822777533cc3ef",
+        "review_queue": []
+      },
+      "last_move_s": 4.694
+    }
+  ],
+  "summary": [
+    {
+      "scene": "Henesys_II_bottom",
+      "settings": "ea531c838f0f356fb69b6a6b44f217cab6d756bc97b77afd5e2d9ab8ae963e1e",
+      "attempts": 3,
+      "clean": 3,
+      "excluded": [],
+      "exp_min": 5.0,
+      "exp_samples": [
+        15.0,
+        0.0,
+        0.0
+      ],
+      "attacks": 5,
+      "unresolved": 0,
+      "air_pct": 0.0,
+      "reviewed_sec": 357.301,
+      "unknown_sec": 2.699,
+      "empty_sec": 345.054,
+      "missed_sec": 0.434,
+      "effective_sec": 11.358,
+      "blocked_sec": 0.456,
+      "missed_pct_of_reviewed_opportunities": 3.68,
+      "potion_keys_min": {
+        "hp_sent": 0.0,
+        "mp_sent": 0.0
+      }
+    }
+  ]
+}

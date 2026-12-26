@@ -149,6 +149,7 @@ def execute_jump_throw_combo(
     attack_key: Optional[str] = None,
     attack_delay_ms: Optional[float] = None,
     stop_check: Optional[Callable[[], bool]] = None,
+    *, hold_ms: Optional[float] = None,
 ) -> bool:
     """
     Execute an instant-takeoff Jump-Throw combo without disturbing held movement keys.
@@ -173,7 +174,8 @@ def execute_jump_throw_combo(
     delay_ms = get_jump_throw_attack_delay_ms() if attack_delay_ms is None else max(0.0, min(200.0, float(attack_delay_ms)))
     delay_sec = delay_ms / 1000.0
     jump_tap_ms = max(25.0, min(80.0, float(config.get("physics.jump_tap_ms", 52.0))))
-    overlap_hold_sec = Humanizer.get_precise_duration(jump_tap_ms / 1000.0)
+    overlap_hold_sec = (Humanizer.get_precise_duration(jump_tap_ms / 1000.0)
+                        if hold_ms is None else hold_ms / 1000.0)
 
     if eff_attack == eff_jump:
         input_ctrl.press(eff_jump, down_time=overlap_hold_sec)

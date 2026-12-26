@@ -1,0 +1,196 @@
+{
+  "20261219-163245-a3439c97": {
+    "v0.3": {
+      "actions": {
+        "pause": 39,
+        "wait": 179,
+        "right": 57,
+        "attack": 2
+      },
+      "attack_frames": [
+        260,
+        271
+      ],
+      "attacks": {
+        "present": 2
+      },
+      "side_verified": 2,
+      "platform_timer": {
+        "empty": 12,
+        "present": 12,
+        "ambiguous": 1
+      },
+      "eligible_on_positive": 3,
+      "eligible_on_negative": 0,
+      "positives": 21,
+      "negatives": 6,
+      "first_attack_ms": [
+        null,
+        null,
+        null,
+        null,
+        null,
+        249
+      ],
+      "off_actions": [],
+      "direction_checks": [
+        {
+          "first": 222,
+          "last": 226,
+          "expected": "right",
+          "matched": 5
+        }
+      ],
+      "transition_moves": []
+    },
+    "external": {
+      "actions": {
+        "pause": 39,
+        "wait": 220,
+        "attack": 13,
+        "right": 5
+      },
+      "attack_frames": [
+        124,
+        134,
+        148,
+        171,
+        183,
+        194,
+        205,
+        215,
+        228,
+        239,
+        254,
+        265,
+        276
+      ],
+      "attacks": {
+        "present": 13
+      },
+      "side_verified": 13,
+      "platform_timer": {
+        "empty": 12,
+        "present": 12,
+        "ambiguous": 1
+      },
+      "eligible_on_positive": 18,
+      "eligible_on_negative": 0,
+      "positives": 21,
+      "negatives": 6,
+      "first_attack_ms": [
+        0,
+        51,
+        208,
+        0,
+        0,
+        0
+      ],
+      "off_actions": [],
+      "direction_checks": [
+        {
+          "first": 222,
+          "last": 226,
+          "expected": "right",
+          "matched": 5
+        }
+      ],
+      "transition_moves": []
+    }
+  },
+  "20261219-164818-898d5252": {
+    "v0.3": {
+      "actions": {
+        "pause": 576
+      },
+      "attack_frames": [],
+      "attacks": {},
+      "side_verified": 0,
+      "platform_timer": {},
+      "eligible_on_positive": 0,
+      "eligible_on_negative": 0,
+      "positives": 0,
+      "negatives": 0,
+      "first_attack_ms": [],
+      "off_actions": [],
+      "direction_checks": [],
+      "transition_moves": []
+    },
+    "external": {
+      "actions": {
+        "pause": 576
+      },
+      "attack_frames": [],
+      "attacks": {},
+      "side_verified": 0,
+      "platform_timer": {},
+      "eligible_on_positive": 0,
+      "eligible_on_negative": 0,
+      "positives": 0,
+      "negatives": 0,
+      "first_attack_ms": [],
+      "off_actions": [],
+      "direction_checks": [],
+      "transition_moves": []
+    }
+  },
+  "20261219-165116-0d16b7f6": {
+    "v0.3": {
+      "actions": {
+        "pause": 391,
+        "wait": 3
+      },
+      "attack_frames": [],
+      "attacks": {},
+      "side_verified": 0,
+      "platform_timer": {
+        "empty": 1
+      },
+      "eligible_on_positive": 0,
+      "eligible_on_negative": 0,
+      "positives": 0,
+      "negatives": 0,
+      "first_attack_ms": [],
+      "off_actions": [],
+      "direction_checks": [
+        {
+          "first": 286,
+          "last": 286,
+          "expected": "left",
+          "matched": 0
+        }
+      ],
+      "transition_moves": []
+    },
+    "external": {
+      "actions": {
+        "pause": 391,
+        "wait": 1,
+        "left": 2
+      },
+      "attack_frames": [],
+      "attacks": {},
+      "side_verified": 0,
+      "platform_timer": {
+        "empty": 1
+      },
+      "eligible_on_positive": 0,
+      "eligible_on_negative": 0,
+      "positives": 0,
+      "negatives": 0,
+      "first_attack_ms": [],
+      "off_actions": [],
+      "direction_checks": [
+        {
+          "first": 286,
+          "last": 286,
+          "expected": "left",
+          "matched": 1
+        }
+      ],
+      "transition_moves": [
+        287
+      ]
+    }
+  }
+}

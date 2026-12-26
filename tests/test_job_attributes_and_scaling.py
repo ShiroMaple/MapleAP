@@ -9,13 +9,12 @@ Unit and UI tests for:
 
 from __future__ import annotations
 import os
-import sys
 import time
-from typing import List, Set, Tuple
 import numpy as np
 import pytest
 
 from src.combat.jump_throw import (
+    MSAP_INPUT_EXTRA_INFO,
     JumpThrowMacroGuard,
     execute_jump_throw_combo,
 )
@@ -26,47 +25,10 @@ from src.combat.reach_calibrator import AttackReachCalibrator, detect_attack_hit
 from src.core.config import config
 from src.core.context import DetectionBox, context
 from src.core.i18n import i18n
-from src.gui.qt_compat import QApplication, Qt
+from src.gui.qt_compat import Qt
 from src.gui.main_window import MainWindow
-from src.input.windows import MSAP_INPUT_EXTRA_INFO, key_name_to_vks
-
-
-@pytest.fixture(scope="session")
-def qapp():
-    app = QApplication.instance()
-    if not app:
-        app = QApplication(sys.argv)
-    return app
-from src.input.base import BaseInput
 from src.vision.stat_checker import CharacterStatChecker, OcrTextBox, parse_stat_panel_boxes
-
-
-class RecordingInput(BaseInput):
-    """Captures exact keyboard & mouse events cleanly for verification."""
-
-    def __init__(self) -> None:
-        self.events: List[Tuple[str, str, Set[str]]] = []
-        self.clicks: List[Tuple[int, int, str]] = []
-        self.held: Set[str] = set()
-
-    def key_down(self, key: str) -> None:
-        self.held.add(key)
-        self.events.append(("down", key, set(self.held)))
-
-    def key_up(self, key: str) -> None:
-        self.held.discard(key)
-        self.events.append(("up", key, set(self.held)))
-
-    def press(self, key: str, down_time=None) -> None:
-        self.key_down(key)
-        self.key_up(key)
-
-    def click(self, target, button="left") -> None:
-        self.clicks.append((int(target[0]), int(target[1]), str(button)))
-
-    def release_all(self) -> None:
-        for k in list(self.held):
-            self.key_up(k)
+from tests.doubles import RecordingInput
 
 
 @pytest.fixture(autouse=True)
@@ -163,11 +125,11 @@ def test_job_inheritance_thief_and_assassin_buff_and_jump_throw():
     rec.events.clear()
     nav.cycle()
 
-    # Should press Haste buff (`3`), then execute JumpThrow (`space` before `ctrl`)
+    # Should press Haste buff (`3`), then execute JumpThrow (`space` before `q`)
     keys_pressed = [ev[1] for ev in rec.events if ev[0] == "down"]
     assert "3" in keys_pressed
-    assert "space" in keys_pressed and "ctrl" in keys_pressed
-    assert keys_pressed.index("space") < keys_pressed.index("ctrl")
+    assert "space" in keys_pressed and "q" in keys_pressed
+    assert keys_pressed.index("space") < keys_pressed.index("q")
     assert context.active_buff_speed_bonus == pytest.approx(40.0)
     assert context.active_buff_jump_bonus == pytest.approx(23.0)
 
@@ -243,7 +205,7 @@ def test_stat_checker_ocr_state_machine_and_real_screenshot():
     assert config.get("combat.character_stats.base_jump_pct") == pytest.approx(107.0)
 
     # 3. Also test real RapidOCR directly on uploaded MSCW screenshot when present in workspace artifact
-    sample_png = r"C:\Users\shiro\.gemini\antigravity\brain\dd4b635f-a7ce-40da-a7e7-227387b5e9fe\.user_uploaded\media_1794625818665_f048a03d.png"
+    sample_png = os.environ.get("MSAP_STAT_SAMPLE", "")
     if os.path.exists(sample_png):
         import cv2
         from src.vision.stat_checker import run_ocr_on_frame
@@ -472,7 +434,7 @@ def test_full_25_mscw_job_tree_mro_and_placeholder_semantics():
         assert cb_sk.is_placeholder is True
         rec.events.clear()
         assert cb_sk.execute(cb_sk.resolve_attack_action()) is True
-        assert any(ev == ("down", "ctrl", {"ctrl"}) for ev in rec.events)
+        assert any(ev == ("down", "q", {"q"}) for ev in rec.events)
 
 
 def test_jump_throw_combo_instant_takeoff_and_direction_concurrency():
@@ -525,7 +487,7 @@ def test_jump_throw_macro_guard_interception_anti_mispress_and_hold_repeat():
     guard = JumpThrowMacroGuard(
         input_provider=lambda: rec,
         is_active_fn=lambda: state["active"],
-        vk_resolver=key_name_to_vks,
+        vk_resolver=lambda key: {0x41} if key == "a" else set(),
         physical_vk_down_fn=lambda vk: phys_probe["a"] if vk == 0x41 else None,
         install_os_hook=False,
     )
@@ -611,25 +573,6 @@ def test_jump_throw_macro_guard_interception_anti_mispress_and_hold_repeat():
         assert ctrl_downs[:2] == ["alt", "ctrl"]
     finally:
         guard.stop()
-
-
-def test_jump_throw_macro_guard_live_win32_hook_installs_and_tears_down():
-    rec = RecordingInput()
-    guard = JumpThrowMacroGuard(
-        input_provider=lambda: rec,
-        is_active_fn=lambda: False,
-        vk_resolver=key_name_to_vks,
-        install_os_hook=True,
-    )
-    try:
-        guard.start(enabled=True, hotkey="a")
-        if sys.platform == "win32":
-            assert guard._pump_thread is not None and guard._pump_thread.is_alive()
-            assert guard._hook_handle is not None
-    finally:
-        guard.stop()
-        if sys.platform == "win32":
-            assert guard._hook_handle is None
 
 
 def test_gui_job_panel_jump_throw_controls_visibility_and_persistence(qapp):

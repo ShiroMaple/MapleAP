@@ -1,0 +1,524 @@
+[
+  {
+    "id": "ribbon_pig",
+    "name": "Ribbon Pig",
+    "name_source": "NiaDB",
+    "original": "丝带猪",
+    "group": "candidates",
+    "files": 8,
+    "sha256": "e309f780626979f83419fa70a45e15ed46783a9050a5209703d0fbadec2ad1a9"
+  },
+  {
+    "id": "fairy_1",
+    "name": "Fairy 1",
+    "name_source": "NiaDB",
+    "original": "仙女1",
+    "group": "candidates",
+    "files": 18,
+    "sha256": "c7762f2136862d59b59e8c57a68ab037b4185749191bde4134e1bbd680efdfd3"
+  },
+  {
+    "id": "fairy_2",
+    "name": "Fairy 2",
+    "name_source": "NiaDB",
+    "original": "仙女2",
+    "group": "candidates",
+    "files": 18,
+    "sha256": "4c9756bd354d1410760aef9de2367f73a484860bba733ae3344b2085e19e6b0f"
+  },
+  {
+    "id": "fairy_3",
+    "name": "Fairy 3",
+    "name_source": "NiaDB",
+    "original": "仙女3",
+    "group": "candidates",
+    "files": 18,
+    "sha256": "901764a1330ecf9121c3cc2dc15f96784d43295eb570c9da09d71b068c42a5ae"
+  },
+  {
+    "id": "fairy_4",
+    "name": "Fairy 4",
+    "name_source": "NiaDB",
+    "original": "仙女4",
+    "group": "candidates",
+    "files": 18,
+    "sha256": "374a0883c24156a6491e03f5a1fafc8a68a4805e62a79eb970304871682432e4"
+  },
+  {
+    "id": "zombie_lupin",
+    "name": "Zombie Lupin",
+    "name_source": "NiaDB",
+    "original": "僵尸猴",
+    "group": "candidates",
+    "files": 18,
+    "sha256": "2fc2bee49d1253c0ed4a8dc1606fedab7fae5cade9e42da958d19c75db4cdbc6"
+  },
+  {
+    "id": "faust",
+    "name": "Faust",
+    "name_source": "NiaDB",
+    "original": "僵尸猴2",
+    "group": "candidates",
+    "files": 44,
+    "sha256": "8880b1f4d576c8063aad670362e09359aae8ce9fa6402d61f99e2a91cbdb91c4"
+  },
+  {
+    "id": "zombie_mushroom",
+    "name": "Zombie Mushroom",
+    "name_source": "NiaDB",
+    "original": "僵尸蘑菇",
+    "group": "candidates",
+    "files": 16,
+    "sha256": "ddaa794c97ac7d5a7f1294df50453bb4f8a95fa80299beabbf1a700caa5217d0"
+  },
+  {
+    "id": "ice_drake",
+    "name": "Ice Drake",
+    "name_source": "legacy",
+    "original": "冰龙",
+    "group": "candidates",
+    "files": 34,
+    "sha256": "f8157cbed1bfb04609fcbec68b82a0ab6f1d419cd765a16d11940480de78473f"
+  },
+  {
+    "id": "jr_wraith",
+    "name": "Jr. Wraith",
+    "name_source": "NiaDB",
+    "original": "小幽灵",
+    "group": "candidates",
+    "files": 8,
+    "sha256": "443d092d6283c6b4b3044670ea0000b527df9e1f270e9dcf2aef594eb80e7543"
+  },
+  {
+    "id": "jr_necki",
+    "name": "Jr. Necki",
+    "name_source": "NiaDB",
+    "original": "小青蛇",
+    "group": "candidates",
+    "files": 7,
+    "sha256": "78b68412dc336d520fa617c2083fa2356ca4d80cdb879db223a0c406e4971cdd"
+  },
+  {
+    "id": "wraith",
+    "name": "Wraith",
+    "name_source": "NiaDB",
+    "original": "幽灵",
+    "group": "candidates",
+    "files": 7,
+    "sha256": "43d07ae141b8500bbf149219f1fa7d567e3fbfd1aee0b1748d0dc1fcb120c153"
+  },
+  {
+    "id": "ghost_stump",
+    "name": "Ghost Stump",
+    "name_source": "NiaDB",
+    "original": "幽灵树桩",
+    "group": "candidates",
+    "files": 10,
+    "sha256": "78b1cc6c00f7bdbf5871ba2faedac52c3a2584ddade21d3767499bfc1d0dc250"
+  },
+  {
+    "id": "drake",
+    "name": "Drake",
+    "name_source": "NiaDB",
+    "original": "德雷克",
+    "group": "candidates",
+    "files": 6,
+    "sha256": "fa7a6faae5c21da3c3a14b9a72d11b2cff93db0fd8982d6c85639e642161b4a0"
+  },
+  {
+    "id": "wild_kargo",
+    "name": "Wild Kargo",
+    "name_source": "NiaDB",
+    "original": "怪猫",
+    "group": "candidates",
+    "files": 8,
+    "sha256": "5cf1f087b4cdb6e50499d5822713b6618698fc45fc0728ddbbd1bd960169c49a"
+  },
+  {
+    "id": "axe_stump",
+    "name": "Axe Stump",
+    "name_source": "NiaDB",
+    "original": "斧头树桩",
+    "group": "candidates",
+    "files": 6,
+    "sha256": "b4d7ab0507f677b9772ec3ff679f730bfa5b81b185c8e3a302fcce61312a12f8"
+  },
+  {
+    "id": "dark_stone_golem",
+    "name": "Dark Stone Golem",
+    "name_source": "NiaDB",
+    "original": "暗石傀儡",
+    "group": "candidates",
+    "files": 17,
+    "sha256": "d23e7048f356851df136dd9bd0122bc3f04b0871e69572fa8a76208bfb17672d"
+  },
+  {
+    "id": "mummydog",
+    "name": "Mummydog",
+    "name_source": "NiaDB",
+    "original": "木乃伊狗",
+    "group": "candidates",
+    "files": 10,
+    "sha256": "17e120757ec85ef6ef8f791a6dbe0dd3c78d960461f80dad82c0a9191832bbfe"
+  },
+  {
+    "id": "wooden_mask",
+    "name": "Wooden Mask",
+    "name_source": "NiaDB",
+    "original": "木制面具",
+    "group": "candidates",
+    "files": 13,
+    "sha256": "5a770da17616b3f0d447a50f3bce7997b8afbf2dd2f00a588c9e0f1eb541bc5f"
+  },
+  {
+    "id": "stump",
+    "name": "Stump",
+    "name_source": "NiaDB",
+    "original": "树桩",
+    "group": "verified",
+    "files": 6,
+    "sha256": "ce166f26a8fb0cf128d1edb75aec6e9c26512331f01597cbd9d3907630b357df"
+  },
+  {
+    "id": "fire_boar",
+    "name": "Fire Boar",
+    "name_source": "NiaDB",
+    "original": "火野猪",
+    "group": "candidates",
+    "files": 11,
+    "sha256": "b7630abbaa7fca173f74e2edf0abffab3d8f4f6df4ca6a629d4adecd73047f20"
+  },
+  {
+    "id": "pig",
+    "name": "Pig",
+    "name_source": "NiaDB",
+    "original": "猪",
+    "group": "candidates",
+    "files": 8,
+    "sha256": "42387f12b3f90d27aa13a03d647c1f2107b307316f6d63e10b552a498303c0ee"
+  },
+  {
+    "id": "lupin",
+    "name": "Lupin",
+    "name_source": "NiaDB",
+    "original": "猴子",
+    "group": "candidates",
+    "files": 18,
+    "sha256": "9a09e954a246545b63a18791321ba6da93d3d550646b04e612f1bdf20cfc2946"
+  },
+  {
+    "id": "cold_eye",
+    "name": "Cold Eye",
+    "name_source": "NiaDB",
+    "original": "白色之眼",
+    "group": "candidates",
+    "files": 9,
+    "sha256": "85c30c133da995d1e4b60d739765db2a24114b1734b22c00066f0299ea15f028"
+  },
+  {
+    "id": "octopus",
+    "name": "Octopus",
+    "name_source": "NiaDB",
+    "original": "章鱼",
+    "group": "verified",
+    "files": 11,
+    "sha256": "b64234947f2675836d69e14615b2a5ced274310d2cd5a8d59263f718a03833b5"
+  },
+  {
+    "id": "red_snail",
+    "name": "Red Snail",
+    "name_source": "NiaDB",
+    "original": "红蜗牛",
+    "group": "verified",
+    "files": 6,
+    "sha256": "8ddd6b7fef1b5a27c862b76efdfd9912d9f6b36dfa80a08682c53185a73a33c6"
+  },
+  {
+    "id": "lorang",
+    "name": "Lorang",
+    "name_source": "NiaDB",
+    "original": "红螃蟹",
+    "group": "candidates",
+    "files": 8,
+    "sha256": "1238b4f4065ddc3d275b7f19903780b9983081eb80681825042d014215a930c3"
+  },
+  {
+    "id": "red_drake",
+    "name": "Red Drake",
+    "name_source": "NiaDB",
+    "original": "红龙",
+    "group": "candidates",
+    "files": 8,
+    "sha256": "4e4a815db68a2065b291e6dff509b2a1a3b573d24a5317fb0b0ecaea03e21185"
+  },
+  {
+    "id": "slime",
+    "name": "Slime",
+    "name_source": "NiaDB",
+    "original": "绿水灵",
+    "group": "verified",
+    "files": 12,
+    "sha256": "393f71b2df12de7c62f267dbc26ea50d851dcceca6010b6bab963238b32d8f35"
+  },
+  {
+    "id": "green_mushroom",
+    "name": "Green Mushroom",
+    "name_source": "NiaDB",
+    "original": "绿蘑菇",
+    "group": "verified",
+    "files": 8,
+    "sha256": "3a02c37f71d98ba5a85bdba2102c4522b1a85212c4b7f5640709adedf232e2ac"
+  },
+  {
+    "id": "ligator",
+    "name": "Ligator",
+    "name_source": "NiaDB",
+    "original": "绿鳄鱼",
+    "group": "candidates",
+    "files": 8,
+    "sha256": "7c37d9014d3ce996f00f6dc106078963175df4a2df7d290da2b00085403d2161"
+  },
+  {
+    "id": "orange_mushroom",
+    "name": "Orange Mushroom",
+    "name_source": "NiaDB",
+    "original": "花蘑菇",
+    "group": "verified",
+    "files": 7,
+    "sha256": "8271294e8f47a6583dd13a0464497632cd589451a5e283b1961f7c136239db1c"
+  },
+  {
+    "id": "bubbling",
+    "name": "Bubbling",
+    "name_source": "NiaDB",
+    "original": "蓝水灵",
+    "group": "candidates",
+    "files": 12,
+    "sha256": "2923e2576c9bffe8fec8f050af9212bea91b12a0308d1ebd912670473d8ada68"
+  },
+  {
+    "id": "blue_snail",
+    "name": "Blue Snail",
+    "name_source": "NiaDB",
+    "original": "蓝色蜗牛",
+    "group": "verified",
+    "files": 6,
+    "sha256": "819098ace32e1f02a5e6f2f2a75bd7ee8f46424d66f1bc5c02c29d5398ec0e4a"
+  },
+  {
+    "id": "blue_mushroom",
+    "name": "Blue Mushroom",
+    "name_source": "NiaDB",
+    "original": "蓝蘑菇",
+    "group": "candidates",
+    "files": 7,
+    "sha256": "b08ca931105cd8f733309c24f37edd98d37d41a2594d90444ce9084eb6fa2c96"
+  },
+  {
+    "id": "shroom",
+    "name": "Shroom",
+    "name_source": "NiaDB",
+    "original": "蘑菇",
+    "group": "verified",
+    "files": 8,
+    "sha256": "9d8e1138be9247b242d182a167eea4c66790327c5cb12d8169ea077852f9792f"
+  },
+  {
+    "id": "snail",
+    "name": "Snail",
+    "name_source": "NiaDB",
+    "original": "蜗牛",
+    "group": "candidates",
+    "files": 7,
+    "sha256": "1b004de4908081a604c8257e4a8e19618a3a4c8d4480c7ce38d2103d37aae215"
+  },
+  {
+    "id": "horny_mushroom",
+    "name": "Horny Mushroom",
+    "name_source": "NiaDB",
+    "original": "角质蘑菇",
+    "group": "candidates",
+    "files": 8,
+    "sha256": "713a2a7389abd0e3ddc69ad27cd6a2c85fe38e1ae938295ab34740b71809a579"
+  },
+  {
+    "id": "curse_eye",
+    "name": "Curse Eye",
+    "name_source": "NiaDB",
+    "original": "诅咒之眼",
+    "group": "candidates",
+    "files": 9,
+    "sha256": "f81e16f279b1379e65834f9dd8e74488d90bda02f418e6a0e43c73a16c64d3f7"
+  },
+  {
+    "id": "evil_eye",
+    "name": "Evil Eye",
+    "name_source": "NiaDB",
+    "original": "邪恶之眼",
+    "group": "candidates",
+    "files": 9,
+    "sha256": "48c243a544bda8a21b2d6747361204372932c1b38318115ad49ebe38ab791972"
+  },
+  {
+    "id": "wild_boar",
+    "name": "Wild Boar",
+    "name_source": "NiaDB",
+    "original": "野猪",
+    "group": "candidates",
+    "files": 11,
+    "sha256": "5493d22711e42043f616c0095c27e5995148ca9e6d18ce9246b25974d32bdfd6"
+  },
+  {
+    "id": "iron_hog",
+    "name": "Iron Hog",
+    "name_source": "NiaDB",
+    "original": "铁猪",
+    "group": "candidates",
+    "files": 17,
+    "sha256": "3afa0af47d112f0d05969bcd63eee5b6f97f0a9418fe9f0a3f8d6d5b01f7447e"
+  },
+  {
+    "id": "copper_drake",
+    "name": "Copper Drake",
+    "name_source": "NiaDB",
+    "original": "铜龙",
+    "group": "candidates",
+    "files": 6,
+    "sha256": "5db98b0e7e6019b8747a40ce20f028e47bdde0f7f0b1174227005c64e69537a6"
+  },
+  {
+    "id": "clang",
+    "name": "Clang",
+    "name_source": "NiaDB",
+    "original": "青螃蟹",
+    "group": "candidates",
+    "files": 8,
+    "sha256": "981c2246b6291182d5822647327783927da9562708b45f5fc6dd0da9b87fb051"
+  },
+  {
+    "id": "skelosaurus",
+    "name": "Skelosaurus",
+    "name_source": "legacy",
+    "original": "骨龙",
+    "group": "candidates",
+    "files": 39,
+    "sha256": "866041412bb58957d6de69585585bbc8271b76a4734bd7c6e3bbd34e3f4e1763"
+  },
+  {
+    "id": "skelegon",
+    "name": "Skelegon",
+    "name_source": "legacy",
+    "original": "骷髅",
+    "group": "candidates",
+    "files": 39,
+    "sha256": "5f3b92ae975ebc8324a29e30264a5d9230ad74f9eb7c08fd39e9ed74e485342e"
+  },
+  {
+    "id": "officer_skeleton",
+    "name": "Officer Skeleton",
+    "name_source": "NiaDB",
+    "original": "骷髅军官",
+    "group": "candidates",
+    "files": 17,
+    "sha256": "6efe2d1c41f4a755932763adb0c4d7c67a1143c27999530df6e9bfd4a059e563"
+  },
+  {
+    "id": "skeleton_soldier",
+    "name": "Skeleton Soldier",
+    "name_source": "NiaDB",
+    "original": "骷髅士兵",
+    "group": "candidates",
+    "files": 17,
+    "sha256": "36902c094cc4bf8aeb06660678141f73d1d00208de16d268924984298d70cb03"
+  },
+  {
+    "id": "commander_skeleton",
+    "name": "Commander Skeleton",
+    "name_source": "NiaDB",
+    "original": "骷髅指挥官",
+    "group": "candidates",
+    "files": 21,
+    "sha256": "e6354e50b16608de3f2e5a7dbb2382aa95e35231b0e49e399e7973cb16003a96"
+  },
+  {
+    "id": "skeledog",
+    "name": "Skeledog",
+    "name_source": "NiaDB",
+    "original": "骷髅狗",
+    "group": "candidates",
+    "files": 10,
+    "sha256": "b846dba6769c5fb85a547dcb3bac5fb28334633f565694301a7732395a2a5ac3"
+  },
+  {
+    "id": "croco",
+    "name": "Croco",
+    "name_source": "NiaDB",
+    "original": "鳄鱼",
+    "group": "candidates",
+    "files": 8,
+    "sha256": "1d092029e903232c7d78f35110268f62cad10d154b9fdd1ed95d105f523be909"
+  },
+  {
+    "id": "dark_axe_stump",
+    "name": "Dark Axe Stump",
+    "name_source": "NiaDB",
+    "original": "黑暗斧头树桩",
+    "group": "candidates",
+    "files": 6,
+    "sha256": "f5917196eec4fdefc26c6c83971929814f843f02a88e2e85b0fd370c6cc91ef0"
+  },
+  {
+    "id": "dark_stump",
+    "name": "Dark Stump",
+    "name_source": "NiaDB",
+    "original": "黑暗树桩",
+    "group": "candidates",
+    "files": 6,
+    "sha256": "86ecb0d2bba8381ab13bb41ebc5982b4c206906474754b0c751f0a3d85d42a6d"
+  },
+  {
+    "id": "golden_stirge",
+    "name": "Golden Stirge",
+    "name_source": "MSCW Guidebook 800027",
+    "original": "黄金蝙蝠",
+    "group": "candidates",
+    "files": 1,
+    "sha256": "3713ce5f27080bb159bf7b0d87f0386c8457decae87b7ba47b9971ca9bad4dd3"
+  },
+  {
+    "id": "stone_mask",
+    "name": "Stone Mask",
+    "name_source": "MSCW Classic recording",
+    "original": "石制面具",
+    "group": "candidates",
+    "files": 2,
+    "sha256": "729501faa82cc2685b71eaaed3930322d6bbc867cadae2f4dbc8f62a9f24bc1e"
+  },
+  {
+    "id": "echopus",
+    "name": "Echopus",
+    "name_source": "MSCW Classic Lv. 45 nameplate, run_20261223_010442/final.jpg",
+    "original": "Echopus",
+    "group": "candidates",
+    "files": 5,
+    "sha256": "96708bcecede60889167e2dc83ba44ac1c4b1f373204f64c210fcee1b513964c"
+  },
+  {
+    "id": "rafflesia",
+    "name": "Rafflesia",
+    "name_source": "Rotting Shaft I, https://planet-helper.com/gmsclassic/maps/10006141-rotting-shaft-i/",
+    "original": "MSCW record_20261224_222909",
+    "group": "candidates",
+    "files": 5,
+    "sha256": "07ffa08e6d90a3365efd44bc666982ef53a87c886466689153f2df4b0cc5848e"
+  },
+  {
+    "id": "duskmander",
+    "name": "Duskmander",
+    "name_source": "MSCW Forbidden Entrance, visible nameplate",
+    "original": "MSCW norecord_20261225_120125 and 120239 incident.png",
+    "group": "candidates",
+    "files": 6,
+    "sha256": "645f88d140f8a71efd1a0fdf16948bac2801494b834c2351aaa971c81c867419"
+  }
+]

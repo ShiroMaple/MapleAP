@@ -167,7 +167,7 @@ class Move(Command):
                 self.input_ctrl.key_up(up_key)
         return True
 
-    def execute(self) -> None:
+    def execute(self, *, walk_budget_ms: float | None = None) -> None:
         if not self.input_ctrl or not self.physics:
             return
 
@@ -182,6 +182,15 @@ class Move(Command):
         single_platform_mode = bool(config.get("navigation.single_platform_mode", True))
 
         try:
+            if walk_budget_ms is not None and single_platform_mode:
+                # The trial samples the next frame between steps. Long legacy
+                # alignment calls can outlast the observation they are acting on.
+                if abs(dx) > tol:
+                    direction = "right" if dx > 0 else "left"
+                    duration_ms = abs(dx) / self.physics.effective_walk_speed_px_per_sec() * 1000.0
+                    self.physics.walk(direction, min(walk_budget_ms, duration_ms), release_after=True)
+                return
+
             # 1. Target is higher -> climb rope or ledge jump (blocked under strict single-platform mode)
             if dy < -v_tol:
                 if single_platform_mode:

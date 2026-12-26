@@ -1,0 +1,42 @@
+{
+  "frames": 69,
+  "actions": {
+    "pause": 32,
+    "up": 37
+  },
+  "reasons": {
+    "hanging": 18,
+    "observe_rope": 14,
+    "to_platform": 37
+  },
+  "fps": 14.01,
+  "warning_ms": {
+    "median": 14.04,
+    "p95": 21.35,
+    "max": 24.0
+  },
+  "detect_ms": {
+    "median": 0.0,
+    "p95": 0.0,
+    "max": 0.01
+  },
+  "process_ms": {
+    "median": 38.73,
+    "p95": 62.3,
+    "max": 150.57
+  },
+  "age_ms": {
+    "median": 110.78,
+    "p95": 140.25,
+    "max": 219.63
+  },
+  "mode": "read_only",
+  "stop": "deadline",
+  "captured": 70,
+  "unsaved": 0,
+  "sent": {
+    "idle": 58,
+    "up": 10,
+    "deadline": 1
+  }
+}

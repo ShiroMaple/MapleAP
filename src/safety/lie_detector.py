@@ -4,15 +4,22 @@ Pluggable Anti-Bot Lie Detector safeguard with fail-safe release, pause, and ala
 
 from __future__ import annotations
 from abc import ABC, abstractmethod
+from concurrent.futures import Future
 import logging
+from math import isfinite
+from pathlib import Path
 import sys
+from threading import Thread
 import time
 from typing import Optional, Tuple
+import cv2
 import numpy as np
 
+from src.core.image_io import read_image
 from src.core.config import config
 from src.core.context import context
 from src.core.event_bus import BotStatusChangedEvent, LieDetectorDetectedEvent, event_bus
+from src.core.paths import resolve_resource_path
 from src.input.base import BaseInput
 
 logger = logging.getLogger("MSAP.Safety.LieDetector")
@@ -30,14 +37,111 @@ class BaseLieDetectorStrategy(ABC):
 
 
 class UnconfiguredLieDetectorStrategy(BaseLieDetectorStrategy):
-    """
-    Defensive placeholder strategy obeying AGENTS.md Version Decoupling Principle:
-    returns False until real MSCW Lie Detector UI captures are collected and verified.
-    """
+    """No cross-profile fallback when this mode has no detector."""
 
     strategy_id = "unconfigured_placeholder"
 
     def detect(self, frame: np.ndarray) -> Tuple[bool, float]:
+        return False, 0.0
+
+
+class ProfileWarningStrategy(BaseLieDetectorStrategy):
+    """Match known warning titles at any position and poll OCR for other text warnings."""
+
+    strategy_id = "profile_text_warning"
+
+    def __init__(self, settings, ocr=None):
+        if ocr is None:
+            from src.vision.stat_checker import run_ocr_on_frame
+            ocr = run_ocr_on_frame
+        self._ocr = ocr
+        from src.core.game_profiles import calibration_id
+        profile = calibration_id(config.get("active_profile"))
+        if not profile or profile in (".", "..") or Path(profile).name != profile:
+            raise ValueError("Invalid warning profile")
+        if not isinstance(settings["title_templates"], list):
+            raise ValueError("Expected a list of profile title templates")
+        self._titles = []
+        for name in settings["title_templates"]:
+            relative = Path(name)
+            if relative.is_absolute() or ".." in relative.parts or not relative.parts:
+                raise ValueError("Warning asset must belong to the active profile")
+            location = resolve_resource_path(str(Path("assets/templates/profiles") / profile / relative))
+            title = read_image(location, cv2.IMREAD_GRAYSCALE) if Path(location).is_file() else None
+            if title is None or not title.size or title.min() == title.max():
+                raise ValueError(f"Missing or invalid warning title: {name}")
+            self._titles.append((relative.stem, title))
+        self.title_threshold = float(settings["title_min_similarity"])
+        self.title_interval = float(settings["title_interval_sec"])
+        self.interval = float(settings["scan_interval_sec"])
+        if not self._titles or not 0 < self.title_threshold <= 1 or not 0 < self.title_interval <= self.interval:
+            raise ValueError("Invalid warning title configuration")
+        self._last_title_scan = None
+        terms = settings["warning_terms"]
+        if not isinstance(terms, list) or not terms or not all(isinstance(t, str) and t.strip() for t in terms):
+            raise ValueError("Missing profile warning terms")
+        self.terms = tuple(self._normalize(term) for term in terms)
+        self.timeout = float(settings["scan_timeout_sec"])
+        if not all(self.terms) or not 0 < self.interval < self.timeout or not isfinite(self.timeout):
+            raise ValueError("Invalid profile warning scan settings")
+        self._pending: Future | None = None
+        self._started: float | None = None
+        self.waiting = True
+
+    @staticmethod
+    def _normalize(text):
+        return "".join(ch for ch in text.casefold() if ch.isalnum())
+
+    def _match_title(self, frame):
+        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        for name, title in self._titles:
+            if any(s < t for s, t in zip(gray.shape, title.shape)):
+                continue
+            score = cv2.minMaxLoc(cv2.matchTemplate(gray, title, cv2.TM_CCOEFF_NORMED))[1]
+            if score >= self.title_threshold:
+                return name, score
+        return None, 0.0
+
+    def detect(self, frame):
+        name, score = self._match_title(frame)
+        return (True, score) if name else self._read_text(frame)
+
+    def _read_text(self, frame):
+        boxes = self._ocr(frame)
+        text = "".join(self._normalize(box.text) for box in boxes)
+        matched = any(term in text for term in self.terms)
+        return matched, 1.0 if matched else 0.0
+
+    def _read(self, pending, snapshot):
+        try:
+            pending.set_result(self._read_text(snapshot))
+        except Exception as exc:
+            pending.set_exception(exc)
+
+    def poll(self, frame):
+        # Never queue frames or publish from the worker. A new run gets its own
+        # strategy, so late results from an old game window have no authority.
+        now = time.monotonic()
+        if self._last_title_scan is None or now - self._last_title_scan >= self.title_interval:
+            self._last_title_scan = now
+            name, score = self._match_title(frame)
+            if name:
+                self.strategy_id = f"profile_title/{name}"
+                return True, score
+        if self._pending is not None:
+            if self._pending.done():
+                detected, score = self._pending.result()
+                self._pending = None
+                self.waiting = False
+                if detected:
+                    return True, score
+            elif now - self._started >= self.timeout:
+                raise TimeoutError("Warning OCR stalled")
+        if self._pending is None and (self._started is None or now - self._started >= self.interval):
+            self._started = now
+            self._pending = Future()
+            Thread(target=self._read, args=(self._pending, frame.copy()),
+                   name="WarningOCR", daemon=True).start()
         return False, 0.0
 
 
@@ -55,15 +159,20 @@ class LieDetectorGuard:
         self.input_ctrl = input_controller
         self._strategy: BaseLieDetectorStrategy = strategy or UnconfiguredLieDetectorStrategy()
         self._last_alarm_time: float = 0.0
+        self.source = ""
+
+    def configure_local(self, settings):
+        self.set_strategy(ProfileWarningStrategy(settings) if settings is not None else UnconfiguredLieDetectorStrategy())
 
     def set_strategy(self, strategy: BaseLieDetectorStrategy) -> None:
         """Swap in a live profile-specific visual Lie Detector strategy."""
         self._strategy = strategy
 
     def reset(self) -> None:
-        """Clear active Lie Detector flag when automation resets or stops."""
+        """Clear a latched warning only after operator acknowledgement."""
         if context.lie_detector_active:
             context.lie_detector_active = False
+            self.source = ""
             event_bus.publish(LieDetectorDetectedEvent(state="cleared", source=self._strategy.strategy_id, confidence=0.0))
 
     @staticmethod
@@ -79,7 +188,10 @@ class LieDetectorGuard:
 
     def trigger_alarm(self, source: str = "manual", confidence: float = 1.0) -> None:
         """Immediately halt all inputs, pause engine if configured, and emit Lie Detector alerts."""
+        if context.lie_detector_active:
+            return
         now = time.time()
+        self.source = source
         context.lie_detector_active = True
 
         if self.input_ctrl is not None:
@@ -88,10 +200,7 @@ class LieDetectorGuard:
         if bool(config.get("safety.lie_detector.pause_on_detect", True)):
             context.is_paused = True
 
-        logger.warning(
-            f"[LieDetector] Alert triggered (source={source}, conf={confidence:.2f}). "
-            f"All keys released & bot paused awaiting manual intervention."
-        )
+        logger.warning("Manual takeover requested (source=%s, score=%.2f). Input blocked.", source, confidence)
 
         event_bus.publish(
             LieDetectorDetectedEvent(
@@ -117,21 +226,27 @@ class LieDetectorGuard:
     def check_and_handle(self, frame: Optional[np.ndarray]) -> bool:
         """
         Evaluate current frame via the active strategy when Lie Detector guard is enabled.
-        Returns True if a Lie Detector popup triggered a safety pause/alert.
+        True means block input, including while the first OCR result is pending.
         """
+        if context.lie_detector_active:
+            return True
         if not bool(config.get("safety.lie_detector.enabled", True)):
-            if context.lie_detector_active:
-                self.reset()
             return False
 
         if frame is None or frame.size == 0:
             return False
 
-        detected, score = self._strategy.detect(frame)
-        if not detected:
-            if context.lie_detector_active and not context.is_paused:
-                self.reset()
-            return False
-
-        self.trigger_alarm(source=self._strategy.strategy_id, confidence=score)
-        return True
+        try:
+            if isinstance(self._strategy, ProfileWarningStrategy):
+                detected, score = self._strategy.poll(frame)
+                if not detected and self._strategy.waiting:
+                    return True
+            else:
+                detected, score = self._strategy.detect(frame)
+        except Exception:
+            logger.exception("Warning scan failed, stopping for manual review")
+            self.trigger_alarm("scan_error", 0.0)
+            return True
+        if detected:
+            self.trigger_alarm(source=self._strategy.strategy_id, confidence=score)
+        return detected

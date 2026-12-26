@@ -1,0 +1,10 @@
+profile: mscw_classic
+character: shiftgolf
+job: magician
+status: verified
+keybindings: {attack: a, jump: alt, potion_hp: shift, potion_mp: end}
+supply: {hp_heal_pct: 50, mp_heal_pct: 50}
+casts: {green_mushroom: 3, stump: 2}
+pose_region: [-36, -86, 36, -30]
+cast_region: [-60, -86, 60, -30]
+back_visible_rows: 20

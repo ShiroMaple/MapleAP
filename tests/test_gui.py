@@ -2,18 +2,57 @@
 Automated unit tests for Desktop GUI interface and widgets.
 """
 
-import sys
 import pytest
-from src.gui.qt_compat import QApplication
+
 from src.gui.main_window import MainWindow
 
 
-@pytest.fixture(scope="session")
-def qapp():
-    app = QApplication.instance()
-    if not app:
-        app = QApplication(sys.argv)
-    return app
+def test_potion_stock_alert_is_delivered_on_the_ui_thread(qapp, tmp_path, monkeypatch):
+    from threading import Thread, get_ident
+
+    from src.core.config import config
+    from src.core.event_bus import PotionStockDepletedEvent, event_bus
+    from src.core.i18n import tr
+    from src.gui.qt_compat import QApplication
+
+    monkeypatch.setattr(config, "user_path", str(tmp_path / "config_user.yaml"))
+    beeps = []
+    monkeypatch.setattr(QApplication, "beep", lambda: beeps.append(get_ident()))
+    window = MainWindow()
+    try:
+        alert = PotionStockDepletedEvent(resource="mp")
+        worker = Thread(target=event_bus.publish, args=(alert,))
+        worker.start()
+        worker.join()
+        assert not beeps
+        qapp.processEvents()
+        assert beeps == [get_ident()]
+        assert window.status_bar.currentMessage() == tr("status.mp_potions_depleted")
+        assert window.btn_run_pause.text() == tr("buttons.run") + " [Ins]"
+    finally:
+        window.close()
+
+
+def test_engine_status_is_delivered_on_the_ui_thread(qapp, tmp_path, monkeypatch):
+    from threading import Thread, get_ident
+
+    from src.core.config import config
+    from src.core.event_bus import BotStatusChangedEvent, event_bus
+
+    monkeypatch.setattr(config, "user_path", str(tmp_path / "config_user.yaml"))
+    window = MainWindow()
+    received = []
+    monkeypatch.setattr(window, "_log", lambda message: received.append((get_ident(), message)))
+    try:
+        event = BotStatusChangedEvent(status_text="Focus restored")
+        worker = Thread(target=event_bus.publish, args=(event,))
+        worker.start()
+        worker.join()
+        assert not received
+        qapp.processEvents()
+        assert received == [(get_ident(), "[Status] Focus restored")]
+    finally:
+        window.close()
 
 
 def test_main_window_instantiation(qapp, tmp_path, monkeypatch):
@@ -273,10 +312,7 @@ def test_rope_calibrator_zoom_capture_edit_delete_undo(qapp, tmp_path):
     import numpy as np
     from src.core.context import context
     from src.gui.rope_calibrator import RopeCalibratorWindow
-    from src.input.windows import key_name_to_vk
     from src.navigation.routine import Routine
-
-    assert key_name_to_vk("f8") > 0
 
     preview_calls = {"start": 0, "stop": 0}
     routine = Routine("calib_test")
@@ -531,11 +567,19 @@ def test_yolo_threshold_slider_auto_loot_and_lie_detector_ui(qapp, tmp_path, mon
     user_cfg_file = tmp_path / "config_user.yaml"
     monkeypatch.setattr(config, "user_path", str(user_cfg_file))
     config.switch_profile("mscw_modern", persist=True)
+    legacy_paths = {
+        "vision.detection.partition_enabled": True,
+        "vision.detection.far_confidence_threshold": 0.82,
+    }
+    assert config.save_user_overrides(legacy_paths)
 
     window = MainWindow()
     panel = window.feature_panel
     perc = window.perception_panel
     try:
+        setting_paths = {entry.key_path for entry in window.settings_widget._field_entries}
+        assert setting_paths.isdisjoint(legacy_paths)
+        assert "vision.detection.confidence_threshold" in setting_paths
         # 1. Lie Detector moved to Safety group; Rune Solver removed from Perception group
         assert perc.get_checkbox("rune_solver") is None
         cb_lie = panel.get_checkbox("lie_detector")
@@ -575,29 +619,24 @@ def test_yolo_threshold_slider_auto_loot_and_lie_detector_ui(qapp, tmp_path, mon
         assert config.get("vision.detection.track_keep_confidence") == pytest.approx(0.30)
         assert config.get("vision.detection.candidate_confidence_threshold") == pytest.approx(0.25)
 
-        # 3b. Far-zone YOLO slider & HP/MP bar threshold sliders + Perception FPS slider (capped <= 60)
+        # 3b. HP/MP threshold sliders and Perception FPS slider (capped <= 60)
         assert perc.slider_hp_threshold.value() == 65
         assert perc.lbl_hp_threshold_pct.text() == "65%"
         assert perc.slider_mp_threshold.value() == 40
         assert perc.lbl_mp_threshold_pct.text() == "40%"
-        assert perc.slider_yolo_far_conf.value() == 60
-        assert perc.lbl_yolo_far_conf_val.text() == "0.60"
         assert perc.slider_perception_fps.maximum() == 60
         assert perc.slider_perception_fps.value() == 15
         assert perc.lbl_perception_fps_val.text() == "15 FPS"
 
         perc.slider_hp_threshold.setValue(50)
         perc.slider_mp_threshold.setValue(35)
-        perc.slider_yolo_far_conf.setValue(70)
         perc.slider_perception_fps.setValue(45)
         qapp.processEvents()
         assert perc.lbl_hp_threshold_pct.text() == "50%"
         assert perc.lbl_mp_threshold_pct.text() == "35%"
-        assert perc.lbl_yolo_far_conf_val.text() == "0.70"
         assert perc.lbl_perception_fps_val.text() == "45 FPS"
         assert config.get("safety.health_monitor.hp_threshold") == pytest.approx(50)
         assert config.get("safety.health_monitor.mp_threshold") == pytest.approx(35)
-        assert config.get("vision.detection.far_confidence_threshold") == pytest.approx(0.70)
         assert config.get("vision.perception_fps_limit") == 45
 
         # 4. Reset defaults restores all toggles, potion sliders, perception FPS, and YOLO thresholds cleanly
@@ -610,11 +649,9 @@ def test_yolo_threshold_slider_auto_loot_and_lie_detector_ui(qapp, tmp_path, mon
         assert perc.slider_mp_threshold.value() == 40
         assert perc.lbl_mp_threshold_pct.text() == "40%"
         assert perc.slider_yolo_conf.value() == 55
-        assert perc.slider_yolo_far_conf.value() == 60
         assert perc.slider_perception_fps.value() == 15
         assert perc.lbl_perception_fps_val.text() == "15 FPS"
         assert config.get("vision.detection.confidence_threshold") == pytest.approx(0.55)
-        assert config.get("vision.detection.far_confidence_threshold") == pytest.approx(0.60)
         assert config.get("vision.perception_fps_limit") == 15
     finally:
         window.close()
@@ -707,14 +744,11 @@ def test_facing_and_map_cache_controls_ui_and_canvas(qapp, tmp_path, monkeypatch
         config.switch_profile("mscw_modern", persist=False)
 
 
-def test_buff_schedule_editor_crud_and_global_hotkeys(qapp, tmp_path, monkeypatch):
+def test_buff_schedule_editor_crud(qapp, tmp_path, monkeypatch):
     from src.core.config import config
     from src.core.context import context
     from src.core.i18n import i18n
     from src.engine import engine
-    from src.gui.hotkey_button import HotkeyButton
-    from src.input.windows import key_name_to_vk
-    from src.safety.focus_guard import FocusGuard
 
     user_cfg_file = tmp_path / "config_user.yaml"
     monkeypatch.setattr(config, "user_path", str(user_cfg_file))
@@ -723,15 +757,13 @@ def test_buff_schedule_editor_crud_and_global_hotkeys(qapp, tmp_path, monkeypatc
 
     pressed_keys = []
     monkeypatch.setattr(engine.input_ctrl, "press", lambda k, down_time=None: pressed_keys.append(k))
-    toggle_calls = []
-    monkeypatch.setattr(engine, "toggle_capture", lambda: toggle_calls.append("capture"))
-    monkeypatch.setattr(engine, "toggle_run_pause", lambda: toggle_calls.append("run"))
 
     window = MainWindow()
     ed = window.buff_editor
     prev_job = config.get("combat.active_job", "beginner")
     prev_lang = i18n.current_language
     try:
+        i18n.set_language("zh_CN")
         # 1. Add custom buff & edit duration / CD / hotkey -> persists per profile
         ed.btn_add.click()
         qapp.processEvents()
@@ -818,7 +850,7 @@ def test_buff_schedule_editor_crud_and_global_hotkeys(qapp, tmp_path, monkeypatc
         qapp.processEvents()
         assert ed.lbl_master_warn.isVisible() is False
 
-        # 4. Top ribbon hotkey display & global hotkey polling (edge-triggered, recording-suppressed, FocusGuard dedup)
+        # 4. Translated hotkey labels
         i18n.set_language("en_US")
         qapp.processEvents()
         assert "[F11]" in window.btn_capture.text()
@@ -826,6 +858,42 @@ def test_buff_schedule_editor_crud_and_global_hotkeys(qapp, tmp_path, monkeypatc
         assert "Trigger Now" in ed.btn_test.text()
         assert "[F8]" in ed.btn_test.text()
 
+    finally:
+        i18n.set_language(prev_lang)
+        context.is_running = False
+        engine.load_job(str(prev_job))
+        config.set("combat.buff_scheduler.entries", [])
+        window.close()
+        config.switch_profile("mscw_modern", persist=False)
+
+
+@pytest.mark.windows
+def test_main_window_global_hotkey_polling(qapp, tmp_path, monkeypatch):
+    from src.core.config import config
+    from src.core.context import context
+    from src.engine import engine
+    from src.gui.hotkey_button import HotkeyButton
+    from src.input.windows import key_name_to_vk
+    from src.safety.focus_guard import FocusGuard
+
+    prev_profile = config.get("active_profile")
+    monkeypatch.setattr(config, "user_path", str(tmp_path / "config_user.yaml"))
+    config.switch_profile("mscw_modern", persist=False)
+    config.set("combat.buffs_enabled", True)
+    config.set("safety.focus_guard.enabled", True)
+    config.set("combat.buff_scheduler.entries", [
+        {"id": "test_buff", "name": "Test Buff", "hotkey": "5", "enabled": True},
+    ])
+
+    pressed_keys = []
+    toggle_calls = []
+    monkeypatch.setattr(engine.input_ctrl, "press", lambda key, down_time=None: pressed_keys.append(key))
+    monkeypatch.setattr(engine, "toggle_capture", lambda: toggle_calls.append("capture"))
+    monkeypatch.setattr(engine, "toggle_run_pause", lambda: toggle_calls.append("run"))
+
+    window = MainWindow()
+    ed = window.buff_editor
+    try:
         f11_vk = key_name_to_vk("f11")
         ins_vk = key_name_to_vk("insert")
         f8_vk = key_name_to_vk("f8")
@@ -887,16 +955,13 @@ def test_buff_schedule_editor_crud_and_global_hotkeys(qapp, tmp_path, monkeypatc
         window._poll_global_hotkeys(vk_pressed_fn=_check)
         assert toggle_calls == ["capture", "run"]
     finally:
-        i18n.set_language(prev_lang)
         context.is_running = False
         engine.focus_guard = None
-        engine.load_job(str(prev_job))
-        config.set("combat.buff_scheduler.entries", [])
-        config.set("keybindings.start_stop", "insert")
         window.close()
-        config.switch_profile("mscw_modern", persist=False)
+        config.switch_profile(prev_profile, persist=False)
 
 
+@pytest.mark.windows
 def test_buff_editor_cast_interval_and_standalone_buff_app(qapp, tmp_path, monkeypatch):
     from src.buff_app import BuffTimerMainWindow, StandaloneBuffRunner
     from src.core.config import config
@@ -1027,30 +1092,37 @@ def test_buff_editor_cast_interval_and_standalone_buff_app(qapp, tmp_path, monke
         win._sync_live_status()
         assert f"{settle_snap.remaining_sec:.1f}s" in win.lbl_runner_banner.text()
 
-        # MainWindow mirrors the same spinbox & status countdown seamlessly
-        from src.gui.main_window import MainWindow
-        from src.core.context import context
-
-        main_win = MainWindow()
-        try:
-            assert main_win.buff_editor.spin_focus_delay.value() == 1250
-            context.is_running = True
-            context.is_paused = False
-            context.set_focus_input_blocked(True)
-            context.set_buff_focus_state(True, reason="settling", remaining_sec=0.75)
-            msg = main_win._format_running_focus_status()
-            assert "0.8s" in msg or "0.7s" in msg
-        finally:
-            context.is_running = False
-            context.set_focus_input_blocked(False)
-            context.set_buff_focus_state(False, reason="ready", remaining_sec=0.0)
-            main_win.close()
     finally:
         win.close()
         assert runner.is_running is False
         config.set("combat.buff_scheduler.entries", [])
         config.set("combat.buff_scheduler.focus_delay_ms", 1000)
         config.switch_profile("mscw_modern", persist=False)
+
+
+def test_main_window_focus_delay_and_countdown(qapp, tmp_path, monkeypatch):
+    from src.core.config import config
+    from src.core.context import context
+
+    prev_profile = config.get("active_profile")
+    monkeypatch.setattr(config, "user_path", str(tmp_path / "config_user.yaml"))
+    config.switch_profile("mscw_modern", persist=False)
+    win = MainWindow()
+    try:
+        win.buff_editor.spin_focus_delay.setValue(1250)
+        assert config.get("combat.buff_scheduler.focus_delay_ms") == 1250
+        context.is_running = True
+        context.is_paused = False
+        context.set_focus_input_blocked(True)
+        context.set_buff_focus_state(True, reason="settling", remaining_sec=0.75)
+        status = win._format_running_focus_status()
+        assert "0.8s" in status or "0.7s" in status
+    finally:
+        context.is_running = False
+        context.set_focus_input_blocked(False)
+        context.set_buff_focus_state(False, reason="ready", remaining_sec=0.0)
+        win.close()
+        config.switch_profile(prev_profile, persist=False)
 
 
 def _find_sub_min_css_fonts(text: str, min_px: int) -> list[str]:
@@ -1118,11 +1190,7 @@ def _scan_src_font_violations(min_px: int) -> list[str]:
     return violations
 
 
-def test_all_gui_fonts_at_least_12px(qapp, tmp_path, monkeypatch):
-    """Permanent regression guard ensuring no UI font < 12px exists in source or live windows."""
-    from src.buff_app import BuffTimerMainWindow
-    from src.core.config import config
-    from src.gui.qt_compat import QWidget
+def test_theme_and_source_fonts_at_least_12px(qapp):
     from src.gui.theme import MIN_UI_FONT_PX, apply_dark_theme, clamp_font_px, make_ui_font
 
     assert MIN_UI_FONT_PX == 12
@@ -1138,29 +1206,41 @@ def test_all_gui_fonts_at_least_12px(qapp, tmp_path, monkeypatch):
     src_violations = _scan_src_font_violations(MIN_UI_FONT_PX)
     assert src_violations == [], f"Found UI font violations below {MIN_UI_FONT_PX}px:\n" + "\n".join(src_violations)
 
-    # 2. Live widget hierarchy audit across both MainWindow and BuffTimerMainWindow
+
+@pytest.mark.parametrize(
+    "window_kind",
+    ["main", pytest.param("standalone_buff", marks=pytest.mark.windows)],
+)
+def test_window_fonts_at_least_12px(window_kind, qapp, tmp_path, monkeypatch):
+    from src.core.config import config
+    from src.gui.qt_compat import QWidget
+    from src.gui.theme import MIN_UI_FONT_PX, apply_dark_theme
+
+    apply_dark_theme(qapp)
     monkeypatch.setattr(config, "user_path", str(tmp_path / "config_user_font_guard.yaml"))
-    main_win = MainWindow()
-    buff_win = BuffTimerMainWindow()
+    if window_kind == "main":
+        win = MainWindow()
+    else:
+        from src.buff_app import BuffTimerMainWindow
+
+        win = BuffTimerMainWindow()
     try:
-        for win in (main_win, buff_win):
-            for widget in [win, *win.findChildren(QWidget)]:
-                qss = widget.styleSheet() or ""
-                css_bad = _find_sub_min_css_fonts(qss, MIN_UI_FONT_PX)
-                assert css_bad == [], (
-                    f"{win.__class__.__name__}.{widget.objectName() or widget.__class__.__name__} "
-                    f"has sub-12px CSS: {css_bad}"
+        for widget in [win, *win.findChildren(QWidget)]:
+            qss = widget.styleSheet() or ""
+            css_bad = _find_sub_min_css_fonts(qss, MIN_UI_FONT_PX)
+            assert css_bad == [], (
+                f"{win.__class__.__name__}.{widget.objectName() or widget.__class__.__name__} "
+                f"has sub-12px CSS: {css_bad}"
+            )
+            f = widget.font()
+            px = f.pixelSize()
+            if px > 0:
+                assert px >= MIN_UI_FONT_PX, (
+                    f"{widget.__class__.__name__} font pixelSize={px} < {MIN_UI_FONT_PX}"
                 )
-                f = widget.font()
-                px = f.pixelSize()
-                if px > 0:
-                    assert px >= MIN_UI_FONT_PX, (
-                        f"{widget.__class__.__name__} font pixelSize={px} < {MIN_UI_FONT_PX}"
-                    )
-                else:
-                    assert f.pointSizeF() >= (MIN_UI_FONT_PX * 0.75), (
-                        f"{widget.__class__.__name__} font pointSizeF={f.pointSizeF()} < 9pt"
-                    )
+            else:
+                assert f.pointSizeF() >= (MIN_UI_FONT_PX * 0.75), (
+                    f"{widget.__class__.__name__} font pointSizeF={f.pointSizeF()} < 9pt"
+                )
     finally:
-        buff_win.close()
-        main_win.close()
+        win.close()

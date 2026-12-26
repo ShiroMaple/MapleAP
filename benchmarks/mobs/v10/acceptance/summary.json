@@ -1,0 +1,218 @@
+{
+  "version": "0.10",
+  "map": "Victoria Road: Henesys Hunting Ground II",
+  "keybindings_overlay": {
+    "potion_hp": "shift",
+    "potion_mp": "end"
+  },
+  "pytest": {
+    "command": ".venv/bin/pytest -q",
+    "passed": 361,
+    "skipped": 7,
+    "duration_sec": 66.61,
+    "frozen_manifests_ok": [
+      "benchmarks/mobs/v05/files.sha256",
+      "benchmarks/mobs/v06/files.sha256",
+      "benchmarks/mobs/v07/frozen/files.sha256",
+      "benchmarks/mobs/v08/frozen/files.sha256",
+      "benchmarks/mobs/v09/frozen/files.sha256"
+    ]
+  },
+  "v08_baseline": {
+    "rounds": 3,
+    "combat_seconds": 180.0,
+    "frames": 3064,
+    "fps_per_round": [16.40, 17.41, 17.25],
+    "attacks": 14,
+    "hits": 13,
+    "whiffs": 1,
+    "whiff_rate_pct": 7.14,
+    "kills": 11,
+    "exp_gain": 70,
+    "exp_per_min": 23.33,
+    "empty_seconds": 155.38,
+    "empty_pct": 86.3,
+    "auto_rope_trip": false,
+    "auto_potion": false,
+    "floor_switch": false
+  },
+  "v09_baseline": {
+    "combat_seconds": 210.71,
+    "attacks": 21,
+    "hits": 21,
+    "whiffs": 0,
+    "whiff_rate_pct": 0.0,
+    "exp_gain": 112,
+    "exp_per_min": 31.89,
+    "empty_seconds": 101.893,
+    "empty_pct": 48.36,
+    "parked_full_60s_rounds": 1,
+    "reference_r1b": {
+      "fps": 13.63,
+      "detect_ms": {"median": 34.58, "p95": 50.89, "max": 67.21},
+      "process_ms": {"median": 71.55, "p95": 98.83, "max": 232.49},
+      "age_ms": {"median": 165.54, "p95": 205.52, "max": 289.66}
+    },
+    "auto_rope_trip": true,
+    "auto_potion": false,
+    "floor_switch": false
+  },
+  "offline_benchmarks": {
+    "active_species_probe_r2c_80f": {
+      "template_probe_median_ms": 27.83,
+      "template_probe_p95_ms": 29.90,
+      "active_species_median_ms": 10.21,
+      "active_species_p95_ms": 28.34,
+      "speedup_x": 2.73,
+      "strong_match_rate_pct": 100.0,
+      "fast_scans": 63,
+      "total_frames": 80
+    },
+    "e2e_replay_180f": {
+      "r2c_process_ms": {"median": 39.6, "p95": 68.9, "fast_scans": 144},
+      "r1b_process_ms": {"median": 29.0, "p95": 64.5, "fast_scans": 144}
+    },
+    "supply_guard_r2c_last_120f": {
+      "hp_events": 4,
+      "frames": [580, 603, 627, 651]
+    },
+    "potion_stock_native_end1": {
+      "layout": true,
+      "hp_item": true,
+      "mp_item": true,
+      "read": [51, null]
+    },
+    "rope_destination_excluding_r1b_1123": {
+      "excluded_empty_y": 481,
+      "selected_occupied_y": 727
+    }
+  },
+  "live_acceptance": {
+    "smoke60": {
+      "dir": "build/v10/live-20261220-012038/smoke60",
+      "role": "formal_60s_combat_and_switch_parked",
+      "stop": "parked",
+      "phase_end": "return",
+      "warmed_frames": 4,
+      "frames": 1192,
+      "captured": 1216,
+      "unsaved": 0,
+      "fps": 16.72,
+      "detect_ms": {"median": 13.79, "p95": 39.81, "max": 66.16},
+      "process_ms": {"median": 50.86, "p95": 75.69, "max": 177.39},
+      "age_ms": {"median": 115.43, "p95": 160.94, "max": 271.01},
+      "warning_ms": {"median": 0.01, "p95": 21.9, "max": 39.76},
+      "phases_sec": {"depart": 5.712, "combat": 53.123, "switch": 6.868, "return": 5.537},
+      "probe": {"calls": 911, "full_scans": 182, "fast_scans": 729, "active_species": ["orange_mushroom", "red_snail", "slime", "stump"]},
+      "floor_switch": {"attempts": 1, "successes": 1, "aborts": 0},
+      "supply": {"hp_sent": 0, "mp_sent": 0},
+      "empty_pct": 22.17,
+      "attacks": 18,
+      "hits": 18,
+      "whiffs": 0,
+      "whiff_rate_pct": 0.0,
+      "exp": {"start": 1777, "end": 1865, "gain": 88},
+      "hp": {"start": 392, "end": 296, "pct_min": 74.5, "pct_end": 74.5},
+      "mp": {"start": 529, "end": 343, "pct_min": 62.6, "pct_end": 63.6},
+      "potions": {"shift_red": 44, "end_blue": 29},
+      "lie_detector_triggered": false,
+      "errors": []
+    },
+    "long300_v5": {
+      "dir": "build/v10/live-20261220-012038/long300_v5",
+      "role": "formal_300s_unattended_parked",
+      "commit": "dac2c43",
+      "stop": "parked",
+      "phase_end": "return",
+      "warmed_frames": 4,
+      "frames": 4119,
+      "captured": 5568,
+      "unsaved": 0,
+      "saved_images": 1497,
+      "skipped_images": 2622,
+      "disk_saved_pct": 63.66,
+      "fps": 13.16,
+      "detect_ms": {"median": 31.03, "p95": 38.91, "max": 54.18},
+      "process_ms": {"median": 64.92, "p95": 168.58, "max": 220.86},
+      "age_ms": {"median": 147.01, "p95": 248.55, "max": 321.91},
+      "warning_ms": {"median": 0.32, "p95": 21.8, "max": 43.41},
+      "phases_sec": {"startup": 0.049, "depart": 6.479, "combat": 299.995, "return": 6.357},
+      "probe": {"calls": 3930, "full_scans": 3857, "fast_scans": 73, "active_species": ["orange_mushroom", "slime"]},
+      "floor_switch": {"attempts": 0, "successes": 0, "aborts": 0},
+      "supply": {"hp_sent": 0, "mp_sent": 0},
+      "empty_pct": 79.0,
+      "discarded_count": 11,
+      "attacks": 0,
+      "hits": 0,
+      "whiffs": 0,
+      "exp": {"start": 1919, "end": 1919, "gain": 0},
+      "hp": {"start": 392, "end": 392, "pct_min": 98.1, "pct_end": 98.1},
+      "mp": {"start": 529, "end": 529, "pct_min": 98.1, "pct_end": 98.1},
+      "potions": {"shift_red": 43, "end_blue": 29},
+      "lie_detector_triggered": false,
+      "errors": [],
+      "note": "Full 300s combat window completed with 0 intervention and clean return-to-rope park; middle platform stayed empty (upper rope knot_grass.png partial occlusion 0.84 < 0.92 noted for V0.10.1)."
+    }
+  },
+  "iteration_log": [
+    {
+      "id": "long300",
+      "dir": "build/v10/live-20261220-012038/long300",
+      "stop": "capture_gap",
+      "combat_sec": 174.597,
+      "attacks": 6,
+      "hits": 6,
+      "whiffs": 0,
+      "exp_gain": 34,
+      "live_supply_verified": "f52 (3.228s) HP 71.7% triggered shift -> healed 296/392 to 392/392 (98.1%), Shift potion 44 -> 43",
+      "fix_commit": "12e3fad",
+      "fix": "Set runtime.max_gap_sec=0.55 in v10.yaml while keeping grace=0.24s unchanged."
+    },
+    {
+      "id": "long300_v2",
+      "dir": "build/v10/live-20261220-012038/long300_v2",
+      "stop": "switch_timeout",
+      "combat_sec": 154.7,
+      "attacks": 4,
+      "hits": 4,
+      "whiffs": 0,
+      "exp_gain": 20,
+      "root_cause": "Second-frame rope-climbing silhouette scored back=0.751 (sep 0.48-0.52), missing frozen v09.yaml similarity=0.76 by 0.009; climb branch stalled on facing=None.",
+      "fix_commit": "47f2074",
+      "fix": "Added V10Pose (back_similarity=0.70, back_separation=0.25, left/right unchanged at 0.76/0.15) and climb facing=None guard in V10Trip._step_switch."
+    },
+    {
+      "id": "long300_v3",
+      "dir": "build/v10/live-20261220-012038/long300_v3",
+      "stop": "depart_timeout",
+      "combat_sec": 0.0,
+      "root_cause": "V10Pose read back on 100% of frames, but both connected platforms were temporarily empty of monsters.",
+      "fix_commit": "205829e",
+      "fix": "Added floor_switch.depart_fallback_sec=3.0 to climb safely onto rope.top when connected floors remain empty."
+    },
+    {
+      "id": "long300_v4",
+      "dir": "build/v10/live-20261220-012038/long300_v4",
+      "stop": "camera_lost",
+      "combat_sec": 59.0,
+      "root_cause": "12e3fad replaced self.tracker without syncing self.scene.tracker and self.policy.cfg.gap, so a single 0.25-0.55s jitter frame reset DynamicScene.registered.",
+      "fix_commit": "dac2c43",
+      "fix": "Synced self.scene.tracker = self.tracker and self.policy.cfg = replace(self.policy.cfg, gap=max_gap) in V10Pipeline.__init__."
+    }
+  ],
+  "v10_combat_aggregate": {
+    "attacks": 28,
+    "hits": 28,
+    "whiffs": 0,
+    "whiff_rate_pct": 0.0,
+    "exp_gain": 142,
+    "exp_range": [1777, 1919],
+    "live_auto_hp_heals": 1,
+    "successful_floor_switches": 1,
+    "parked_short_rounds": ["park1", "park2"]
+  },
+  "v10_1_followup": [
+    "Stage 1 (V10RopeVision bottom-up fallback discovery): When upper-rope knot is partially occluded (e.g., knot_grass.png ~0.84 < 0.92 threshold on Henesys Hunting Ground II), trace upward from a high-confidence tail (e.g., end_sky.png >= 0.90) along continuous high-contrast vertical rope-shaft pixels until hitting support.span(frame, x, y) to recover (rope.x, approx_top).",
+    "Stage 2 (V10Trip back-to-side climb completion): Decouple upward climb landing detection from exact rope.top pixel coordinates by detecting transition from facing=='back' to facing in ('left', 'right') with 3 safety guards: (1) require ever_hung=True (verified facing=='back' aligned on rope first), (2) require significant upward world-height gain (e.g., origin_world_feet - cur_world_feet >= 60px) for switch_landed or safely fall back to combat if back near origin platform (abs(cur - origin) <= align), and (3) require stable_frames (3 consecutive frames) with ref is not None and facing in ('left', 'right')."
+  ]
+}

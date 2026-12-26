@@ -161,11 +161,42 @@ FEATURE_GROUPS: Tuple[Tuple[str, str, Tuple[FeatureToggleSpec, ...]], ...] = (
                 "safety.lie_detector.enabled",
                 True,
                 "toggles.items.lie_detector",
-                "检测到测谎弹窗时立即松键暂停并声光报警等待人工处理（MSCW 模板采集中） [safety.lie_detector.enabled]",
+                "局部模式下识别到疑似提示会松键停机，等待人工接管。仅验证过部分样例，需全程在场。 [safety.lie_detector.enabled]",
             ),
         ),
     ),
 )
+
+
+VALID_PATROL_MODES: Tuple[str, ...] = ("generic", "routine", "local", "single_platform", "off")
+
+_LOCAL_DISABLED_TOGGLE_IDS: Tuple[str, ...] = (
+    "finisher_enabled",
+    "buffs_enabled",
+    "auto_loot",
+)
+
+
+def is_local_patrol_available() -> bool:
+    """Return True when the active profile defines a `navigation.local_patrol` settings dict."""
+    return isinstance(config.get("navigation.local_patrol"), dict)
+
+
+def is_single_platform_combat_available() -> bool:
+    """Return True only when the active profile enables `navigation.single_platform.enabled`."""
+    return config.get("navigation.single_platform.enabled", False) is True
+
+
+def is_single_platform_candidates_available() -> bool:
+    """Return True only when single-platform combat is enabled and the profile configures candidate templates."""
+    if not is_single_platform_combat_available():
+        return False
+    sp_cfg = config.get("navigation.single_platform")
+    if not isinstance(sp_cfg, dict):
+        return False
+    candidate_dir = sp_cfg.get("candidate_directory")
+    has_dir = isinstance(candidate_dir, str) and bool(candidate_dir.strip())
+    return has_dir and "include_candidates" in sp_cfg
 
 
 def build_toggle_row_widget(
@@ -237,16 +268,6 @@ def apply_yolo_confidence_threshold(threshold: float, persist: bool = True) -> f
     return clamped
 
 
-def apply_yolo_far_confidence_threshold(threshold: float, persist: bool = True) -> float:
-    """Update outer/far-zone YOLO confidence threshold (`vision.detection.far_confidence_threshold`)."""
-    clamped = round(max(0.15, min(0.95, float(threshold))), 2)
-    if persist:
-        config.save_user_override("vision.detection.far_confidence_threshold", clamped)
-    else:
-        config.set("vision.detection.far_confidence_threshold", clamped)
-    return clamped
-
-
 def apply_potion_threshold(key_path: str, value: int, persist: bool = True) -> int:
     """Update integer HP or MP potion trigger percentage (`safety.health_monitor.hp_threshold` / `mp_threshold`)."""
     clamped = max(5, min(95, int(round(value))))
@@ -313,6 +334,9 @@ class FeatureTogglePanel(QFrame):
             #FeatureTogglePanel QCheckBox:unchecked, #FeatureTogglePanel QRadioButton:unchecked {
                 color: #9ca3af;
             }
+            #FeatureTogglePanel QCheckBox:disabled, #FeatureTogglePanel QRadioButton:disabled {
+                color: #5b6370;
+            }
             #FeatureTogglePanel QCheckBox::indicator {
                 width: 14px;
                 height: 14px;
@@ -323,6 +347,14 @@ class FeatureTogglePanel(QFrame):
             #FeatureTogglePanel QCheckBox::indicator:checked {
                 background-color: #2e7d32;
                 border-color: #4caf50;
+            }
+            #FeatureTogglePanel QCheckBox::indicator:disabled {
+                border-color: #323844;
+                background-color: #14171d;
+            }
+            #FeatureTogglePanel QCheckBox::indicator:checked:disabled {
+                background-color: #2f3c33;
+                border-color: #3d4f42;
             }
             """
         )
@@ -392,25 +424,39 @@ class FeatureTogglePanel(QFrame):
             row_offset = 0
             if group_id == "navigation":
                 mode_row = QWidget(box)
-                mode_layout = QHBoxLayout(mode_row)
+                mode_layout = QVBoxLayout(mode_row)
                 mode_layout.setContentsMargins(0, 0, 0, 2)
-                mode_layout.setSpacing(10)
+                mode_layout.setSpacing(3)
+
+                mode_top = QHBoxLayout()
+                mode_top.setContentsMargins(0, 0, 0, 0)
+                mode_top.setSpacing(8)
+
+                mode_bottom = QHBoxLayout()
+                mode_bottom.setContentsMargins(18, 0, 0, 0)
+                mode_bottom.setSpacing(8)
 
                 self.cb_patrol_enabled = QCheckBox(mode_row)
                 self.cb_patrol_enabled.setFocusPolicy(Qt.FocusPolicy.NoFocus)
                 self.cb_patrol_enabled.setStyleSheet("color: #cbd5e1; font-size: 12px; font-weight: bold;")
                 self.cb_patrol_enabled.toggled.connect(self._on_patrol_enabled_toggled)
-                mode_layout.addWidget(self.cb_patrol_enabled)
+                mode_top.addWidget(self.cb_patrol_enabled)
 
                 self.radio_mode_generic = QRadioButton(mode_row)
                 self.radio_mode_generic.setFocusPolicy(Qt.FocusPolicy.NoFocus)
                 self.radio_mode_routine = QRadioButton(mode_row)
                 self.radio_mode_routine.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+                self.radio_mode_local = QRadioButton(mode_row)
+                self.radio_mode_local.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+                self.radio_mode_single_platform = QRadioButton(mode_row)
+                self.radio_mode_single_platform.setFocusPolicy(Qt.FocusPolicy.NoFocus)
 
                 self.patrol_mode_group = QButtonGroup(mode_row)
                 self.patrol_mode_group.setExclusive(True)
                 self.patrol_mode_group.addButton(self.radio_mode_generic)
                 self.patrol_mode_group.addButton(self.radio_mode_routine)
+                self.patrol_mode_group.addButton(self.radio_mode_local)
+                self.patrol_mode_group.addButton(self.radio_mode_single_platform)
 
                 self.radio_mode_generic.toggled.connect(
                     lambda checked: self._on_patrol_radio_toggled("generic", checked)
@@ -418,10 +464,39 @@ class FeatureTogglePanel(QFrame):
                 self.radio_mode_routine.toggled.connect(
                     lambda checked: self._on_patrol_radio_toggled("routine", checked)
                 )
+                self.radio_mode_local.toggled.connect(
+                    lambda checked: self._on_patrol_radio_toggled("local", checked)
+                )
+                self.radio_mode_single_platform.toggled.connect(
+                    lambda checked: self._on_patrol_radio_toggled("single_platform", checked)
+                )
 
-                mode_layout.addWidget(self.radio_mode_generic)
-                mode_layout.addWidget(self.radio_mode_routine)
-                mode_layout.addStretch()
+                mode_top.addWidget(self.radio_mode_generic)
+                mode_top.addWidget(self.radio_mode_routine)
+                mode_top.addStretch()
+
+                mode_bottom.addWidget(self.radio_mode_local)
+                mode_bottom.addWidget(self.radio_mode_single_platform)
+                self.cb_target_only = QCheckBox(mode_row)
+                self.cb_target_only.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+                self.cb_target_only.toggled.connect(self._set_target_only)
+                mode_bottom.addWidget(self.cb_target_only)
+                mode_bottom.addStretch()
+
+                mode_layout.addLayout(mode_top)
+                mode_layout.addLayout(mode_bottom)
+
+                self.include_candidates_row = QWidget(mode_row)
+                include_candidates_layout = QHBoxLayout(self.include_candidates_row)
+                include_candidates_layout.setContentsMargins(18, 0, 0, 0)
+                include_candidates_layout.setSpacing(8)
+                self.cb_include_candidates = QCheckBox(self.include_candidates_row)
+                self.cb_include_candidates.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+                self.cb_include_candidates.toggled.connect(self._set_include_candidates)
+                include_candidates_layout.addWidget(self.cb_include_candidates)
+                include_candidates_layout.addStretch()
+                mode_layout.addWidget(self.include_candidates_row)
+
                 grid.addWidget(mode_row, 0, 0, 1, 2)
                 row_offset = 1
 
@@ -457,6 +532,100 @@ class FeatureTogglePanel(QFrame):
         enabled_cnt = sum(1 for _, cb in self._checkboxes.values() if cb.isChecked())
         self.lbl_summary.setText(f"({enabled_cnt}/{len(self._checkboxes)})")
 
+    def _local_mode_tooltip(self, local_available: bool) -> str:
+        base = str(tr("toggles.mode_local_tip"))
+        if local_available:
+            return base
+        return f"{base}\n{tr('toggles.mode_local_unavailable_tip')}"
+
+    def _single_platform_mode_tooltip(self, available: bool) -> str:
+        base = str(tr("toggles.mode_single_platform_tip"))
+        if available:
+            return base
+        return f"{base}\n{tr('toggles.mode_single_platform_unavailable_tip')}"
+
+    def _is_local_mode_ui_active(self) -> bool:
+        return (
+            hasattr(self, "cb_patrol_enabled")
+            and hasattr(self, "radio_mode_local")
+            and self.cb_patrol_enabled.isChecked()
+            and self.radio_mode_local.isChecked()
+        )
+
+    def _set_target_only(self, checked: bool) -> None:
+        config.save_user_override("navigation.local_target_only", checked)
+        self._apply_local_mode_ui_state(True, is_local_patrol_available())
+        self.toggle_changed.emit("navigation.local_target_only", checked)
+
+    def _set_include_candidates(self, checked: bool) -> None:
+        if not is_single_platform_candidates_available():
+            self.refresh_from_config()
+            return
+        enabled = bool(checked)
+        config.save_user_override("navigation.single_platform.include_candidates", enabled)
+        self._apply_local_mode_ui_state(self._is_local_mode_ui_active(), is_local_patrol_available())
+        self.toggle_changed.emit("navigation.single_platform.include_candidates", enabled)
+
+    def _apply_local_mode_ui_state(self, local_active: bool, local_available: bool) -> None:
+        """Apply visual-only labels, tooltips, and disabled state for local and single-platform modes."""
+        if hasattr(self, "radio_mode_local"):
+            self.radio_mode_local.setToolTip(self._local_mode_tooltip(local_available))
+        if hasattr(self, "radio_mode_single_platform"):
+            self.radio_mode_single_platform.setToolTip(
+                self._single_platform_mode_tooltip(is_single_platform_combat_available())
+            )
+        targeted = bool(config.get("navigation.local_target_only", False))
+        self.cb_target_only.setVisible(local_active and isinstance(config.get("navigation.local_target"), dict))
+        self.cb_target_only.setText(tr("toggles.items.local_target_only"))
+        self.cb_target_only.setToolTip(tr("toggles.items.local_target_tip"))
+        self.cb_target_only.blockSignals(True)
+        self.cb_target_only.setChecked(targeted)
+        self.cb_target_only.blockSignals(False)
+
+        single_platform_active = str(config.get("navigation.patrol_mode", "generic")).strip().lower() == "single_platform"
+        candidates_available = is_single_platform_candidates_available()
+        show_candidates = single_platform_active and candidates_available
+        include_candidates = candidates_available and (
+            config.get("navigation.single_platform.include_candidates", False) is True
+        )
+        if hasattr(self, "include_candidates_row"):
+            self.include_candidates_row.setVisible(show_candidates)
+        if hasattr(self, "cb_include_candidates"):
+            self.cb_include_candidates.setVisible(show_candidates)
+            self.cb_include_candidates.setEnabled(show_candidates)
+            self.cb_include_candidates.setText(tr("toggles.items.single_platform_include_candidates"))
+            self.cb_include_candidates.setToolTip(tr("toggles.items.single_platform_include_candidates_tip"))
+            self.cb_include_candidates.blockSignals(True)
+            self.cb_include_candidates.setChecked(include_candidates)
+            self.cb_include_candidates.blockSignals(False)
+
+        hunting_entry = self._checkboxes.get("enable_dynamic_hunting")
+        if hunting_entry is not None:
+            h_spec, h_cb = hunting_entry
+            if local_active:
+                h_cb.setText(tr("toggles.items.local_target" if targeted else "toggles.items.enable_dynamic_hunting_local"))
+                h_cb.setToolTip(tr("toggles.items.local_target_tip" if targeted else "toggles.items.enable_dynamic_hunting_local_tip"))
+            else:
+                h_cb.setText(str(tr(h_spec.i18n_key)))
+                h_cb.setToolTip(h_spec.tooltip)
+
+        limit_features = local_active or single_platform_active
+        disabled_tip = str(tr("toggles.local_disabled_tip"))
+        for tid in _LOCAL_DISABLED_TOGGLE_IDS:
+            entry = self._checkboxes.get(tid)
+            if entry is not None:
+                t_spec, t_cb = entry
+                t_cb.setEnabled(not limit_features)
+                t_cb.setToolTip(disabled_tip if limit_features else t_spec.tooltip)
+            hk_entry = self._hotkey_buttons.get(tid)
+            if hk_entry is not None:
+                _, hk_btn = hk_entry
+                hk_btn.setEnabled(not limit_features)
+                if limit_features:
+                    hk_btn.setToolTip(disabled_tip)
+                else:
+                    hk_btn.retranslate_ui()
+
     def retranslate_ui(self) -> None:
         self.btn_reset.setText(tr("toggles.reset"))
         if hasattr(self, "cb_patrol_enabled"):
@@ -466,19 +635,26 @@ class FeatureTogglePanel(QFrame):
             self.radio_mode_generic.setToolTip(tr("toggles.mode_generic_tip"))
             self.radio_mode_routine.setText(tr("toggles.mode_routine"))
             self.radio_mode_routine.setToolTip(tr("toggles.mode_routine_tip"))
+            if hasattr(self, "radio_mode_local"):
+                self.radio_mode_local.setText(tr("toggles.mode_local"))
+            if hasattr(self, "radio_mode_single_platform"):
+                self.radio_mode_single_platform.setText(tr("toggles.mode_single_platform"))
         for _, (group_key, box) in self._group_boxes.items():
             box.setTitle(tr(group_key))
         for _, (spec, cb) in self._checkboxes.items():
             cb.setText(tr(spec.i18n_key))
+            cb.setToolTip(spec.tooltip)
         for _, (_, btn) in self._hotkey_buttons.items():
             btn.retranslate_ui()
+        self._apply_local_mode_ui_state(self._is_local_mode_ui_active(), is_local_patrol_available())
         self._update_header_text()
 
     def refresh_from_config(self) -> None:
         """Synchronize patrol-mode checkbox/radios, checkboxes, and hotkey badges silently with `config`."""
-        mode = str(config.get("navigation.patrol_mode", "generic")).strip().lower()
-        if mode not in ("generic", "routine", "off"):
-            mode = "generic"
+        raw_mode = str(config.get("navigation.patrol_mode", "generic")).strip().lower()
+        mode = raw_mode if raw_mode in VALID_PATROL_MODES else "generic"
+        local_available = is_local_patrol_available()
+        single_platform_available = is_single_platform_combat_available()
         remembered_sub = "generic" if bool(config.get("navigation.single_platform_mode", True)) else "routine"
         patrol_enabled = mode != "off"
         active_sub = mode if patrol_enabled else remembered_sub
@@ -487,14 +663,30 @@ class FeatureTogglePanel(QFrame):
             self.cb_patrol_enabled.blockSignals(True)
             self.radio_mode_generic.blockSignals(True)
             self.radio_mode_routine.blockSignals(True)
+            if hasattr(self, "radio_mode_local"):
+                self.radio_mode_local.blockSignals(True)
+            if hasattr(self, "radio_mode_single_platform"):
+                self.radio_mode_single_platform.blockSignals(True)
             self.cb_patrol_enabled.setChecked(patrol_enabled)
             self.radio_mode_generic.setChecked(active_sub == "generic")
             self.radio_mode_routine.setChecked(active_sub == "routine")
+            if hasattr(self, "radio_mode_local"):
+                self.radio_mode_local.setChecked(active_sub == "local")
+            if hasattr(self, "radio_mode_single_platform"):
+                self.radio_mode_single_platform.setChecked(active_sub == "single_platform")
             self.radio_mode_generic.setEnabled(patrol_enabled)
             self.radio_mode_routine.setEnabled(patrol_enabled)
+            if hasattr(self, "radio_mode_local"):
+                self.radio_mode_local.setEnabled(patrol_enabled and local_available)
+            if hasattr(self, "radio_mode_single_platform"):
+                self.radio_mode_single_platform.setEnabled(patrol_enabled and single_platform_available)
             self.cb_patrol_enabled.blockSignals(False)
             self.radio_mode_generic.blockSignals(False)
             self.radio_mode_routine.blockSignals(False)
+            if hasattr(self, "radio_mode_local"):
+                self.radio_mode_local.blockSignals(False)
+            if hasattr(self, "radio_mode_single_platform"):
+                self.radio_mode_single_platform.blockSignals(False)
 
         for spec, cb in self._checkboxes.values():
             val = bool(config.get(spec.config_path, spec.default))
@@ -503,6 +695,7 @@ class FeatureTogglePanel(QFrame):
             cb.blockSignals(False)
         for spec, btn in self._hotkey_buttons.values():
             btn.set_key_name(str(config.get(spec.hotkey_path, spec.hotkey_default)))
+        self._apply_local_mode_ui_state(mode == "local", local_available)
         self._update_header_text()
 
     def get_checkbox(self, toggle_id: str) -> QCheckBox | None:
@@ -516,11 +709,12 @@ class FeatureTogglePanel(QFrame):
     def all_config_paths(self) -> List[str]:
         paths = [
             "navigation.patrol_mode",
+            "navigation.local_target_only",
             "navigation.single_platform_mode",
+            "navigation.single_platform.include_candidates",
             "safety.health_monitor.hp_threshold",
             "safety.health_monitor.mp_threshold",
             "vision.detection.confidence_threshold",
-            "vision.detection.far_confidence_threshold",
             "vision.detection.track_keep_confidence",
             "vision.detection.candidate_confidence_threshold",
             "vision.perception_fps_limit",
@@ -539,22 +733,85 @@ class FeatureTogglePanel(QFrame):
         return paths
 
     def _on_patrol_enabled_toggled(self, checked: bool) -> None:
+        local_available = is_local_patrol_available()
+        single_platform_available = is_single_platform_combat_available()
         if hasattr(self, "radio_mode_generic") and hasattr(self, "radio_mode_routine"):
             self.radio_mode_generic.setEnabled(checked)
             self.radio_mode_routine.setEnabled(checked)
-            sub_mode = "routine" if self.radio_mode_routine.isChecked() else "generic"
+            has_local_radio = hasattr(self, "radio_mode_local")
+            if has_local_radio:
+                self.radio_mode_local.setEnabled(checked and local_available)
+            has_single_radio = hasattr(self, "radio_mode_single_platform")
+            if has_single_radio:
+                self.radio_mode_single_platform.setEnabled(checked and single_platform_available)
+
+            if has_local_radio and self.radio_mode_local.isChecked():
+                if local_available:
+                    sub_mode = "local"
+                else:
+                    sub_mode = "generic" if bool(config.get("navigation.single_platform_mode", True)) else "routine"
+                    if checked:
+                        self.radio_mode_generic.blockSignals(True)
+                        self.radio_mode_routine.blockSignals(True)
+                        self.radio_mode_local.blockSignals(True)
+                        if has_single_radio:
+                            self.radio_mode_single_platform.blockSignals(True)
+                        self.radio_mode_generic.setChecked(sub_mode == "generic")
+                        self.radio_mode_routine.setChecked(sub_mode == "routine")
+                        self.radio_mode_local.setChecked(False)
+                        if has_single_radio:
+                            self.radio_mode_single_platform.setChecked(False)
+                        self.radio_mode_generic.blockSignals(False)
+                        self.radio_mode_routine.blockSignals(False)
+                        self.radio_mode_local.blockSignals(False)
+                        if has_single_radio:
+                            self.radio_mode_single_platform.blockSignals(False)
+            elif has_single_radio and self.radio_mode_single_platform.isChecked():
+                if single_platform_available:
+                    sub_mode = "single_platform"
+                else:
+                    sub_mode = "generic" if bool(config.get("navigation.single_platform_mode", True)) else "routine"
+                    if checked:
+                        self.radio_mode_generic.blockSignals(True)
+                        self.radio_mode_routine.blockSignals(True)
+                        if has_local_radio:
+                            self.radio_mode_local.blockSignals(True)
+                        self.radio_mode_single_platform.blockSignals(True)
+                        self.radio_mode_generic.setChecked(sub_mode == "generic")
+                        self.radio_mode_routine.setChecked(sub_mode == "routine")
+                        if has_local_radio:
+                            self.radio_mode_local.setChecked(False)
+                        self.radio_mode_single_platform.setChecked(False)
+                        self.radio_mode_generic.blockSignals(False)
+                        self.radio_mode_routine.blockSignals(False)
+                        if has_local_radio:
+                            self.radio_mode_local.blockSignals(False)
+                        self.radio_mode_single_platform.blockSignals(False)
+            elif self.radio_mode_routine.isChecked():
+                sub_mode = "routine"
+            else:
+                sub_mode = "generic"
         else:
             sub_mode = "generic" if bool(config.get("navigation.single_platform_mode", True)) else "routine"
         self._on_patrol_mode_selected(sub_mode if checked else "off")
 
     def _on_patrol_radio_toggled(self, mode: str, checked: bool) -> None:
-        if checked and (not hasattr(self, "cb_patrol_enabled") or self.cb_patrol_enabled.isChecked()):
+        if not checked:
+            return
+        if mode == "local" and not is_local_patrol_available():
+            self.refresh_from_config()
+            return
+        if mode == "single_platform" and not is_single_platform_combat_available():
+            self.refresh_from_config()
+            return
+        if not hasattr(self, "cb_patrol_enabled") or self.cb_patrol_enabled.isChecked():
             self._on_patrol_mode_selected(mode)
 
     def _on_patrol_mode_selected(self, mode: str) -> None:
         config.save_user_override("navigation.patrol_mode", mode)
         if mode in ("generic", "routine"):
             config.save_user_override("navigation.single_platform_mode", mode == "generic")
+        self._apply_local_mode_ui_state(mode == "local", is_local_patrol_available())
         self.patrol_mode_changed.emit(mode)
         self.toggle_changed.emit("navigation.patrol_mode", mode != "off")
 

@@ -28,11 +28,133 @@ def test_health_bar_reader():
 
 
 def test_minimap_tracker_manual_fallback():
-    tracker = MinimapTracker()
+    from src.core.context import AppContext
+
+    # Explicitly test a profile that allows manual fallback. The following
+    # test covers the opposite policy for MSCW, where templates are required.
+    bounds = [17, 23, 192, 130]
+    settings = {
+        "vision.minimap.manual_bounds": bounds,
+        "vision.minimap.require_profile_templates": False,
+        "vision.minimap.auto_detect": True,
+    }
+    tracker = MinimapTracker(profile_config=settings, runtime_context=AppContext())
     frame = np.zeros((720, 1280, 3), dtype=np.uint8)
     rect = tracker.locate_minimap(frame)
-    assert rect is not None
-    assert len(rect) == 4
+    assert rect == tuple(bounds)
+
+
+def test_mscw_classic_requires_its_calibrated_minimap_chrome_and_marker(monkeypatch):
+    import src.vision.minimap as minimap_module
+    from src.core.context import AppContext
+
+    settings = {
+        "vision.templates_dir": "assets/templates/profiles/mscw_classic",
+        "vision.minimap.require_profile_templates": True,
+        "vision.minimap.player_template_min_similarity": 0.86,
+    }
+    monkeypatch.setattr(minimap_module.config, "get", lambda key, default=None: settings.get(key, default))
+    context = AppContext()
+    monkeypatch.setattr(minimap_module, "context", context)
+    tracker = MinimapTracker()
+    assert tracker.rune_template is None
+    assert tracker.other_template is None
+
+    frame = np.zeros((340, 520, 3), dtype=np.uint8)
+    frame[37:55, 10:52] = tracker.tl_template
+    frame[212:223, 184:204] = tracker.br_template
+    frame[169:178, 125:134] = tracker.player_template
+    assert tracker.locate_minimap(frame) == (10, 37, 194, 186)
+    assert tracker._track_player(frame[37:223, 10:204]) == (119.5, 136.5)
+    frame[169:178, 125:134] = 0
+    frame[169:175, 125:131] = (0, 255, 255)
+    assert tracker._track_player(frame[37:223, 10:204]) is None
+
+    context.set_minimap_map_state("previous-map", [], False, "scanned")
+    frame[212:223, 184:204] = 0
+    assert tracker.update(frame) == (None, [])
+    assert context.minimap_rect is None
+    assert not context.minimap_map_id
+
+
+def test_mscw_classic_map_identity_is_stable_across_real_capture_sources(monkeypatch, tmp_path):
+    from pathlib import Path
+    import cv2
+    import src.vision.minimap as minimap_module
+    from src.core.config import config
+    from src.core.context import AppContext
+
+    monkeypatch.setattr(config, "user_path", str(tmp_path / "user.yaml"))
+    old_profile = config.get("active_profile")
+    assert config.switch_profile("mscw_classic")
+    config.set("vision.minimap.map_cache_dir", str(tmp_path / "maps"))
+    context = AppContext()
+    monkeypatch.setattr(minimap_module, "context", context)
+    fixture_dir = Path(__file__).with_name("fixtures") / "minimap"
+    tracker = MinimapTracker()
+    screenshot = cv2.imread(str(fixture_dir / "mscw_classic_window_screenshot.png"))
+    native = cv2.imread(str(fixture_dir / "mscw_classic_screen_capture_kit.png"))
+    right_edge = cv2.imread(str(fixture_dir / "mscw_classic_right_portal.png"))
+    sunset_sky = cv2.imread(str(fixture_dir / "mscw_classic_sunset_sky.png"))
+    sunset_left_edge = cv2.imread(str(fixture_dir / "mscw_classic_sunset_sky_left_edge.png"))
+    sunset_right_edge = cv2.imread(str(fixture_dir / "mscw_classic_sunset_sky_right_edge.png"))
+    bounds = tracker._detect_content_bounds(screenshot)
+    try:
+        assert tracker._track_player(right_edge) == (177.5, 154.5)
+        covered_marker = right_edge.copy()
+        covered_marker[150:159, 173:182] = 0
+        assert tracker._track_player(covered_marker) is None
+
+        for crop in (screenshot, native, right_edge, screenshot, native):
+            tracker._update_map_topology_state(crop, bounds, player_pos=tracker._track_player(crop))
+        active = context.minimap_map_id
+        assert active
+        assert tracker._map_scan_count == 1
+
+        restarted = MinimapTracker()
+        restarted._update_map_topology_state(native, bounds)
+        assert restarted._map_scan_count == 0
+        assert context.minimap_map_id == active
+
+        # Keep the terrain identical while leaving the title region unreadable.
+        blank_title = native.copy()
+        x, y, w, h = config.get("vision.minimap.map_title.box")
+        blank_title[y:y+h, x:x+w] = 0
+        restarted._update_map_topology_state(blank_title, bounds)
+        assert not context.minimap_map_id
+
+        # A distinct title must cause settling and then receive a separate identity.
+        changed_title = native.copy()
+        changed_title[y:y+h, x:x+w] = np.roll(native[y:y+h, x:x+w], 9, axis=1)
+        restarted._update_map_topology_state(changed_title, bounds)
+        assert context.minimap_scan_status == "settling"
+        restarted._update_map_topology_state(changed_title, bounds)
+        assert context.minimap_map_id and context.minimap_map_id != active
+
+        # The narrower widget still contains the title, and the taller canvas reaches the floor.
+        sunset_pos = tracker._track_player(sunset_sky)
+        assert sunset_pos == (23.5, 191.5)
+        assert tracker._track_player(sunset_left_edge) == (7.5, 191.5)
+        no_marker = sunset_left_edge.copy()
+        no_marker[187:196, 5:12] = 0
+        assert tracker._track_player(no_marker) is None
+        assert tracker._track_player(sunset_right_edge) == (172.5, 183.5)
+        no_marker = sunset_right_edge.copy()
+        no_marker[179:188, 168:175] = 0
+        assert tracker._track_player(no_marker) is None
+        sunset_bounds = tracker._detect_content_bounds(sunset_sky, player_pos=sunset_pos)
+        assert sunset_bounds == (7, 74, 167, 133)
+        restarted._update_map_topology_state(sunset_sky, sunset_bounds, player_pos=sunset_pos)
+        assert context.minimap_scan_status == "settling"
+        restarted._update_map_topology_state(sunset_sky, sunset_bounds, player_pos=sunset_pos)
+        assert context.minimap_map_id == "map_181x223_723f526b"
+        assert context.minimap_scan_status == "scanned"
+
+        restarted._update_map_topology_state(native, bounds)
+        assert context.minimap_map_id == active
+        assert context.minimap_scan_status == "cached"
+    finally:
+        config.switch_profile(old_profile)
 
 
 def test_onnx_yolo_detector():
@@ -132,11 +254,16 @@ def test_detector_distance_uses_player_screen_pos():
         context.set_player_screen_pos(0.0, 0.0)
 
 
-def test_minimap_tracker_dynamic_redetect_on_map_change(tmp_path):
+def test_minimap_tracker_dynamic_redetect_on_map_change(tmp_path, monkeypatch):
     import cv2
     from src.core.config import config
     from src.vision.minimap import MinimapTracker
 
+    # Exercise the generic synthetic tracker independently of the calibrated game client.
+    import copy
+    monkeypatch.setattr(config, "_config", copy.deepcopy(config.raw))
+    config.set("vision.minimap.require_profile_templates", False)
+    config.set("vision.minimap.map_title", None)
     # Build two high-contrast synthetic corner templates
     tl_tpl = np.full((16, 16, 3), 240, dtype=np.uint8)
     tl_tpl[0:4, :] = 30
@@ -687,62 +814,99 @@ def test_yolo_moving_item_promoted_to_mob_velocity_ghost_and_hp_bar_fallback():
         context.raw_yolo_detections = []
 
 
-def test_yolo_near_far_partition_thresholds(monkeypatch):
+def test_yolo_uses_one_full_frame_pass_and_one_threshold(monkeypatch):
+    from types import SimpleNamespace
+
     from src.core.config import config
-    from src.core.context import DetectionBox, context
+    from src.core.context import AppContext
+    from src.vision import detector as detector_module
 
-    det = OnnxYoloDetector()
-    det.session = object()  # Enable inference path with mocked _run_crop_inference
-    det.reset_tracks()
+    detector = OnnxYoloDetector()
+    detector.class_names = ["mob", "item"]
+    detector.input_size = (640, 640)
+    frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+    full_frames = []
+    inference_calls = []
+    preprocess = detector._preprocess
 
-    calls = []
+    def record_frame(pixels, size):
+        full_frames.append(pixels)
+        return preprocess(pixels, size)
 
-    def fake_crop_infer(crop, orig_w, orig_h, conf_floor=0.25, offset=(0, 0), zone="near"):
-        calls.append((zone, offset, conf_floor))
-        if zone == "near":
-            return [DetectionBox("mob", 0.52, (480, 390, 520, 430), (500, 410), 0.0, zone="near")]
-        # Full-frame scan sees both inside near_rect (500, 410) and outer far candidates
-        return [
-            DetectionBox("mob", 0.52, (480, 390, 520, 430), (500, 410), 0.0, zone="far"),
-            DetectionBox("mob", 0.52, (40, 200, 85, 245), (62, 222), 0.0, zone="far"),
-            DetectionBox("mob", 0.72, (1500, 220, 1550, 265), (1525, 242), 0.0, zone="far"),
-        ]
+    def infer(_, feeds):
+        inference_calls.append(feeds)
+        output = np.zeros((1, 6, 12), dtype=np.float32)
+        output[0, :, 0] = (60, 335, 20, 22, 0.52, 0)
+        # Move a target near the right edge between frames to rule out cached boxes.
+        output[0, :, 1] = (625 - 5 * len(inference_calls), 335, 20, 22, 0.52, 0)
+        output[0, :, 2] = (320, 340, 20, 22, 0.40, 0)
+        return [output]
 
-    monkeypatch.setattr(det, "_run_crop_inference", fake_crop_infer)
-    prev_near = config.get("vision.detection.confidence_threshold", 0.55)
-    prev_far = config.get("vision.detection.far_confidence_threshold", 0.60)
-    prev_part = config.get("vision.detection.partition_enabled", True)
-    prev_interval = config.get("vision.detection.far_scan_interval_frames", 5)
-    try:
-        config.set("vision.detection.partition_enabled", True)
-        config.set("vision.detection.confidence_threshold", 0.48)
-        config.set("vision.detection.far_confidence_threshold", 0.65)
-        config.set("vision.detection.far_scan_interval_frames", 5)
-        context.set_player_screen_pos(500.0, 410.0)
+    settings = {
+        "vision.detection.confidence_threshold": 0.48,
+        "vision.detection.target_classes": ["mob"],
+        "vision.detection.partition_enabled": True,
+        "vision.detection.far_confidence_threshold": 0.95,
+    }
+    get_config = config.get
+    monkeypatch.setattr(config, "get", lambda key, default=None: settings.get(key, get_config(key, default)))
+    monkeypatch.setattr(detector_module, "context", AppContext())
+    monkeypatch.setattr(detector_module, "scan_combat_zone_mob_hp_bars", lambda *args, **kwargs: [])
+    monkeypatch.setattr(detector, "_preprocess", record_frame)
+    monkeypatch.setattr(detector, "session", SimpleNamespace(run=infer))
 
-        frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
-        # Frame 1: strictly 1 full-frame ONNX pass splits inside near_rect -> "near", outside -> "far"
-        boxes1 = det.detect(frame)
-        assert len(calls) == 1
-        assert calls[-1][0] == "far"
-        centers1 = sorted(b.center[0] for b in boxes1)
-        # Near 0.52 passes near_conf (0.48); Far 0.52 is rejected by far_conf (0.65); Far 0.72 passes far_conf (0.65)
-        assert centers1 == [500, 1525]
-        assert context.yolo_near_roi_rect is not None
+    for cycle in (1, 2, 3):
+        boxes = detector.detect(frame)
+        assert len(inference_calls) == len(full_frames) == cycle
+        assert full_frames[-1] is frame
+        assert sorted(box.center for box in boxes) == [(120, 390), (1250 - 10 * cycle, 390)]
+        assert [box.status for box in detector_module.context.raw_yolo_detections].count("below_threshold") == 1
 
-        # Frame 2: strictly 1 near-crop ONNX pass reuses cached far target (1525) with zero double inference
-        boxes2 = det.detect(frame)
-        assert len(calls) == 2
-        assert calls[-1][0] == "near"
-        centers2 = sorted(b.center[0] for b in boxes2)
-        assert centers2 == [500, 1525]
-    finally:
-        config.set("vision.detection.confidence_threshold", prev_near)
-        config.set("vision.detection.far_confidence_threshold", prev_far)
-        config.set("vision.detection.partition_enabled", prev_part)
-        config.set("vision.detection.far_scan_interval_frames", prev_interval)
-        context.yolo_near_roi_rect = None
-        det.reset_tracks()
+
+def test_classic_mob_appearance_recognizes_held_out_sprites(monkeypatch):
+    from pathlib import Path
+
+    import cv2
+    import yaml
+
+    from src.core.config import config
+    from src.core.context import AppContext
+    from src.vision import detector as detector_module
+
+    tests = Path(__file__).resolve().parent
+    profile_path = tests.parent / "config/profiles/mscw.yaml"
+    settings = yaml.safe_load(profile_path.read_text(encoding="utf-8"))["vision"]["detection"]["mob_appearance"]
+    width, height = settings["frame_size"]
+    frame = np.zeros((height, width, 3), dtype=np.uint8)
+    for name, x, y in (("snail_holdout", 905, 330), ("mushroom_holdout", 1160, 200), ("graffiti_negative", 480, 422)):
+        crop = cv2.imread(str(tests / "fixtures/mob_detection" / f"classic_{name}.png"))
+        assert crop is not None
+        h, w = crop.shape[:2]
+        frame[y:y + h, x:x + w] = crop
+
+    values = {
+        "active_profile": "mscw_classic",
+        "vision.detection.mob_appearance": settings,
+        "vision.detection.confidence_threshold": 0.82,
+        "vision.detection.target_classes": ["mob"],
+    }
+    get = config.get
+    monkeypatch.setattr(config, "get", lambda key, default=None: values.get(key, get(key, default)))
+    monkeypatch.setattr(detector_module, "context", AppContext())
+    monkeypatch.setattr(detector_module, "scan_combat_zone_mob_hp_bars", lambda *args, **kwargs: [])
+    monkeypatch.setattr(OnnxYoloDetector, "_init_session", lambda self: None)
+    detector = OnnxYoloDetector()
+
+    detected = detector.detect(frame)
+    assert all(box.class_name == "mob" for box in detected)
+    assert sorted(box.center for box in detected) == [(951, 372), (1140, 397), (1216, 244)]
+
+    detector.reset_tracks()
+    assert detector.detect(frame[:-1]) == []
+
+    values["active_profile"] = "mscw_modern"
+    values["vision.detection.mob_appearance"] = None
+    assert detector.detect(frame) == []
 
 
 def test_health_bar_cached_fast_path_and_change_driven_ocr(monkeypatch):
@@ -878,6 +1042,11 @@ def test_minimap_one_shot_flat_slope_extraction_persistence_and_safe_zone(tmp_pa
     from src.core.context import context
     from src.vision.minimap import MinimapTracker
 
+    # Exercise the generic synthetic tracker independently of the calibrated game client.
+    import copy
+    monkeypatch.setattr(config, "_config", copy.deepcopy(config.raw))
+    config.set("vision.minimap.require_profile_templates", False)
+    config.set("vision.minimap.map_title", None)
     cache_root = tmp_path / "maps"
     monkeypatch.setattr(config, "user_path", str(tmp_path / "config_user.yaml"))
     prev_auto = config.get("vision.minimap.auto_detect", True)
@@ -1084,3 +1253,19 @@ def test_player_tracker_rope_climbing_and_prone_left_right_facing():
         tracker.reset(keep_hud_name=False)
         context.set_facing(None)
 
+
+
+def test_hud_discards_ocr_pair_that_contradicts_a_full_bar():
+    from src.gui.perception_supply_panel import _format_bar_value
+    from src.vision.health import parse_hud_bar_numbers_from_boxes
+    from src.vision.stat_checker import OcrTextBox
+
+    boxes = [
+        OcrTextBox("HP 1376/3761", 0.99, 5, 1, 85, 17),
+        OcrTextBox("MP 507/507", 0.99, 105, 1, 185, 17),
+    ]
+    actual = parse_hud_bar_numbers_from_boxes(boxes, (0, 100), (100, 200), (200, 300), 100, 100)
+    assert actual["hp_current"] is None
+    assert actual["hp_max"] is None
+    assert (actual["mp_current"], actual["mp_max"]) == (507, 507)
+    assert _format_bar_value(1376, 3761, 100) == "100.0%"

@@ -1,0 +1,28 @@
+profile: mscw_classic
+frames:
+  - file: ../../tests/fixtures/mob_detection/classic_blue_snail_holdout.png
+    split: fixture
+    session: construction-dec19
+    objects:
+      - {species: blue_snail, box: [12, 10, 53, 43], occluded: true}
+  - file: ../../tests/fixtures/mob_detection/classic_snail_holdout.png
+    split: fixture
+    session: dec09-snails
+    objects:
+      - {species: red_snail, box: [29, 26, 64, 59], occluded: false}
+      - {species: red_snail, box: [220, 51, 253, 84], occluded: true}
+  - file: ../../tests/fixtures/mob_detection/classic_mushroom_holdout.png
+    split: fixture
+    session: dec09-mushroom
+    objects:
+      - {species: orange_mushroom, box: [26, 16, 89, 74], occluded: false}
+      - {species: blue_snail, box: [9, 40, 35, 73], occluded: true}
+  - file: ../../tests/fixtures/mob_detection/classic_graffiti_negative.png
+    split: fixture
+    session: dec09-graffiti
+    objects: []
+  - file: ../../tests/fixtures/mob_detection/classic_stump_replay.png
+    split: fixture
+    session: construction-dec19
+    objects:
+      - {species: stump, box: [5, 7, 64, 57], occluded: false}

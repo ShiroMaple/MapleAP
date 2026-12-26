@@ -19,7 +19,6 @@ from src.gui.feature_toggles import (
     apply_potion_threshold,
     apply_toggle_config_change,
     apply_yolo_confidence_threshold,
-    apply_yolo_far_confidence_threshold,
     build_toggle_row_widget,
 )
 from src.gui.hotkey_button import HotkeyButton
@@ -42,11 +41,13 @@ from src.gui.qt_compat import (
     Signal,
 )
 
+from src.vision.health import health_numbers_match_bar
+
 
 def _format_bar_value(cur: Optional[int], mx: Optional[int], pct: float) -> str:
     """Format exact OCR `cur/max (pct%)` string when readable, otherwise percentage fallback."""
     clamped = max(0.0, min(100.0, float(pct)))
-    if cur is not None and mx is not None and mx > 0:
+    if cur is not None and mx is not None and health_numbers_match_bar(cur, mx, clamped):
         return f"{cur}/{mx} ({clamped:.1f}%)"
     return f"{clamped:.1f}%"
 
@@ -66,7 +67,6 @@ class PerceptionSupplyPanel(QFrame):
     hotkey_changed = Signal(str, str)
     potion_threshold_changed = Signal(str, int)
     yolo_threshold_changed = Signal(float)
-    yolo_far_threshold_changed = Signal(float)
     perception_fps_changed = Signal(int)
     reidentify_requested = Signal(str)
     safe_zone_toggled = Signal(bool)
@@ -237,6 +237,11 @@ class PerceptionSupplyPanel(QFrame):
             self.slider_mp_threshold.valueChanged.connect(self._on_mp_slider_value_changed)
             self.slider_mp_threshold.sliderReleased.connect(self._on_mp_slider_released)
 
+        self.lbl_potion_stock = QLabel()
+        self.lbl_potion_stock.setWordWrap(True)
+        self.lbl_potion_stock.setStyleSheet(self._meta_style("#cbd5e1"))
+        tel_layout.addWidget(self.lbl_potion_stock)
+
         self.lbl_meta_facing = QLabel()
         self.lbl_meta_facing.setStyleSheet(self._meta_style("#cbd5e1", pad_top=2))
         tel_layout.addWidget(self.lbl_meta_facing)
@@ -308,14 +313,6 @@ class PerceptionSupplyPanel(QFrame):
                     self._on_yolo_slider_value_changed,
                     self._on_yolo_slider_released,
                     default_txt="0.55",
-                )
-                self.lbl_yolo_far_conf_title, self.slider_yolo_far_conf, self.lbl_yolo_far_conf_val = (
-                    self._build_yolo_slider_row(
-                        sup_layout,
-                        self._on_yolo_far_slider_value_changed,
-                        self._on_yolo_far_slider_released,
-                        default_txt="0.60",
-                    )
                 )
                 self.lbl_perception_fps_title, self.slider_perception_fps, self.lbl_perception_fps_val = (
                     self._build_yolo_slider_row(
@@ -515,9 +512,6 @@ class PerceptionSupplyPanel(QFrame):
         if hasattr(self, "lbl_yolo_conf_title"):
             self.lbl_yolo_conf_title.setText(tr("perception_panel.yolo_threshold_label"))
             self.slider_yolo_conf.setToolTip(tr("perception_panel.yolo_threshold_tip"))
-        if hasattr(self, "lbl_yolo_far_conf_title"):
-            self.lbl_yolo_far_conf_title.setText(tr("perception_panel.yolo_far_threshold_label"))
-            self.slider_yolo_far_conf.setToolTip(tr("perception_panel.yolo_far_threshold_tip"))
         if hasattr(self, "lbl_perception_fps_title"):
             self.lbl_perception_fps_title.setText(tr("perception_panel.perception_fps_label"))
             self.slider_perception_fps.setToolTip(tr("perception_panel.perception_fps_tip"))
@@ -559,13 +553,6 @@ class PerceptionSupplyPanel(QFrame):
             self.slider_yolo_conf.setValue(slider_int)
             self.slider_yolo_conf.blockSignals(False)
             self.lbl_yolo_conf_val.setText(f"{slider_int / 100.0:.2f}")
-        if hasattr(self, "slider_yolo_far_conf"):
-            far_val = float(config.get("vision.detection.far_confidence_threshold", 0.60))
-            far_int = max(15, min(95, int(round(far_val * 100.0))))
-            self.slider_yolo_far_conf.blockSignals(True)
-            self.slider_yolo_far_conf.setValue(far_int)
-            self.slider_yolo_far_conf.blockSignals(False)
-            self.lbl_yolo_far_conf_val.setText(f"{far_int / 100.0:.2f}")
         if hasattr(self, "slider_perception_fps"):
             fps_val = max(5, min(60, int(round(float(config.get("vision.perception_fps_limit", 15))))))
             self.slider_perception_fps.blockSignals(True)
@@ -649,6 +636,13 @@ class PerceptionSupplyPanel(QFrame):
             self.lbl_hp_val.setText("--")
             self.lbl_mp_val.setText("--")
             self.lbl_exp_val.setText("--")
+
+        self.lbl_potion_stock.setVisible(bool(config.get("vision.potion_stock")))
+        read_stock = getattr(self._engine, "current_potion_stock", None)
+        stock = read_stock() if read_stock is not None else None
+        hp_stock = stock.hp if stock is not None and stock.hp is not None else "—"
+        mp_stock = stock.mp if stock is not None and stock.mp is not None else "—"
+        self.lbl_potion_stock.setText(tr("perception_panel.potion_stock", hp=hp_stock, mp=mp_stock))
 
         # 3. Character Facing, Minimap coords, Active Platform Span & Map Cache Controls
         f_dir = context.facing_direction
@@ -740,7 +734,6 @@ class PerceptionSupplyPanel(QFrame):
             "safety.health_monitor.mp_threshold",
             "vision.perception_fps_limit",
             "vision.detection.confidence_threshold",
-            "vision.detection.far_confidence_threshold",
             "vision.detection.track_keep_confidence",
             "vision.detection.candidate_confidence_threshold",
         ]
@@ -800,19 +793,6 @@ class PerceptionSupplyPanel(QFrame):
         val = round(float(self.slider_yolo_conf.value()) / 100.0, 2)
         applied = apply_yolo_confidence_threshold(val, persist=True)
         self.yolo_threshold_changed.emit(applied)
-
-    def _on_yolo_far_slider_value_changed(self, int_val: int) -> None:
-        val = round(float(int_val) / 100.0, 2)
-        self.lbl_yolo_far_conf_val.setText(f"{val:.2f}")
-        persist = not self.slider_yolo_far_conf.isSliderDown()
-        applied = apply_yolo_far_confidence_threshold(val, persist=persist)
-        if persist:
-            self.yolo_far_threshold_changed.emit(applied)
-
-    def _on_yolo_far_slider_released(self) -> None:
-        val = round(float(self.slider_yolo_far_conf.value()) / 100.0, 2)
-        applied = apply_yolo_far_confidence_threshold(val, persist=True)
-        self.yolo_far_threshold_changed.emit(applied)
 
     def _on_perception_fps_value_changed(self, int_val: int) -> None:
         clamped = max(5, min(60, int(int_val)))

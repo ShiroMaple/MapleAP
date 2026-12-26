@@ -1,0 +1,1753 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <link rel="icon" href="data:,">
+  <title>两层平台配对标注</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0f141b;
+      --panel: #171e28;
+      --panel-2: #1e2734;
+      --border: #2c3849;
+      --text: #e6edf6;
+      --muted: #9aa7b8;
+      --platform: #facc15;
+      --upper-patrol: #38bdf8;
+      --lower-patrol: #fb923c;
+      --rope: #22c55e;
+      --anchor: #22d3ee;
+      --ok: #34d399;
+      --err: #f87171;
+      --accent: #3b82f6;
+    }
+
+    * { box-sizing: border-box; }
+
+    html, body {
+      margin: 0;
+      height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", sans-serif;
+      font-size: 13px;
+      line-height: 1.45;
+    }
+
+    .app {
+      min-height: 100%;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .topbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 16px;
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .title-group {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    h1 {
+      margin: 0;
+      font-size: 16px;
+      font-weight: 600;
+      letter-spacing: 0.2px;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 8px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--panel-2);
+      color: var(--muted);
+      font-size: 12px;
+    }
+    .badge.loaded { border-color: rgba(52, 211, 153, 0.45); color: var(--ok); }
+    .badge.fresh { border-color: rgba(250, 204, 21, 0.45); color: var(--platform); }
+    .badge.done { border-color: rgba(59, 130, 246, 0.55); color: #93c5fd; }
+
+    .meta-strip {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 14px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .meta-strip strong {
+      color: var(--text);
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .workspace {
+      flex: 1;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 400px;
+      min-height: 0;
+    }
+
+    @media (max-width: 1080px) {
+      .workspace { grid-template-columns: 1fr; }
+      .sidebar {
+        border-left: none;
+        border-top: 1px solid var(--border);
+      }
+    }
+
+    .stage-col {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      min-height: 520px;
+    }
+
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 14px;
+      background: #131a23;
+      border-bottom: 1px solid var(--border);
+      font-size: 12px;
+    }
+
+    .toolbar-sep {
+      width: 1px;
+      height: 18px;
+      background: var(--border);
+    }
+
+    .seg {
+      display: inline-flex;
+      flex-wrap: wrap;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      overflow: hidden;
+      background: var(--panel);
+    }
+
+    .seg button {
+      border: none;
+      border-right: 1px solid var(--border);
+      border-radius: 0;
+      background: transparent;
+      color: var(--muted);
+      padding: 5px 10px;
+      font-size: 12px;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .seg button:last-child { border-right: none; }
+    .seg button.active { background: var(--accent); color: #fff; font-weight: 600; }
+    .seg button:hover:not(.active):not(:disabled) { background: var(--panel-2); color: var(--text); }
+
+    button, select, input[type="number"] {
+      font: inherit;
+      font-size: 12px;
+      color: var(--text);
+    }
+
+    .btn {
+      padding: 5px 10px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--panel-2);
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .btn:hover:not(:disabled) { border-color: #4b5d76; background: #263242; }
+    .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    .btn-sm { padding: 3px 8px; }
+
+    .btn-primary {
+      background: var(--accent);
+      border-color: #2563eb;
+      color: #fff;
+      font-weight: 600;
+    }
+    .btn-primary:hover:not(:disabled) { background: #2563eb; border-color: #1d4ed8; }
+
+    .btn-danger {
+      background: rgba(248, 113, 113, 0.12);
+      border-color: rgba(248, 113, 113, 0.4);
+      color: #fecaca;
+    }
+    .btn-danger:hover:not(:disabled) { background: rgba(248, 113, 113, 0.22); }
+
+    .toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      color: var(--muted);
+      cursor: pointer;
+      user-select: none;
+      font-size: 12px;
+    }
+
+    .canvas-scroll {
+      flex: 1;
+      overflow: auto;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+      background:
+        linear-gradient(45deg, #111720 25%, transparent 25%),
+        linear-gradient(-45deg, #111720 25%, transparent 25%),
+        linear-gradient(45deg, transparent 75%, #111720 75%),
+        linear-gradient(-45deg, transparent 75%, #111720 75%);
+      background-size: 20px 20px;
+      background-position: 0 0, 0 10px, 10px -10px, -10px 0;
+      background-color: #0b1016;
+    }
+
+    .canvas-frame {
+      position: relative;
+      display: inline-block;
+      line-height: 0;
+      border: 1px solid #3c4c63;
+      box-shadow: 0 12px 36px rgba(0, 0, 0, 0.55);
+      background: #000;
+    }
+
+    #frameCanvas {
+      display: block;
+      cursor: crosshair;
+      touch-action: none;
+    }
+
+    #minimapCanvas {
+      display: block;
+      image-rendering: pixelated;
+      cursor: crosshair;
+      touch-action: none;
+      border: 1px solid #3c4c63;
+      background: #000;
+    }
+
+    .stage-hint {
+      padding: 6px 14px;
+      border-top: 1px solid var(--border);
+      background: #131a23;
+      color: var(--muted);
+      font-size: 12px;
+      display: flex;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .stage-hint strong {
+      color: var(--text);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .sidebar {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      padding: 12px;
+      background: var(--panel);
+      border-left: 1px solid var(--border);
+      overflow: auto;
+    }
+
+    .card {
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+    }
+
+    .card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 8px;
+    }
+
+    .card-title {
+      font-size: 13px;
+      font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      display: inline-block;
+    }
+    .dot.platform { background: var(--platform); }
+    .dot.upper-patrol { background: var(--upper-patrol); }
+    .dot.lower-patrol { background: var(--lower-patrol); }
+    .dot.rope { background: var(--rope); }
+
+    .mini-box {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: auto;
+      padding: 6px;
+      max-height: 280px;
+      border-radius: 6px;
+      background: #0b1016;
+      border: 1px solid #263244;
+    }
+
+    .mini-note {
+      margin-top: 6px;
+      font-size: 12px;
+      color: var(--muted);
+      display: flex;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .field-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 6px 8px;
+    }
+    .field-grid.cols-3 {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+
+    .field {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .field label {
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .field input[type="number"] {
+      width: 100%;
+      padding: 4px 6px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      font-variant-numeric: tabular-nums;
+      font-size: 12px;
+    }
+    .field input[type="number"]:focus {
+      outline: none;
+      border-color: var(--accent);
+    }
+    .field input[type="number"]:disabled {
+      opacity: 0.55;
+    }
+
+    .layer-summary {
+      margin-top: 6px;
+      font-size: 12px;
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .rope-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .rope-row input[type="number"] {
+      flex: 1;
+      padding: 4px 6px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      font-variant-numeric: tabular-nums;
+      font-size: 12px;
+    }
+
+    .message {
+      padding: 8px 10px;
+      border-radius: 6px;
+      font-size: 12px;
+      border: 1px solid var(--border);
+      background: #131a23;
+      color: var(--muted);
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .message.ok {
+      border-color: rgba(52, 211, 153, 0.45);
+      background: rgba(52, 211, 153, 0.1);
+      color: #a7f3d0;
+    }
+    .message.err {
+      border-color: rgba(248, 113, 113, 0.5);
+      background: rgba(248, 113, 113, 0.12);
+      color: #fecaca;
+    }
+    .message.info {
+      border-color: rgba(59, 130, 246, 0.4);
+      background: rgba(59, 130, 246, 0.1);
+      color: #bfdbfe;
+    }
+
+    .actions {
+      display: flex;
+      gap: 8px;
+      justify-content: flex-end;
+      flex-wrap: wrap;
+    }
+    .actions .btn-primary {
+      flex: 1;
+      min-width: 110px;
+    }
+
+    select {
+      padding: 3px 6px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--panel-2);
+    }
+  </style>
+</head>
+<body>
+<div class="app">
+  <header class="topbar">
+    <div class="title-group">
+      <h1>两层平台配对标注</h1>
+      <span id="statusBadge" class="badge fresh">加载中…</span>
+    </div>
+    <div class="meta-strip">
+      <span>画面 <strong id="metaFrame">-</strong></span>
+      <span>小地图 <strong id="metaMini">-</strong></span>
+      <span>黄点 <strong id="metaPlayer">-</strong></span>
+      <span>名牌 <strong id="metaPlate">-</strong></span>
+      <span>换算 <strong id="metaScale">-</strong></span>
+      <span>默认内缩 <strong id="metaInset">-</strong></span>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <section class="stage-col">
+      <div class="toolbar">
+        <div class="seg" role="group" aria-label="标注工具">
+          <button type="button" data-tool="upper_line" class="active">1 上层黄线</button>
+          <button type="button" data-tool="upper_patrol">2 上层巡航</button>
+          <button type="button" data-tool="lower_line">3 下层黄线</button>
+          <button type="button" data-tool="lower_patrol">4 下层巡航</button>
+          <button type="button" data-tool="rope">5 绳索 X</button>
+          <button type="button" data-tool="adjust">6 拖拽微调</button>
+        </div>
+        <div class="toolbar-sep"></div>
+        <button type="button" id="fitBtn" class="btn btn-sm">自适应</button>
+        <button type="button" id="zoomOutBtn" class="btn btn-sm">−</button>
+        <span id="zoomLabel" style="min-width: 44px; text-align: center; font-variant-numeric: tabular-nums;">100%</span>
+        <button type="button" id="zoomInBtn" class="btn btn-sm">+</button>
+        <div class="toolbar-sep"></div>
+        <label class="toggle"><input type="checkbox" id="toggleAnchor" checked> 基准点</label>
+        <label class="toggle"><input type="checkbox" id="toggleBand" checked> 容差带</label>
+      </div>
+
+      <div id="frameScroll" class="canvas-scroll">
+        <div class="canvas-frame">
+          <canvas id="frameCanvas" width="1" height="1"></canvas>
+        </div>
+      </div>
+
+      <div class="stage-hint">
+        <span id="toolHint">在画面上横向拖动画出上层水平黄线（自动内缩得到巡航范围）</span>
+        <span>指针: <strong id="cursorReadout">-</strong></span>
+      </div>
+    </section>
+
+    <aside class="sidebar">
+      <section class="card">
+        <div class="card-head">
+          <span class="card-title">放大小地图预览（可点击/拖拽）</span>
+          <select id="miniZoomSelect" aria-label="小地图缩放">
+            <option value="fit">自适应</option>
+            <option value="2">2×</option>
+            <option value="3">3×</option>
+            <option value="4">4×</option>
+            <option value="5">5×</option>
+          </select>
+        </div>
+        <div id="miniBox" class="mini-box">
+          <canvas id="minimapCanvas" width="1" height="1"></canvas>
+        </div>
+        <div class="mini-note">
+          <span><span class="dot platform"></span> 上下层平台</span>
+          <span><span class="dot upper-patrol"></span> 上巡航</span>
+          <span><span class="dot lower-patrol"></span> 下巡航</span>
+          <span><span class="dot rope"></span> 绳索</span>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <span class="card-title"><span class="dot platform"></span> 上层（upper · 小地图坐标）</span>
+          <button type="button" id="upperAutoBtn" class="btn btn-sm">恢复自动内缩</button>
+        </div>
+        <div class="field-grid cols-3">
+          <div class="field"><label for="uLeft">左边界 left</label><input type="number" id="uLeft" step="0.1"></div>
+          <div class="field"><label for="uRight">右边界 right</label><input type="number" id="uRight" step="0.1"></div>
+          <div class="field"><label for="uY">高度 y</label><input type="number" id="uY" step="0.1"></div>
+        </div>
+        <div class="field-grid" style="margin-top: 6px;">
+          <div class="field"><label for="uPatrolLeft">巡航左 patrol_left</label><input type="number" id="uPatrolLeft" step="0.1"></div>
+          <div class="field"><label for="uPatrolRight">巡航右 patrol_right</label><input type="number" id="uPatrolRight" step="0.1"></div>
+          <div class="field"><label for="uHeightTol">高度容差 height_tol</label><input type="number" id="uHeightTol" step="0.1" min="0"></div>
+          <div class="field"><label for="uTol">水平容差 tol</label><input type="number" id="uTol" step="0.1" min="0"></div>
+        </div>
+        <div id="upperSummary" class="layer-summary">尚未标注上层平台</div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <span class="card-title"><span class="dot platform"></span> 下层（lower · 小地图坐标）</span>
+          <div style="display: flex; gap: 4px;">
+            <button type="button" id="lowerSnapYBtn" class="btn btn-sm">对齐黄点 Y</button>
+            <button type="button" id="lowerAutoBtn" class="btn btn-sm">恢复自动内缩</button>
+          </div>
+        </div>
+        <div class="field-grid cols-3">
+          <div class="field"><label for="lLeft">左边界 left</label><input type="number" id="lLeft" step="0.1"></div>
+          <div class="field"><label for="lRight">右边界 right</label><input type="number" id="lRight" step="0.1"></div>
+          <div class="field"><label for="lY">高度 y</label><input type="number" id="lY" step="0.1"></div>
+        </div>
+        <div class="field-grid" style="margin-top: 6px;">
+          <div class="field"><label for="lPatrolLeft">巡航左 patrol_left</label><input type="number" id="lPatrolLeft" step="0.1"></div>
+          <div class="field"><label for="lPatrolRight">巡航右 patrol_right</label><input type="number" id="lPatrolRight" step="0.1"></div>
+          <div class="field"><label for="lHeightTol">高度容差 height_tol</label><input type="number" id="lHeightTol" step="0.1" min="0"></div>
+          <div class="field"><label for="lTol">水平容差 tol</label><input type="number" id="lTol" step="0.1" min="0"></div>
+        </div>
+        <div id="lowerSummary" class="layer-summary">尚未标注下层平台</div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <span class="card-title"><span class="dot rope"></span> 连接绳索 X（小地图坐标）</span>
+          <div style="display: flex; gap: 4px;">
+            <button type="button" id="ropeMinusBtn" class="btn btn-sm">-0.5</button>
+            <button type="button" id="ropePlusBtn" class="btn btn-sm">+0.5</button>
+          </div>
+        </div>
+        <div class="rope-row">
+          <label for="ropeX" style="font-size: 12px; color: var(--muted); white-space: nowrap;">rope_x</label>
+          <input type="number" id="ropeX" step="0.1">
+        </div>
+      </section>
+
+      <div id="msgBox" class="message info">在画面沿脚底拖出两条平台黄线，再点选连接绳索。若在绳上起步，请勿将下层高度对齐黄点。</div>
+
+      <div class="actions">
+        <button type="button" id="resetBtn" class="btn">重置</button>
+        <button type="button" id="cancelBtn" class="btn btn-danger">取消</button>
+        <button type="button" id="saveBtn" class="btn btn-primary">保存标注</button>
+      </div>
+    </aside>
+  </main>
+</div>
+
+<script>
+(() => {
+  "use strict";
+
+  const TOKEN = new URLSearchParams(window.location.search).get("token") || "";
+  const TOKEN_HEADER = "X-Paired-Token";
+
+  const TOOL_HINTS = {
+    upper_line: "在画面上横向拖动画出上层水平黄线（自动内缩得到巡航范围）",
+    upper_patrol: "在画面上横向拖动重新指定上层巡航内圈范围（可微调）",
+    lower_line: "在画面上横向拖动画出下层水平黄线（自动内缩得到巡航范围）",
+    lower_patrol: "在画面上横向拖动重新指定下层巡航内圈范围（可微调）",
+    rope: "在画面上点击或拖动指定绿色连接绳索 X 位置",
+    adjust: "直接拖动任意黄线端点/中段高度、巡航刻度或绿线绳索进行微调",
+  };
+
+  const el = {
+    statusBadge: document.getElementById("statusBadge"),
+    metaFrame: document.getElementById("metaFrame"),
+    metaMini: document.getElementById("metaMini"),
+    metaPlayer: document.getElementById("metaPlayer"),
+    metaPlate: document.getElementById("metaPlate"),
+    metaScale: document.getElementById("metaScale"),
+    metaInset: document.getElementById("metaInset"),
+    toolButtons: Array.from(document.querySelectorAll("[data-tool]")),
+    fitBtn: document.getElementById("fitBtn"),
+    zoomOutBtn: document.getElementById("zoomOutBtn"),
+    zoomInBtn: document.getElementById("zoomInBtn"),
+    zoomLabel: document.getElementById("zoomLabel"),
+    toggleAnchor: document.getElementById("toggleAnchor"),
+    toggleBand: document.getElementById("toggleBand"),
+    frameScroll: document.getElementById("frameScroll"),
+    frameCanvas: document.getElementById("frameCanvas"),
+    toolHint: document.getElementById("toolHint"),
+    cursorReadout: document.getElementById("cursorReadout"),
+    miniZoomSelect: document.getElementById("miniZoomSelect"),
+    miniBox: document.getElementById("miniBox"),
+    minimapCanvas: document.getElementById("minimapCanvas"),
+    upperAutoBtn: document.getElementById("upperAutoBtn"),
+    lowerSnapYBtn: document.getElementById("lowerSnapYBtn"),
+    lowerAutoBtn: document.getElementById("lowerAutoBtn"),
+    uLeft: document.getElementById("uLeft"),
+    uRight: document.getElementById("uRight"),
+    uY: document.getElementById("uY"),
+    uPatrolLeft: document.getElementById("uPatrolLeft"),
+    uPatrolRight: document.getElementById("uPatrolRight"),
+    uHeightTol: document.getElementById("uHeightTol"),
+    uTol: document.getElementById("uTol"),
+    upperSummary: document.getElementById("upperSummary"),
+    lLeft: document.getElementById("lLeft"),
+    lRight: document.getElementById("lRight"),
+    lY: document.getElementById("lY"),
+    lPatrolLeft: document.getElementById("lPatrolLeft"),
+    lPatrolRight: document.getElementById("lPatrolRight"),
+    lHeightTol: document.getElementById("lHeightTol"),
+    lTol: document.getElementById("lTol"),
+    lowerSummary: document.getElementById("lowerSummary"),
+    ropeX: document.getElementById("ropeX"),
+    ropeMinusBtn: document.getElementById("ropeMinusBtn"),
+    ropePlusBtn: document.getElementById("ropePlusBtn"),
+    msgBox: document.getElementById("msgBox"),
+    resetBtn: document.getElementById("resetBtn"),
+    cancelBtn: document.getElementById("cancelBtn"),
+    saveBtn: document.getElementById("saveBtn"),
+  };
+
+  const fCtx = el.frameCanvas.getContext("2d");
+  const mCtx = el.minimapCanvas.getContext("2d");
+
+  function emptyLayer(defHTol, defTol) {
+    return {
+      left: null,
+      right: null,
+      y: null,
+      patrol_left: null,
+      patrol_right: null,
+      height_tolerance: defHTol,
+      tolerance: defTol,
+      innerCustom: false,
+    };
+  }
+
+  function cloneLayer(layer) {
+    return {
+      left: layer.left,
+      right: layer.right,
+      y: layer.y,
+      patrol_left: layer.patrol_left,
+      patrol_right: layer.patrol_right,
+      height_tolerance: layer.height_tolerance,
+      tolerance: layer.tolerance,
+      innerCustom: Boolean(layer.innerCustom),
+    };
+  }
+
+  const state = {
+    data: null,
+    frameImg: null,
+    miniImg: null,
+    frameZoom: 1,
+    miniZoom: 2,
+    tool: "upper_line",
+    upper: emptyLayer(0, 0),
+    lower: emptyLayer(0, 0),
+    rope_x: null,
+    baseline: null,
+    drag: null,
+    finished: false,
+    busy: false,
+  };
+
+  function apiHeaders(extra = {}) {
+    return Object.assign({
+      [TOKEN_HEADER]: TOKEN,
+      "Content-Type": "application/json",
+    }, extra);
+  }
+
+  function round2(v) {
+    return Math.round(v * 100) / 100;
+  }
+
+  function round4(v) {
+    return Math.round(v * 10000) / 10000;
+  }
+
+  function clamp(v, lo, hi) {
+    return Math.min(hi, Math.max(lo, v));
+  }
+
+  function fmt(v) {
+    if (!Number.isFinite(v)) return "-";
+    const r = round2(v);
+    if (Math.abs(r - Math.round(r)) < 1e-6) return String(Math.round(r));
+    return String(r);
+  }
+
+  function layerHasOuter(layer) {
+    return Number.isFinite(layer.left) && Number.isFinite(layer.right) && Number.isFinite(layer.y);
+  }
+
+  function layerComplete(layer) {
+    return (
+      layerHasOuter(layer) &&
+      Number.isFinite(layer.patrol_left) &&
+      Number.isFinite(layer.patrol_right) &&
+      Number.isFinite(layer.height_tolerance) &&
+      Number.isFinite(layer.tolerance)
+    );
+  }
+
+  function screenToMini(sx, sy) {
+    const d = state.data;
+    const anchorX = d.plate.x;
+    const anchorY = d.plate.y - d.options.plate_offset;
+    const scale = d.options.pixels_per_minimap_px;
+    return {
+      x: d.player.x + (sx - anchorX) / scale,
+      y: d.player.y + (sy - anchorY) / scale,
+    };
+  }
+
+  function miniToScreen(mx, my) {
+    const d = state.data;
+    const anchorX = d.plate.x;
+    const anchorY = d.plate.y - d.options.plate_offset;
+    const scale = d.options.pixels_per_minimap_px;
+    return {
+      x: anchorX + (mx - d.player.x) * scale,
+      y: anchorY + (my - d.player.y) * scale,
+    };
+  }
+
+  function clampMiniX(mx) {
+    return round2(clamp(mx, 0, state.data.minimap_width));
+  }
+
+  function clampMiniY(my) {
+    return round2(clamp(my, 0, state.data.minimap_height));
+  }
+
+  function defaultPatrolInterval(left, right) {
+    const width = right - left;
+    if (!Number.isFinite(width) || width <= 0) return null;
+    const opt = state.data.options;
+    const insetPx = opt.patrol_inset_px / opt.pixels_per_minimap_px;
+    const minInner = Math.min(4.0, width * 0.5);
+    const desired = width > 2 * insetPx ? insetPx : width / 4.0;
+    const maxInset = Math.max(0, (width - minInner) / 2.0);
+    const inset = Math.min(desired, maxInset);
+    const rawPl = left + inset;
+    const rawPr = right - inset;
+    const pl2 = round2(rawPl);
+    const pr2 = round2(rawPr);
+    if (pl2 > left + 1e-9 && pr2 < right - 1e-9 && pr2 > pl2 + 1e-9) {
+      return { patrolLeft: pl2, patrolRight: pr2 };
+    }
+    const pl4 = round4(rawPl);
+    const pr4 = round4(rawPr);
+    if (pl4 > left && pr4 < right && pr4 > pl4) {
+      return { patrolLeft: pl4, patrolRight: pr4 };
+    }
+    return null;
+  }
+
+  function applyAutoInner(layer, force = false) {
+    if (!state.data || (!force && layer.innerCustom)) return;
+    if (!Number.isFinite(layer.left) || !Number.isFinite(layer.right) || layer.right <= layer.left) return;
+    const inner = defaultPatrolInterval(layer.left, layer.right);
+    if (inner) {
+      layer.patrol_left = inner.patrolLeft;
+      layer.patrol_right = inner.patrolRight;
+      if (force) layer.innerCustom = false;
+    }
+  }
+
+  function setMessage(text, kind = "info") {
+    el.msgBox.textContent = text;
+    el.msgBox.className = "message " + kind;
+  }
+
+  function setTool(tool) {
+    state.tool = tool;
+    el.toolButtons.forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.tool === tool);
+    });
+    el.toolHint.textContent = TOOL_HINTS[tool] || "";
+    updateCursors();
+  }
+
+  function updateCursors() {
+    const c = state.tool === "adjust" ? "grab" : (state.tool === "rope" ? "col-resize" : "crosshair");
+    el.frameCanvas.style.cursor = state.finished ? "default" : c;
+    el.minimapCanvas.style.cursor = state.finished ? "default" : c;
+  }
+
+  function setFinished(badgeText, msgText, kind = "ok") {
+    state.finished = true;
+    state.busy = false;
+    state.drag = null;
+    el.statusBadge.textContent = badgeText;
+    el.statusBadge.className = "badge done";
+    const controls = [
+      el.saveBtn, el.cancelBtn, el.resetBtn,
+      el.upperAutoBtn, el.lowerAutoBtn, el.lowerSnapYBtn,
+      el.ropeMinusBtn, el.ropePlusBtn,
+      el.uLeft, el.uRight, el.uY, el.uPatrolLeft, el.uPatrolRight, el.uHeightTol, el.uTol,
+      el.lLeft, el.lRight, el.lY, el.lPatrolLeft, el.lPatrolRight, el.lHeightTol, el.lTol,
+      el.ropeX,
+    ];
+    controls.forEach((node) => { node.disabled = true; });
+    el.toolButtons.forEach((btn) => { btn.disabled = true; });
+    updateCursors();
+    setMessage(msgText, kind);
+    renderAll();
+  }
+
+  function syncInput(node, value) {
+    if (document.activeElement === node) return;
+    node.value = Number.isFinite(value) ? fmt(value) : "";
+  }
+
+  function summarizeLayer(layer, name) {
+    if (!layerHasOuter(layer)) return `尚未标注${name}平台`;
+    const scale = state.data.options.pixels_per_minimap_px;
+    const w = layer.right - layer.left;
+    const pText = Number.isFinite(layer.patrol_left) && Number.isFinite(layer.patrol_right)
+      ? `巡航 [${fmt(layer.patrol_left)}, ${fmt(layer.patrol_right)}] (${fmt(layer.patrol_right - layer.patrol_left)} 格 ≈ ${Math.round((layer.patrol_right - layer.patrol_left) * scale)}px)`
+      : "巡航未设置";
+    return `平台宽 ${fmt(w)} 格 (≈${Math.round(w * scale)}px) · ${pText}`;
+  }
+
+  function syncControls() {
+    if (!state.data) return;
+    syncInput(el.uLeft, state.upper.left);
+    syncInput(el.uRight, state.upper.right);
+    syncInput(el.uY, state.upper.y);
+    syncInput(el.uPatrolLeft, state.upper.patrol_left);
+    syncInput(el.uPatrolRight, state.upper.patrol_right);
+    syncInput(el.uHeightTol, state.upper.height_tolerance);
+    syncInput(el.uTol, state.upper.tolerance);
+
+    syncInput(el.lLeft, state.lower.left);
+    syncInput(el.lRight, state.lower.right);
+    syncInput(el.lY, state.lower.y);
+    syncInput(el.lPatrolLeft, state.lower.patrol_left);
+    syncInput(el.lPatrolRight, state.lower.patrol_right);
+    syncInput(el.lHeightTol, state.lower.height_tolerance);
+    syncInput(el.lTol, state.lower.tolerance);
+
+    syncInput(el.ropeX, state.rope_x);
+
+    el.upperSummary.textContent = summarizeLayer(state.upper, "上层");
+    el.lowerSummary.textContent = summarizeLayer(state.lower, "下层");
+    renderAll();
+  }
+
+  function fitFrameZoom() {
+    if (!state.data) return;
+    const rect = el.frameScroll.getBoundingClientRect();
+    const availW = Math.max(240, rect.width - 36);
+    const availH = Math.max(200, rect.height - 36);
+    const z = Math.min(availW / state.data.frame_width, availH / state.data.frame_height, 1.5);
+    applyFrameZoom(Math.max(0.25, Math.round(z * 100) / 100));
+  }
+
+  function applyFrameZoom(z) {
+    if (!state.data) return;
+    state.frameZoom = clamp(Math.round(z * 100) / 100, 0.25, 3.0);
+    el.frameCanvas.width = Math.max(1, Math.round(state.data.frame_width * state.frameZoom));
+    el.frameCanvas.height = Math.max(1, Math.round(state.data.frame_height * state.frameZoom));
+    el.zoomLabel.textContent = `${Math.round(state.frameZoom * 100)}%`;
+    renderFrame();
+  }
+
+  function applyMiniZoom() {
+    if (!state.data) return;
+    const mode = el.miniZoomSelect.value;
+    if (mode === "fit") {
+      const boxW = Math.max(160, el.miniBox.clientWidth - 16);
+      const boxH = 250;
+      const z = Math.min(boxW / state.data.minimap_width, boxH / state.data.minimap_height, 6);
+      state.miniZoom = Math.max(1, Math.floor(z * 10) / 10);
+    } else {
+      state.miniZoom = clamp(Number(mode) || 2, 1, 8);
+    }
+    el.minimapCanvas.width = Math.max(1, Math.round(state.data.minimap_width * state.miniZoom));
+    el.minimapCanvas.height = Math.max(1, Math.round(state.data.minimap_height * state.miniZoom));
+    renderMinimap();
+  }
+
+  function drawBadge(ctx, text, x, y, bg, fg = "#0b1016") {
+    ctx.save();
+    ctx.font = "600 12px -apple-system, BlinkMacSystemFont, sans-serif";
+    const m = ctx.measureText(text);
+    const padX = 6;
+    const h = 20;
+    const w = Math.ceil(m.width) + padX * 2;
+    const bx = clamp(x, 2, ctx.canvas.width - w - 2);
+    const by = clamp(y - h / 2, 2, ctx.canvas.height - h - 2);
+    ctx.fillStyle = bg;
+    ctx.fillRect(bx, by, w, h);
+    ctx.fillStyle = fg;
+    ctx.textBaseline = "middle";
+    ctx.fillText(text, bx + padX, by + h / 2 + 0.5);
+    ctx.restore();
+  }
+
+  function drawHandle(ctx, x, y, fill, radius = 6) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(x, y, radius, 0, Math.PI * 2);
+    ctx.fillStyle = fill;
+    ctx.fill();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = "#0b1016";
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawLayerOverlay(ctx, layer, label, patrolColor, toCanvas, isMini) {
+    if (!layerHasOuter(layer)) return;
+    const scale = state.data.options.pixels_per_minimap_px;
+    const p1 = toCanvas(layer.left, layer.y);
+    const p2 = toCanvas(layer.right, layer.y);
+    const leftX = Math.min(p1.x, p2.x);
+    const rightX = Math.max(p1.x, p2.x);
+    const y = p1.y;
+
+    if (el.toggleBand.checked && Number.isFinite(layer.height_tolerance) && layer.height_tolerance > 0) {
+      const topPt = toCanvas(layer.left, layer.y - layer.height_tolerance);
+      const botPt = toCanvas(layer.left, layer.y + layer.height_tolerance);
+      ctx.save();
+      ctx.fillStyle = "rgba(250, 204, 21, 0.14)";
+      ctx.fillRect(leftX, Math.min(topPt.y, botPt.y), rightX - leftX, Math.abs(botPt.y - topPt.y));
+      ctx.restore();
+    }
+
+    // Outer yellow platform line with dark outline for visibility.
+    ctx.save();
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    ctx.moveTo(leftX, y);
+    ctx.lineTo(rightX, y);
+    ctx.strokeStyle = "rgba(0, 0, 0, 0.78)";
+    ctx.lineWidth = isMini ? 5 : 6;
+    ctx.stroke();
+    ctx.strokeStyle = "#facc15";
+    ctx.lineWidth = isMini ? 2.5 : 3;
+    ctx.stroke();
+    ctx.restore();
+
+    // Inner patrol range highlight.
+    if (Number.isFinite(layer.patrol_left) && Number.isFinite(layer.patrol_right)) {
+      const pp1 = toCanvas(layer.patrol_left, layer.y);
+      const pp2 = toCanvas(layer.patrol_right, layer.y);
+      const plX = Math.min(pp1.x, pp2.x);
+      const prX = Math.max(pp1.x, pp2.x);
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(plX, y);
+      ctx.lineTo(prX, y);
+      ctx.strokeStyle = patrolColor;
+      ctx.lineWidth = isMini ? 3 : 4;
+      ctx.stroke();
+
+      const tickH = isMini ? 7 : 12;
+      ctx.beginPath();
+      ctx.moveTo(plX, y - tickH);
+      ctx.lineTo(plX, y + tickH);
+      ctx.moveTo(prX, y - tickH);
+      ctx.lineTo(prX, y + tickH);
+      ctx.strokeStyle = "rgba(0, 0, 0, 0.8)";
+      ctx.lineWidth = isMini ? 4 : 5;
+      ctx.stroke();
+      ctx.strokeStyle = patrolColor;
+      ctx.lineWidth = isMini ? 2 : 2.5;
+      ctx.stroke();
+      ctx.restore();
+
+      if (!isMini) {
+        drawHandle(ctx, plX, y, patrolColor, 5);
+        drawHandle(ctx, prX, y, patrolColor, 5);
+      }
+    }
+
+    if (!isMini) {
+      drawHandle(ctx, leftX, y, "#facc15", 6);
+      drawHandle(ctx, rightX, y, "#facc15", 6);
+      const text = `${label} y=${fmt(layer.y)} [${fmt(layer.left)}–${fmt(layer.right)}]`;
+      drawBadge(ctx, text, (leftX + rightX) / 2 - 60, y - 18, "#facc15");
+      if (Number.isFinite(layer.patrol_left) && Number.isFinite(layer.patrol_right)) {
+        const wPx = Math.round((layer.patrol_right - layer.patrol_left) * scale);
+        drawBadge(
+          ctx,
+          `${label}巡航 ${wPx}px`,
+          (toCanvas(layer.patrol_left, layer.y).x + toCanvas(layer.patrol_right, layer.y).x) / 2 - 42,
+          y + 18,
+          patrolColor,
+        );
+      }
+    }
+  }
+
+  function drawRopeOverlay(ctx, toCanvas, isMini) {
+    if (!Number.isFinite(state.rope_x)) return;
+    const p = toCanvas(state.rope_x, 0);
+    const x = p.x;
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(x, 0);
+    ctx.lineTo(x, ctx.canvas.height);
+    ctx.strokeStyle = "rgba(0, 0, 0, 0.72)";
+    ctx.lineWidth = isMini ? 4 : 5;
+    ctx.stroke();
+    ctx.strokeStyle = "#22c55e";
+    ctx.lineWidth = isMini ? 2 : 2.5;
+    ctx.setLineDash(isMini ? [] : [8, 4]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.restore();
+
+    if (!isMini) {
+      let handleY = ctx.canvas.height * 0.5;
+      if (layerHasOuter(state.upper) && layerHasOuter(state.lower)) {
+        const uy = toCanvas(state.rope_x, state.upper.y).y;
+        const ly = toCanvas(state.rope_x, state.lower.y).y;
+        handleY = clamp((uy + ly) / 2, 28, ctx.canvas.height - 28);
+      }
+      drawHandle(ctx, x, handleY, "#22c55e", 7);
+      drawBadge(ctx, `绳索 x=${fmt(state.rope_x)}`, x + 10, handleY, "#22c55e");
+    }
+  }
+
+  function renderFrame() {
+    if (!state.data || !state.frameImg) return;
+    const z = state.frameZoom;
+    const ctx = fCtx;
+    ctx.clearRect(0, 0, el.frameCanvas.width, el.frameCanvas.height);
+    ctx.drawImage(state.frameImg, 0, 0, el.frameCanvas.width, el.frameCanvas.height);
+
+    const toCanvas = (mx, my) => {
+      const s = miniToScreen(mx, my);
+      return { x: s.x * z, y: s.y * z };
+    };
+
+    if (el.toggleAnchor.checked) {
+      const pl = { x: state.data.plate.x * z, y: state.data.plate.y * z };
+      const an = { x: state.data.plate.x * z, y: (state.data.plate.y - state.data.options.plate_offset) * z };
+      ctx.save();
+      ctx.strokeStyle = "rgba(34, 211, 238, 0.85)";
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.moveTo(an.x - 24, an.y);
+      ctx.lineTo(an.x + 24, an.y);
+      ctx.moveTo(an.x, an.y - 16);
+      ctx.lineTo(an.x, an.y + 16);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      drawHandle(ctx, an.x, an.y, "#22d3ee", 4);
+      drawHandle(ctx, pl.x, pl.y, "#e879f9", 3.5);
+      drawBadge(ctx, "脚底基准", an.x + 8, an.y - 12, "rgba(34, 211, 238, 0.9)");
+      ctx.restore();
+    }
+
+    drawRopeOverlay(ctx, toCanvas, false);
+    drawLayerOverlay(ctx, state.upper, "上层", "#38bdf8", toCanvas, false);
+    drawLayerOverlay(ctx, state.lower, "下层", "#fb923c", toCanvas, false);
+
+    if (state.drag && (state.drag.kind === "draw_line" || state.drag.kind === "draw_patrol")) {
+      const d = state.drag;
+      const p1 = toCanvas(d.mx1, d.my);
+      const p2 = toCanvas(d.mx2, d.my);
+      ctx.save();
+      ctx.strokeStyle = d.kind === "draw_line" ? "#fde047" : (d.layerKey === "upper" ? "#38bdf8" : "#fb923c");
+      ctx.lineWidth = 3;
+      ctx.setLineDash([6, 4]);
+      ctx.beginPath();
+      ctx.moveTo(p1.x, p1.y);
+      ctx.lineTo(p2.x, p2.y);
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  function renderMinimap() {
+    if (!state.data || !state.miniImg) return;
+    const z = state.miniZoom;
+    const ctx = mCtx;
+    ctx.imageSmoothingEnabled = false;
+    ctx.clearRect(0, 0, el.minimapCanvas.width, el.minimapCanvas.height);
+    ctx.drawImage(state.miniImg, 0, 0, el.minimapCanvas.width, el.minimapCanvas.height);
+
+    const toCanvas = (mx, my) => ({ x: mx * z, y: my * z });
+    drawRopeOverlay(ctx, toCanvas, true);
+    drawLayerOverlay(ctx, state.upper, "上", "#38bdf8", toCanvas, true);
+    drawLayerOverlay(ctx, state.lower, "下", "#fb923c", toCanvas, true);
+
+    // Player yellow dot marker ring for clear visibility.
+    const px = state.data.player.x * z;
+    const py = state.data.player.y * z;
+    ctx.save();
+    ctx.strokeStyle = "#ffffff";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(px, py, 6, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.fillStyle = "#facc15";
+    ctx.beginPath();
+    ctx.arc(px, py, 3, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function renderAll() {
+    renderFrame();
+    renderMinimap();
+  }
+
+  function eventMiniFromFrame(ev) {
+    const rect = el.frameCanvas.getBoundingClientRect();
+    const cx = ev.clientX - rect.left;
+    const cy = ev.clientY - rect.top;
+    const sx = cx / state.frameZoom;
+    const sy = cy / state.frameZoom;
+    const m = screenToMini(sx, sy);
+    return {
+      cx,
+      cy,
+      sx,
+      sy,
+      mx: clampMiniX(m.x),
+      my: clampMiniY(m.y),
+      rawMx: m.x,
+      rawMy: m.y,
+    };
+  }
+
+  function eventMiniFromMinimap(ev) {
+    const rect = el.minimapCanvas.getBoundingClientRect();
+    const cx = ev.clientX - rect.left;
+    const cy = ev.clientY - rect.top;
+    const mx = clampMiniX(cx / state.miniZoom);
+    const my = clampMiniY(cy / state.miniZoom);
+    const s = miniToScreen(mx, my);
+    return { cx, cy, sx: s.x, sy: s.y, mx, my, rawMx: cx / state.miniZoom, rawMy: cy / state.miniZoom };
+  }
+
+  function hitTestFrame(cx, cy) {
+    const z = state.frameZoom;
+    const toC = (mx, my) => {
+      const s = miniToScreen(mx, my);
+      return { x: s.x * z, y: s.y * z };
+    };
+    const r = 11;
+    // Rope check
+    if (Number.isFinite(state.rope_x)) {
+      const rx = toC(state.rope_x, 0).x;
+      if (Math.abs(cx - rx) <= 8) {
+        return { kind: "handle", target: "rope_x" };
+      }
+    }
+    for (const layerKey of ["upper", "lower"]) {
+      const layer = state[layerKey];
+      if (!layerHasOuter(layer)) continue;
+      if (Number.isFinite(layer.patrol_left) && Number.isFinite(layer.patrol_right)) {
+        const pl = toC(layer.patrol_left, layer.y);
+        const pr = toC(layer.patrol_right, layer.y);
+        if (Math.hypot(cx - pl.x, cy - pl.y) <= r) return { kind: "handle", target: "patrol_left", layerKey };
+        if (Math.hypot(cx - pr.x, cy - pr.y) <= r) return { kind: "handle", target: "patrol_right", layerKey };
+      }
+      const p1 = toC(layer.left, layer.y);
+      const p2 = toC(layer.right, layer.y);
+      if (Math.hypot(cx - p1.x, cy - p1.y) <= r) return { kind: "handle", target: "left", layerKey };
+      if (Math.hypot(cx - p2.x, cy - p2.y) <= r) return { kind: "handle", target: "right", layerKey };
+      const minX = Math.min(p1.x, p2.x);
+      const maxX = Math.max(p1.x, p2.x);
+      if (cx >= minX && cx <= maxX && Math.abs(cy - p1.y) <= 8) {
+        return { kind: "handle", target: "y", layerKey };
+      }
+    }
+    return null;
+  }
+
+  function startPointer(ev, source) {
+    if (!state.data || state.finished || state.busy || ev.button !== 0) return;
+    const pos = source === "frame" ? eventMiniFromFrame(ev) : eventMiniFromMinimap(ev);
+    const canvas = source === "frame" ? el.frameCanvas : el.minimapCanvas;
+    canvas.setPointerCapture(ev.pointerId);
+
+    if (state.tool === "adjust") {
+      if (source === "frame") {
+        const hit = hitTestFrame(pos.cx, pos.cy);
+        if (hit) {
+          state.drag = Object.assign({ source, pointerId: ev.pointerId }, hit);
+          return;
+        }
+      } else {
+        // Minimap adjust: grab nearest handle or rope line.
+        const z = state.miniZoom;
+        if (Number.isFinite(state.rope_x) && Math.abs(pos.cx - state.rope_x * z) <= 6) {
+          state.drag = { source, pointerId: ev.pointerId, kind: "handle", target: "rope_x" };
+          return;
+        }
+        for (const layerKey of ["upper", "lower"]) {
+          const layer = state[layerKey];
+          if (!layerHasOuter(layer)) continue;
+          const ly = layer.y * z;
+          if (Math.abs(pos.cy - ly) <= 8) {
+            if (Number.isFinite(layer.patrol_left) && Math.abs(pos.cx - layer.patrol_left * z) <= 7) {
+              state.drag = { source, pointerId: ev.pointerId, kind: "handle", target: "patrol_left", layerKey };
+              return;
+            }
+            if (Number.isFinite(layer.patrol_right) && Math.abs(pos.cx - layer.patrol_right * z) <= 7) {
+              state.drag = { source, pointerId: ev.pointerId, kind: "handle", target: "patrol_right", layerKey };
+              return;
+            }
+            if (Math.abs(pos.cx - layer.left * z) <= 7) {
+              state.drag = { source, pointerId: ev.pointerId, kind: "handle", target: "left", layerKey };
+              return;
+            }
+            if (Math.abs(pos.cx - layer.right * z) <= 7) {
+              state.drag = { source, pointerId: ev.pointerId, kind: "handle", target: "right", layerKey };
+              return;
+            }
+            if (pos.mx >= layer.left && pos.mx <= layer.right) {
+              state.drag = { source, pointerId: ev.pointerId, kind: "handle", target: "y", layerKey };
+              return;
+            }
+          }
+        }
+      }
+      setMessage("微调模式下请直接拖动已有黄线端点、中段、巡航刻度或绿线绳索。", "info");
+      return;
+    }
+
+    if (state.tool === "rope") {
+      state.rope_x = pos.mx;
+      state.drag = { source, pointerId: ev.pointerId, kind: "rope" };
+      syncControls();
+      return;
+    }
+
+    if (state.tool === "upper_line" || state.tool === "lower_line") {
+      const layerKey = state.tool === "upper_line" ? "upper" : "lower";
+      state.drag = {
+        source,
+        pointerId: ev.pointerId,
+        kind: "draw_line",
+        layerKey,
+        mx1: pos.mx,
+        mx2: pos.mx,
+        my: pos.my,
+      };
+      renderAll();
+      return;
+    }
+
+    if (state.tool === "upper_patrol" || state.tool === "lower_patrol") {
+      const layerKey = state.tool === "upper_patrol" ? "upper" : "lower";
+      const layer = state[layerKey];
+      if (!layerHasOuter(layer)) {
+        setMessage(`请先画出${layerKey === "upper" ? "上层" : "下层"}黄线，再拖画巡航范围。`, "err");
+        return;
+      }
+      state.drag = {
+        source,
+        pointerId: ev.pointerId,
+        kind: "draw_patrol",
+        layerKey,
+        mx1: clamp(pos.mx, layer.left + 0.01, layer.right - 0.01),
+        mx2: clamp(pos.mx, layer.left + 0.01, layer.right - 0.01),
+        my: layer.y,
+      };
+      renderAll();
+    }
+  }
+
+  function movePointer(ev, source) {
+    if (!state.data) return;
+    const pos = source === "frame" ? eventMiniFromFrame(ev) : eventMiniFromMinimap(ev);
+    el.cursorReadout.textContent = `屏幕 (${Math.round(pos.sx)}, ${Math.round(pos.sy)}) → 小地图 (${fmt(pos.rawMx)}, ${fmt(pos.rawMy)})`;
+
+    if (!state.drag || state.drag.source !== source || state.drag.pointerId !== ev.pointerId) return;
+    const d = state.drag;
+
+    if (d.kind === "rope") {
+      state.rope_x = pos.mx;
+      syncControls();
+      return;
+    }
+
+    if (d.kind === "draw_line") {
+      d.mx2 = pos.mx;
+      renderAll();
+      return;
+    }
+
+    if (d.kind === "draw_patrol") {
+      const layer = state[d.layerKey];
+      d.mx2 = clamp(pos.mx, layer.left + 0.01, layer.right - 0.01);
+      renderAll();
+      return;
+    }
+
+    if (d.kind === "handle") {
+      if (d.target === "rope_x") {
+        state.rope_x = pos.mx;
+      } else {
+        const layer = state[d.layerKey];
+        if (d.target === "left") {
+          layer.left = round2(clamp(pos.mx, 0, layer.right - 0.2));
+          if (!layer.innerCustom) {
+            applyAutoInner(layer);
+          } else if (layer.patrol_left <= layer.left) {
+            layer.patrol_left = round2(Math.min(layer.patrol_right - 0.05, layer.left + 0.05));
+          }
+        } else if (d.target === "right") {
+          layer.right = round2(clamp(pos.mx, layer.left + 0.2, state.data.minimap_width));
+          if (!layer.innerCustom) {
+            applyAutoInner(layer);
+          } else if (layer.patrol_right >= layer.right) {
+            layer.patrol_right = round2(Math.max(layer.patrol_left + 0.05, layer.right - 0.05));
+          }
+        } else if (d.target === "y") {
+          layer.y = pos.my;
+        } else if (d.target === "patrol_left") {
+          layer.patrol_left = round2(clamp(pos.mx, layer.left + 0.05, layer.patrol_right - 0.05));
+          layer.innerCustom = true;
+        } else if (d.target === "patrol_right") {
+          layer.patrol_right = round2(clamp(pos.mx, layer.patrol_left + 0.05, layer.right - 0.05));
+          layer.innerCustom = true;
+        }
+      }
+      syncControls();
+    }
+  }
+
+  function endPointer(ev, source) {
+    if (!state.drag || state.drag.source !== source || state.drag.pointerId !== ev.pointerId) return;
+    const d = state.drag;
+    state.drag = null;
+
+    if (d.kind === "draw_line") {
+      const left = round2(Math.min(d.mx1, d.mx2));
+      const right = round2(Math.max(d.mx1, d.mx2));
+      if (right - left < 0.5) {
+        setMessage("拖动距离过短，请横向拖动至少一小段画出水平黄线。", "err");
+        renderAll();
+        return;
+      }
+      const layer = state[d.layerKey];
+      layer.left = left;
+      layer.right = right;
+      layer.y = round2(d.my);
+      layer.innerCustom = false;
+      applyAutoInner(layer, true);
+      if (d.layerKey === "upper") {
+        if (!layerHasOuter(state.lower)) {
+          setTool("lower_line");
+          setMessage(`已画上层黄线 [${fmt(left)}, ${fmt(right)}] (y=${fmt(layer.y)})，自动内缩完毕。接下来请画下层黄线。`, "ok");
+        } else {
+          setMessage(`已更新上层黄线 [${fmt(left)}, ${fmt(right)}] (y=${fmt(layer.y)})。`, "ok");
+        }
+      } else {
+        if (!Number.isFinite(state.rope_x)) {
+          setTool("rope");
+          setMessage(`已画下层黄线 [${fmt(left)}, ${fmt(right)}] (y=${fmt(layer.y)})，自动内缩完毕。接下来请点选绿色连接绳索。`, "ok");
+        } else {
+          setMessage(`已更新下层黄线 [${fmt(left)}, ${fmt(right)}] (y=${fmt(layer.y)})。`, "ok");
+        }
+      }
+      syncControls();
+      return;
+    }
+
+    if (d.kind === "draw_patrol") {
+      const layer = state[d.layerKey];
+      const pl = round2(Math.min(d.mx1, d.mx2));
+      const pr = round2(Math.max(d.mx1, d.mx2));
+      if (pl <= layer.left || pr >= layer.right || pr <= pl + 0.05) {
+        setMessage("巡航范围必须严格位于黄线平台左右边界之内。", "err");
+        renderAll();
+        return;
+      }
+      layer.patrol_left = pl;
+      layer.patrol_right = pr;
+      layer.innerCustom = true;
+      setMessage(`已更新${d.layerKey === "upper" ? "上层" : "下层"}巡航范围 [${fmt(pl)}, ${fmt(pr)}]。`, "ok");
+      syncControls();
+      return;
+    }
+
+    syncControls();
+  }
+
+  function bindCanvas(canvas, source) {
+    canvas.addEventListener("pointerdown", (ev) => startPointer(ev, source));
+    canvas.addEventListener("pointermove", (ev) => movePointer(ev, source));
+    canvas.addEventListener("pointerup", (ev) => endPointer(ev, source));
+    canvas.addEventListener("pointercancel", (ev) => endPointer(ev, source));
+  }
+
+  bindCanvas(el.frameCanvas, "frame");
+  bindCanvas(el.minimapCanvas, "minimap");
+
+  el.toolButtons.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (state.finished) return;
+      setTool(btn.dataset.tool);
+    });
+  });
+
+  el.fitBtn.addEventListener("click", fitFrameZoom);
+  el.zoomOutBtn.addEventListener("click", () => applyFrameZoom(state.frameZoom - 0.15));
+  el.zoomInBtn.addEventListener("click", () => applyFrameZoom(state.frameZoom + 0.15));
+  el.miniZoomSelect.addEventListener("change", applyMiniZoom);
+  el.toggleAnchor.addEventListener("change", renderFrame);
+  el.toggleBand.addEventListener("change", renderFrame);
+
+  function bindNum(node, setter) {
+    node.addEventListener("input", () => {
+      const txt = node.value.trim();
+      const v = txt === "" ? NaN : Number(txt);
+      setter(Number.isFinite(v) ? v : null);
+      if (state.data) {
+        el.upperSummary.textContent = summarizeLayer(state.upper, "上层");
+        el.lowerSummary.textContent = summarizeLayer(state.lower, "下层");
+        renderAll();
+      }
+    });
+  }
+
+  function bindLayerInputs(layerKey, nodes) {
+    bindNum(nodes.left, (v) => {
+      state[layerKey].left = v;
+      if (Number.isFinite(v) && Number.isFinite(state[layerKey].right) && !state[layerKey].innerCustom) {
+        applyAutoInner(state[layerKey]);
+        syncInput(nodes.patrolLeft, state[layerKey].patrol_left);
+        syncInput(nodes.patrolRight, state[layerKey].patrol_right);
+      }
+    });
+    bindNum(nodes.right, (v) => {
+      state[layerKey].right = v;
+      if (Number.isFinite(v) && Number.isFinite(state[layerKey].left) && !state[layerKey].innerCustom) {
+        applyAutoInner(state[layerKey]);
+        syncInput(nodes.patrolLeft, state[layerKey].patrol_left);
+        syncInput(nodes.patrolRight, state[layerKey].patrol_right);
+      }
+    });
+    bindNum(nodes.y, (v) => { state[layerKey].y = v; });
+    bindNum(nodes.patrolLeft, (v) => {
+      state[layerKey].patrol_left = v;
+      state[layerKey].innerCustom = true;
+    });
+    bindNum(nodes.patrolRight, (v) => {
+      state[layerKey].patrol_right = v;
+      state[layerKey].innerCustom = true;
+    });
+    bindNum(nodes.heightTol, (v) => { state[layerKey].height_tolerance = v; });
+    bindNum(nodes.tol, (v) => { state[layerKey].tolerance = v; });
+  }
+
+  bindLayerInputs("upper", {
+    left: el.uLeft, right: el.uRight, y: el.uY,
+    patrolLeft: el.uPatrolLeft, patrolRight: el.uPatrolRight,
+    heightTol: el.uHeightTol, tol: el.uTol,
+  });
+  bindLayerInputs("lower", {
+    left: el.lLeft, right: el.lRight, y: el.lY,
+    patrolLeft: el.lPatrolLeft, patrolRight: el.lPatrolRight,
+    heightTol: el.lHeightTol, tol: el.lTol,
+  });
+  bindNum(el.ropeX, (v) => { state.rope_x = v; });
+
+  el.upperAutoBtn.addEventListener("click", () => {
+    if (!state.data || state.finished) return;
+    if (!layerHasOuter(state.upper)) {
+      setMessage("请先设置上层左右边界与高度。", "err");
+      return;
+    }
+    applyAutoInner(state.upper, true);
+    syncControls();
+    setMessage("已按默认游戏像素内缩重新计算上层巡航范围。", "info");
+  });
+
+  el.lowerAutoBtn.addEventListener("click", () => {
+    if (!state.data || state.finished) return;
+    if (!layerHasOuter(state.lower)) {
+      setMessage("请先设置下层左右边界与高度。", "err");
+      return;
+    }
+    applyAutoInner(state.lower, true);
+    syncControls();
+    setMessage("已按默认游戏像素内缩重新计算下层巡航范围。", "info");
+  });
+
+  el.lowerSnapYBtn.addEventListener("click", () => {
+    if (!state.data || state.finished) return;
+    state.lower.y = round2(state.data.player.y);
+    syncControls();
+    setMessage(`已将下层高度对齐当前黄点 y=${fmt(state.lower.y)}。`, "info");
+  });
+
+  el.ropeMinusBtn.addEventListener("click", () => {
+    if (!state.data || state.finished) return;
+    const base = Number.isFinite(state.rope_x) ? state.rope_x : state.data.player.x;
+    state.rope_x = clampMiniX(base - 0.5);
+    syncControls();
+  });
+
+  el.ropePlusBtn.addEventListener("click", () => {
+    if (!state.data || state.finished) return;
+    const base = Number.isFinite(state.rope_x) ? state.rope_x : state.data.player.x;
+    state.rope_x = clampMiniX(base + 0.5);
+    syncControls();
+  });
+
+  el.resetBtn.addEventListener("click", () => {
+    if (!state.baseline || state.finished) return;
+    state.upper = cloneLayer(state.baseline.upper);
+    state.lower = cloneLayer(state.baseline.lower);
+    state.rope_x = state.baseline.rope_x;
+    syncControls();
+    setMessage("已重置为打开页面时的初始状态。", "info");
+  });
+
+  function validateLayerLocal(layer, label) {
+    const mw = state.data.minimap_width;
+    const mh = state.data.minimap_height;
+    if (!layerComplete(layer)) return `${label}仍有未填写的字段。`;
+    if (layer.left < 0 || layer.right > mw) return `${label}左右边界超出小地图宽度 [0, ${mw}]。`;
+    if (layer.left >= layer.right) return `${label}左边界必须小于右边界。`;
+    if (layer.y < 0 || layer.y > mh) return `${label}高度 y 超出小地图高度 [0, ${mh}]。`;
+    if (!(layer.patrol_left > layer.left && layer.patrol_left < layer.patrol_right && layer.patrol_right < layer.right)) {
+      return `${label}巡航范围必须严格位于平台左右边界内。`;
+    }
+    if (layer.height_tolerance < 0) return `${label}高度容差不能小于 0。`;
+    if (layer.tolerance < 0) return `${label}水平容差不能小于 0。`;
+    return "";
+  }
+
+  function buildPayload() {
+    const toLayer = (l) => ({
+      left: Number(l.left),
+      right: Number(l.right),
+      y: Number(l.y),
+      patrol_left: Number(l.patrol_left),
+      patrol_right: Number(l.patrol_right),
+      height_tolerance: Number(l.height_tolerance),
+      tolerance: Number(l.tolerance),
+    });
+    return {
+      upper: toLayer(state.upper),
+      lower: toLayer(state.lower),
+      rope_x: Number(state.rope_x),
+    };
+  }
+
+  function localValidationError() {
+    const ue = validateLayerLocal(state.upper, "上层");
+    if (ue) return ue;
+    const le = validateLayerLocal(state.lower, "下层");
+    if (le) return le;
+    if (state.upper.y >= state.lower.y) {
+      return "上层高度 y 必须小于下层高度 y（小地图 Y 轴向下）。";
+    }
+    if (!Number.isFinite(state.rope_x) || state.rope_x < 0 || state.rope_x > state.data.minimap_width) {
+      return `绳索 rope_x 必须在 [0, ${state.data.minimap_width}] 范围内。`;
+    }
+    return "";
+  }
+
+  async function doSave() {
+    if (!state.data || state.finished || state.busy) return;
+    const err = localValidationError();
+    if (err) {
+      setMessage(err, "err");
+      return;
+    }
+    state.busy = true;
+    el.saveBtn.disabled = true;
+    setMessage("正在校验并保存…", "info");
+    try {
+      const resp = await fetch("/api/save", {
+        method: "POST",
+        headers: apiHeaders(),
+        body: JSON.stringify(buildPayload()),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data.ok) {
+        state.busy = false;
+        el.saveBtn.disabled = false;
+        setMessage(data.error || `保存失败 (HTTP ${resp.status})`, "err");
+        return;
+      }
+      const p = data.payload;
+      setFinished(
+        "已保存",
+        `已保存：上层 y=${fmt(p.upper.y)} [${fmt(p.upper.left)}, ${fmt(p.upper.right)}]，下层 y=${fmt(p.lower.y)} [${fmt(p.lower.left)}, ${fmt(p.lower.right)}]，绳索 x=${fmt(p.rope_x)}。可以关闭此标签页。`,
+        "ok",
+      );
+    } catch (e) {
+      state.busy = false;
+      el.saveBtn.disabled = false;
+      setMessage("保存请求失败：" + String(e && e.message ? e.message : e), "err");
+    }
+  }
+
+  async function doCancel() {
+    if (state.finished || state.busy) return;
+    state.busy = true;
+    try {
+      await fetch("/api/cancel", {
+        method: "POST",
+        headers: apiHeaders(),
+        body: "{}",
+      });
+    } catch (_) {}
+    setFinished("已取消", "已取消标注，未保存修改。可以关闭此标签页。", "info");
+  }
+
+  el.saveBtn.addEventListener("click", doSave);
+  el.cancelBtn.addEventListener("click", doCancel);
+
+  window.addEventListener("keydown", (ev) => {
+    if (state.finished) return;
+    if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "s") {
+      ev.preventDefault();
+      doSave();
+      return;
+    }
+    if (ev.key === "Escape") {
+      ev.preventDefault();
+      doCancel();
+      return;
+    }
+    if (ev.target && ev.target.tagName === "INPUT") return;
+    const keyMap = {
+      "1": "upper_line",
+      "2": "upper_patrol",
+      "3": "lower_line",
+      "4": "lower_patrol",
+      "5": "rope",
+      "6": "adjust",
+    };
+    if (keyMap[ev.key]) {
+      setTool(keyMap[ev.key]);
+    }
+  });
+
+  window.addEventListener("pagehide", () => {
+    if (state.finished || !TOKEN) return;
+    try {
+      fetch("/api/close", {
+        method: "POST",
+        headers: apiHeaders(),
+        body: JSON.stringify({ grace: true }),
+        keepalive: true,
+      });
+    } catch (_) {}
+  });
+
+  function loadImage(src) {
+    return new Promise((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => resolve(img);
+      img.onerror = () => reject(new Error("图像解码失败"));
+      img.src = src;
+    });
+  }
+
+  async function bootstrap() {
+    if (!TOKEN) {
+      setFinished("令牌缺失", "缺少访问令牌，请通过启动工具打开本页面。", "err");
+      return;
+    }
+    try {
+      const resp = await fetch("/api/state", {
+        method: "GET",
+        headers: { [TOKEN_HEADER]: TOKEN },
+        cache: "no-store",
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data.ok) {
+        setFinished("加载失败", data.error || `无法加载采样 (HTTP ${resp.status})`, "err");
+        return;
+      }
+      state.data = data;
+      el.metaFrame.textContent = `${data.frame_width}×${data.frame_height}`;
+      el.metaMini.textContent = `${data.minimap_width}×${data.minimap_height}`;
+      el.metaPlayer.textContent = `(${fmt(data.player.x)}, ${fmt(data.player.y)})`;
+      el.metaPlate.textContent = `(${fmt(data.plate.x)}, ${fmt(data.plate.y)})`;
+      el.metaScale.textContent = `${fmt(data.options.pixels_per_minimap_px)} px/格`;
+      el.metaInset.textContent = `${fmt(data.options.patrol_inset_px)} px`;
+
+      const defHTol = data.options.same_layer_y_px;
+      const defTol = data.options.default_tolerance_px;
+      if (data.previous) {
+        state.upper = Object.assign({}, data.previous.upper, { innerCustom: true });
+        state.lower = Object.assign({}, data.previous.lower, { innerCustom: true });
+        state.rope_x = data.previous.rope_x;
+        el.statusBadge.textContent = "已预填上次标注";
+        el.statusBadge.className = "badge loaded";
+        setTool("adjust");
+        setMessage("已加载上次标注，可直接在画面拖动微调或修改右侧小地图数值后保存。", "info");
+      } else {
+        state.upper = emptyLayer(defHTol, defTol);
+        state.lower = emptyLayer(defHTol, defTol);
+        state.rope_x = null;
+        el.statusBadge.textContent = "新建配对标注";
+        el.statusBadge.className = "badge fresh";
+        setTool("upper_line");
+      }
+
+      state.baseline = {
+        upper: cloneLayer(state.upper),
+        lower: cloneLayer(state.lower),
+        rope_x: state.rope_x,
+      };
+
+      const [fImg, mImg] = await Promise.all([
+        loadImage(data.frame_data_url),
+        loadImage(data.minimap_data_url),
+      ]);
+      state.frameImg = fImg;
+      state.miniImg = mImg;
+      fitFrameZoom();
+      applyMiniZoom();
+      syncControls();
+    } catch (e) {
+      setFinished("连接失败", "无法连接本地标注服务：" + String(e && e.message ? e.message : e), "err");
+    }
+  }
+
+  window.addEventListener("resize", () => {
+    if (!state.data) return;
+    if (el.miniZoomSelect.value === "fit") applyMiniZoom();
+  });
+
+  bootstrap();
+})();
+</script>
+</body>
+</html>

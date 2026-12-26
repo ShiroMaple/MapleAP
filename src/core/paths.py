@@ -3,12 +3,10 @@ Unified frozen-safe and portable resource / writable runtime path resolution.
 
 Design rules:
 - Inside a PyInstaller frozen executable (`sys.frozen`):
-  * Readable bundled defaults (`config/config_default.yaml`, `config/profiles/`,
-    `resources/i18n/`, `resources/command_books/`, icons) prefer an adjacent override
-    beside the executable (`get_runtime_root()`) first and fall back transparently to
-    `sys._MEIPASS` (`get_bundle_root()`).
-  * Writable files (`config/config_user.yaml`, `logs/buff_timer.log`) always resolve to
-    the portable directory beside the executable so user edits persist across launches.
+  * Readable defaults prefer overrides in `get_runtime_root()` and fall back to
+    the bundled copies in `get_bundle_root()`.
+  * Writable files use the portable directory beside the executable or, for a
+    macOS app bundle, the user's Application Support directory.
 - In source/pytest execution (`not sys.frozen`), relative paths preserve exact CWD
   semantics while also falling back to repository root if launched from another directory.
 """
@@ -16,6 +14,7 @@ Design rules:
 from __future__ import annotations
 
 import os
+from pathlib import Path
 import sys
 from typing import List
 
@@ -26,9 +25,16 @@ def is_frozen() -> bool:
 
 
 def get_runtime_root() -> str:
-    """Return the portable application root directory (executable dir when frozen)."""
+    """Return the application directory for persistent files and overrides."""
     if is_frozen():
-        return os.path.dirname(os.path.abspath(sys.executable))
+        executable_dir = os.path.dirname(os.path.abspath(sys.executable))
+        if sys.platform == "darwin":
+            contents_dir = os.path.dirname(executable_dir)
+            app_dir = os.path.dirname(contents_dir)
+            if os.path.basename(contents_dir) == "Contents" and app_dir.endswith(".app"):
+                support_dir = os.environ.get("MSAP_MAC_APP_SUPPORT_DIR", "~/Library/Application Support/MSAP")
+                return os.path.abspath(os.path.expanduser(support_dir))
+        return executable_dir
     return os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 
 
@@ -39,10 +45,48 @@ def get_bundle_root() -> str:
     return get_runtime_root()
 
 
+def get_assets_root(project_root=None) -> str:
+    """Resolve the game assets separately from the executable and its code.
+
+    A pinned directory never falls through to another installation.
+    """
+    override = os.environ.get("MSAP_ASSETS_DIR")
+    if override:
+        location = Path(override).expanduser()
+        if not location.is_absolute():
+            raise ValueError("MSAP_ASSETS_DIR must be an absolute assets directory")
+        return str(location.resolve())
+    if not is_frozen():
+        return str(Path(project_root or get_runtime_root()) / "assets")
+    runtime = Path(get_runtime_root()) / "assets"
+    if sys.platform == "darwin":
+        app = Path(sys.executable).absolute().parents[2]
+        if app.suffix == ".app":
+            portable = app.parent / "assets"
+            if portable.is_dir() or not runtime.is_dir():
+                return str(portable)
+    return str(runtime)
+
+
+def asset_path(path, *, project_root=None) -> Path:
+    """Map an assets/... reference to a standalone pack. Preserve explicit test paths."""
+    ref = Path(path).expanduser()
+    if ref.is_absolute():
+        return ref
+    if ref.parts and ref.parts[0] == "assets":
+        if ".." in ref.parts:
+            raise ValueError("Invalid asset path")
+        return Path(get_assets_root(project_root)).joinpath(*ref.parts[1:])
+    return Path(project_root or get_bundle_root()) / ref
+
+
 def resolve_resource_path(path: str) -> str:
     """Resolve a relative read-only config/resource file path safely in source or frozen builds."""
     if not path or os.path.isabs(path):
         return path
+
+    if Path(path).parts[:1] == ("assets",):
+        return str(asset_path(path))
 
     runtime_candidate = os.path.normpath(os.path.join(get_runtime_root(), path))
     bundle_candidate = os.path.normpath(os.path.join(get_bundle_root(), path))
@@ -65,6 +109,9 @@ def resolve_resource_dirs(rel_dir: str) -> List[str]:
     Deduplicates resolved absolute paths while preserving order.
     """
     candidates: List[str] = []
+    if Path(rel_dir).parts[:1] == ("assets",):
+        root = asset_path(rel_dir)
+        return [str(root)] if root.is_dir() else []
     if os.path.isabs(rel_dir):
         candidates.append(os.path.normpath(rel_dir))
     elif is_frozen():
@@ -88,7 +135,7 @@ def resolve_resource_dirs(rel_dir: str) -> List[str]:
 def resolve_writable_path(path: str) -> str:
     """
     Resolve a writable file path.
-    In frozen portable mode, relative paths always bind beside the executable rather than CWD or `_MEIPASS`.
+    In frozen mode, relative paths resolve under the persistent runtime root.
     """
     if not path or os.path.isabs(path):
         return path
@@ -100,7 +147,7 @@ def resolve_writable_path(path: str) -> str:
 def resolve_writable_from_path(path: str) -> str:
     """
     Map an existing file/dir path (possibly located inside read-only `_MEIPASS`)
-    to a persistent writable location beside the frozen executable.
+    to its equivalent under the persistent runtime root.
     """
     if not path:
         return path

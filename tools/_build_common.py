@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import glob
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -15,6 +16,7 @@ from typing import Dict, Iterable, List, Sequence, Tuple
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 PACKAGING_DIR = os.path.join(PROJECT_ROOT, "packaging")
 RELEASE_DIR = os.path.join(PROJECT_ROOT, "release")
+_IGNORED_DATA_FILENAMES = frozenset({".DS_Store", "Thumbs.db", "ehthumbs.db", "desktop.ini"})
 
 
 def collect_command_book_hiddenimports() -> List[str]:
@@ -42,7 +44,7 @@ def collect_directory_datas(rel_dir: str, ignore_names: Sequence[str] = ("__pyca
     for root, dirs, files in os.walk(base_dir):
         dirs[:] = sorted(d for d in dirs if d not in ignore_set)
         for fname in sorted(files):
-            if fname.endswith((".pyc", ".pyo", ".tmp")):
+            if fname in _IGNORED_DATA_FILENAMES or fname.endswith((".pyc", ".pyo", ".tmp")):
                 continue
             abs_file = os.path.join(root, fname).replace("\\", "/")
             rel_sub = os.path.relpath(root, PROJECT_ROOT).replace("\\", "/")
@@ -163,7 +165,12 @@ def inspect_pe_executable(
     with open(exe_path, "rb") as f:
         raw_bytes = f.read()
 
-    has_uac_manifest = b"requireAdministrator" in raw_bytes
+    has_uac_manifest = bool(
+        re.search(
+            rb'<requestedExecutionLevel\b[^>]*\blevel=["\']requireAdministrator["\']',
+            raw_bytes,
+        )
+    )
 
     from PyInstaller.archive.readers import CArchiveReader
 

@@ -1,0 +1,1678 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <link rel="icon" href="data:,">
+  <title>单平台巡航边界标定</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0f141b;
+      --panel: #171e28;
+      --panel-2: #1e2734;
+      --border: #2c3849;
+      --text: #e6edf6;
+      --muted: #9aa7b8;
+      --left: #22d3ee;
+      --right: #fb923c;
+      --patrol-left: #34d399;
+      --patrol-right: #f472b6;
+      --player: #facc15;
+      --tol: #f59e0b;
+      --height: #38bdf8;
+      --turn: #7dd3fc;
+      --ok: #34d399;
+      --err: #f87171;
+      --accent: #3b82f6;
+    }
+
+    * { box-sizing: border-box; }
+
+    html, body {
+      margin: 0;
+      height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", sans-serif;
+      font-size: 13px;
+      line-height: 1.45;
+    }
+
+    .app {
+      min-height: 100%;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .topbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 16px;
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .title-group {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    h1 {
+      margin: 0;
+      font-size: 16px;
+      font-weight: 600;
+      letter-spacing: 0.2px;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 8px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--panel-2);
+      color: var(--muted);
+      font-size: 12px;
+    }
+
+    .badge.loaded { border-color: rgba(52, 211, 153, 0.45); color: var(--ok); }
+    .badge.fresh { border-color: rgba(250, 204, 21, 0.45); color: var(--player); }
+    .badge.done { border-color: rgba(59, 130, 246, 0.55); color: #93c5fd; }
+
+    .meta-strip {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 14px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    .meta-strip strong {
+      color: var(--text);
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .workspace {
+      flex: 1;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 340px;
+      min-height: 0;
+    }
+
+    @media (max-width: 900px) {
+      .workspace {
+        grid-template-columns: 1fr;
+      }
+      .sidebar {
+        border-left: none;
+        border-top: 1px solid var(--border);
+      }
+    }
+
+    .stage-col {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      min-height: 460px;
+    }
+
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+      padding: 8px 14px;
+      background: #131a23;
+      border-bottom: 1px solid var(--border);
+      font-size: 12px;
+    }
+
+    .toolbar-group {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .toolbar-sep {
+      width: 1px;
+      height: 18px;
+      background: var(--border);
+    }
+
+    .seg {
+      display: inline-flex;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      overflow: hidden;
+      background: var(--panel);
+    }
+
+    .seg button {
+      border: none;
+      border-right: 1px solid var(--border);
+      border-radius: 0;
+      background: transparent;
+      color: var(--muted);
+      padding: 4px 10px;
+      font-size: 12px;
+      cursor: pointer;
+    }
+
+    .seg button:last-child { border-right: none; }
+    .seg button.active { background: var(--accent); color: #fff; font-weight: 600; }
+    .seg button:hover:not(.active):not(:disabled) { background: var(--panel-2); color: var(--text); }
+
+    button, select, input[type="number"] {
+      font: inherit;
+      font-size: 12px;
+      color: var(--text);
+    }
+
+    .btn {
+      padding: 5px 10px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--panel-2);
+      cursor: pointer;
+      white-space: nowrap;
+    }
+
+    .btn:hover:not(:disabled) { border-color: #4b5d76; background: #263242; }
+    .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+
+    .btn-primary {
+      background: var(--accent);
+      border-color: #2563eb;
+      color: #fff;
+      font-weight: 600;
+    }
+    .btn-primary:hover:not(:disabled) { background: #2563eb; border-color: #1d4ed8; }
+
+    .btn-danger {
+      background: rgba(248, 113, 113, 0.12);
+      border-color: rgba(248, 113, 113, 0.4);
+      color: #fecaca;
+    }
+    .btn-danger:hover:not(:disabled) { background: rgba(248, 113, 113, 0.22); }
+
+    select {
+      padding: 4px 6px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--panel-2);
+    }
+
+    .toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      color: var(--muted);
+      cursor: pointer;
+      user-select: none;
+    }
+
+    .canvas-scroll {
+      flex: 1;
+      overflow: auto;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      background:
+        linear-gradient(45deg, #111720 25%, transparent 25%),
+        linear-gradient(-45deg, #111720 25%, transparent 25%),
+        linear-gradient(45deg, transparent 75%, #111720 75%),
+        linear-gradient(-45deg, transparent 75%, #111720 75%);
+      background-size: 20px 20px;
+      background-position: 0 0, 0 10px, 10px -10px, -10px 0;
+      background-color: #0b1016;
+    }
+
+    .canvas-frame {
+      position: relative;
+      display: inline-block;
+      line-height: 0;
+      border: 1px solid #3c4c63;
+      box-shadow: 0 12px 36px rgba(0, 0, 0, 0.55);
+      background: #000;
+    }
+
+    #minimapCanvas {
+      display: block;
+      image-rendering: pixelated;
+      image-rendering: crisp-edges;
+      touch-action: none;
+      cursor: crosshair;
+    }
+
+    .statusbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 6px 14px;
+      background: #131a23;
+      border-top: 1px solid var(--border);
+      font-size: 12px;
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .sidebar {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      padding: 14px;
+      background: var(--panel);
+      border-left: 1px solid var(--border);
+      overflow-y: auto;
+    }
+
+    .card {
+      padding: 12px;
+      border-radius: 8px;
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+    }
+
+    .card h2 {
+      margin: 0 0 8px 0;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--text);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .card-sub {
+      font-size: 12px;
+      font-weight: 400;
+      color: var(--muted);
+    }
+
+    .btn-sm {
+      padding: 2px 8px;
+      font-size: 12px;
+    }
+
+    input[type="range"].range-height {
+      accent-color: var(--height);
+    }
+
+    .field {
+      margin-bottom: 10px;
+    }
+
+    .field:last-child { margin-bottom: 0; }
+
+    .field label {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 4px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    .dot-swatch {
+      display: inline-block;
+      width: 9px;
+      height: 9px;
+      border-radius: 2px;
+      margin-right: 6px;
+      vertical-align: middle;
+    }
+
+    .nudge-row {
+      display: grid;
+      grid-template-columns: auto auto minmax(0, 1fr) auto auto;
+      gap: 4px;
+      align-items: center;
+    }
+
+    .nudge-row .btn {
+      padding: 4px 7px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    input[type="number"] {
+      width: 100%;
+      padding: 5px 8px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: #10161f;
+      text-align: center;
+      font-variant-numeric: tabular-nums;
+    }
+
+    input[type="number"]:focus {
+      outline: none;
+      border-color: var(--accent);
+    }
+
+    input[type="range"] {
+      width: 100%;
+      margin-top: 6px;
+      accent-color: var(--tol);
+    }
+
+    .kv-grid {
+      display: grid;
+      grid-template-columns: auto 1fr;
+      gap: 5px 10px;
+      font-size: 12px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .kv-grid .k { color: var(--muted); }
+    .kv-grid .v { text-align: right; color: var(--text); font-weight: 500; }
+
+    .legend {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 6px 10px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    .legend-item {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .hint-list {
+      margin: 0;
+      padding-left: 16px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    .hint-list li { margin-bottom: 3px; }
+
+    .message {
+      padding: 8px 10px;
+      border-radius: 6px;
+      font-size: 12px;
+      border: 1px solid transparent;
+      word-break: break-word;
+    }
+
+    .message.ok {
+      background: rgba(52, 211, 153, 0.12);
+      border-color: rgba(52, 211, 153, 0.4);
+      color: #a7f3d0;
+    }
+
+    .message.err {
+      background: rgba(248, 113, 113, 0.12);
+      border-color: rgba(248, 113, 113, 0.45);
+      color: #fecaca;
+    }
+
+    .message.info {
+      background: rgba(59, 130, 246, 0.12);
+      border-color: rgba(59, 130, 246, 0.4);
+      color: #bfdbfe;
+    }
+
+    @media (min-width: 901px) and (min-height: 560px) {
+      .app { height: 100vh; }
+      .workspace { grid-template-rows: minmax(0, 1fr); }
+      .sidebar > * { flex-shrink: 0; }
+      .canvas-frame { margin: auto; flex-shrink: 0; }
+      .canvas-scroll { align-items: flex-start; justify-content: flex-start; }
+    }
+
+    .actions {
+      position: sticky;
+      bottom: 0;
+      padding: 8px 0;
+      background: var(--panel);
+      display: grid;
+      grid-template-columns: 1fr 1fr 1.2fr;
+      gap: 8px;
+    }
+
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+<div class="app">
+  <header class="topbar">
+    <div class="title-group">
+      <h1>单平台巡航边界标定</h1>
+      <span id="statusBadge" class="badge fresh">加载中…</span>
+    </div>
+    <div class="meta-strip">
+      <span>配置: <strong id="metaProfile">-</strong></span>
+      <span>角色: <strong id="metaCharacter">-</strong></span>
+      <span>小地图尺寸: <strong id="metaSize">-</strong></span>
+      <span>黄点中心: <strong id="metaPlayer">-</strong></span>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <section class="stage-col">
+      <div class="toolbar">
+        <div class="toolbar-group">
+          <span>点击模式</span>
+          <div class="seg" role="group" aria-label="点击模式">
+            <button type="button" data-mode="auto" class="active">智能/拖动</button>
+            <button type="button" data-mode="left">外左</button>
+            <button type="button" data-mode="right">外右</button>
+            <button type="button" data-mode="patrol_left">内左</button>
+            <button type="button" data-mode="patrol_right">内右</button>
+          </div>
+        </div>
+
+        <span class="toolbar-sep"></span>
+
+        <div class="toolbar-group">
+          <span>缩放</span>
+          <button type="button" id="zoomOutBtn" class="btn" title="缩小 (-)">-</button>
+          <select id="zoomSelect" aria-label="缩放倍率">
+            <option value="2">2×</option>
+            <option value="3">3×</option>
+            <option value="4">4×</option>
+            <option value="5">5×</option>
+            <option value="6" selected>6×</option>
+            <option value="8">8×</option>
+            <option value="10">10×</option>
+            <option value="12">12×</option>
+            <option value="16">16×</option>
+          </select>
+          <button type="button" id="zoomInBtn" class="btn" title="放大 (+)">+</button>
+          <button type="button" id="zoomFitBtn" class="btn">适应</button>
+        </div>
+
+        <span class="toolbar-sep"></span>
+
+        <label class="toggle">
+          <input type="checkbox" id="toggleGrid" checked>
+          像素网格
+        </label>
+        <label class="toggle">
+          <input type="checkbox" id="togglePreview" checked>
+          阈值预览
+        </label>
+        <label class="toggle">
+          <input type="checkbox" id="toggleSnap" checked>
+          0.5px 吸附
+        </label>
+      </div>
+
+      <div id="canvasScroll" class="canvas-scroll">
+        <div class="canvas-frame">
+          <canvas id="minimapCanvas" width="320" height="320"></canvas>
+        </div>
+      </div>
+
+      <div class="statusbar">
+        <span id="hoverReadout">鼠标悬停查看原生像素坐标（拖动外圈青/橙菱形或内圈绿/粉圆点）</span>
+        <span id="coordReadout">原生坐标 · 未就绪</span>
+      </div>
+    </section>
+
+    <aside class="sidebar">
+      <div id="msgBox" class="message info">正在读取小地图采样…</div>
+
+      <div class="card">
+        <h2>
+          <span>外边界（物理平台）</span>
+          <span class="card-sub">起点在外圈内即可</span>
+        </h2>
+
+        <div class="field">
+          <label for="inputLeft">
+            <span><span class="dot-swatch" style="background: var(--left);"></span>外左 Left</span>
+            <span id="leftRangeHint">0 – 0</span>
+          </label>
+          <div class="nudge-row">
+            <button type="button" class="btn" data-nudge="left:-1">-1</button>
+            <button type="button" class="btn" data-nudge="left:-0.5">-0.5</button>
+            <input type="number" id="inputLeft" step="0.1" min="0">
+            <button type="button" class="btn" data-nudge="left:0.5">+0.5</button>
+            <button type="button" class="btn" data-nudge="left:1">+1</button>
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="inputRight">
+            <span><span class="dot-swatch" style="background: var(--right);"></span>外右 Right</span>
+            <span id="rightRangeHint">0 – 0</span>
+          </label>
+          <div class="nudge-row">
+            <button type="button" class="btn" data-nudge="right:-1">-1</button>
+            <button type="button" class="btn" data-nudge="right:-0.5">-0.5</button>
+            <input type="number" id="inputRight" step="0.1" min="0">
+            <button type="button" class="btn" data-nudge="right:0.5">+0.5</button>
+            <button type="button" class="btn" data-nudge="right:1">+1</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>
+          <span>内圈巡航边界 <span id="innerModeBadge" class="badge fresh">跟随默认</span></span>
+          <button type="button" id="restoreDefaultBtn" class="btn btn-sm">恢复默认</button>
+        </h2>
+
+        <div class="field">
+          <label for="inputPatrolLeft">
+            <span><span class="dot-swatch" style="background: var(--patrol-left);"></span>内左 Patrol Left</span>
+            <span id="patrolLeftHint">严格 &gt; 外左</span>
+          </label>
+          <div class="nudge-row">
+            <button type="button" class="btn" data-nudge="patrol_left:-1">-1</button>
+            <button type="button" class="btn" data-nudge="patrol_left:-0.5">-0.5</button>
+            <input type="number" id="inputPatrolLeft" step="0.1" min="0">
+            <button type="button" class="btn" data-nudge="patrol_left:0.5">+0.5</button>
+            <button type="button" class="btn" data-nudge="patrol_left:1">+1</button>
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="inputPatrolRight">
+            <span><span class="dot-swatch" style="background: var(--patrol-right);"></span>内右 Patrol Right</span>
+            <span id="patrolRightHint">严格 &lt; 外右</span>
+          </label>
+          <div class="nudge-row">
+            <button type="button" class="btn" data-nudge="patrol_right:-1">-1</button>
+            <button type="button" class="btn" data-nudge="patrol_right:-0.5">-0.5</button>
+            <input type="number" id="inputPatrolRight" step="0.1" min="0">
+            <button type="button" class="btn" data-nudge="patrol_right:0.5">+0.5</button>
+            <button type="button" class="btn" data-nudge="patrol_right:1">+1</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>容差设置（高度 / 水平分开）</h2>
+        <label id="rebaseRow" hidden><input type="checkbox" id="rebaseY"> 改用当前黄点高度作为基准</label>
+
+        <div class="field">
+          <label for="inputHeightTol">
+            <span><span class="dot-swatch" style="background: var(--height);"></span>高度容差 ±Height Tol</span>
+            <span id="heightTolHint">0 – 20 px</span>
+          </label>
+          <div class="nudge-row">
+            <button type="button" class="btn" data-nudge="height_tolerance:-1">-1</button>
+            <button type="button" class="btn" data-nudge="height_tolerance:-0.5">-0.5</button>
+            <input type="number" id="inputHeightTol" step="0.1" min="0">
+            <button type="button" class="btn" data-nudge="height_tolerance:0.5">+0.5</button>
+            <button type="button" class="btn" data-nudge="height_tolerance:1">+1</button>
+          </div>
+          <input type="range" id="rangeHeightTol" class="range-height" min="0" max="20" step="0.5" value="5">
+        </div>
+
+        <div class="field">
+          <label for="inputTol">
+            <span><span class="dot-swatch" style="background: var(--tol);"></span>水平越界容差 Tolerance</span>
+            <span id="tolRangeHint">0 – 8 px</span>
+          </label>
+          <div class="nudge-row">
+            <button type="button" class="btn" data-nudge="tolerance:-1">-1</button>
+            <button type="button" class="btn" data-nudge="tolerance:-0.5">-0.5</button>
+            <input type="number" id="inputTol" step="0.1" min="0">
+            <button type="button" class="btn" data-nudge="tolerance:0.5">+0.5</button>
+            <button type="button" class="btn" data-nudge="tolerance:1">+1</button>
+          </div>
+          <input type="range" id="rangeTol" min="0" max="8" step="0.5" value="2">
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>范围与阈值预览</h2>
+        <div class="kv-grid">
+          <span class="k">平台基准高度 Y</span><span id="statY" class="v">-</span>
+          <span class="k">外圈宽度（平台）</span><span id="statWidth" class="v">-</span>
+          <span class="k">内圈宽度（巡航）</span><span id="statInnerWidth" class="v">-</span>
+          <span class="k">黄点距外圈余量</span><span id="statMargins" class="v">-</span>
+          <span class="k">水平越界判定区间</span><span id="statTolSpan" class="v">-</span>
+          <span class="k">内圈折返参考区间</span><span id="statTurnSpan" class="v">-</span>
+          <span class="k">高度匹配带 (±)</span><span id="statYLimits" class="v">-</span>
+          <span class="k">游戏画面换算宽度</span><span id="statWorldWidth" class="v">-</span>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>图例与操作提示</h2>
+        <div class="legend" style="margin-bottom: 8px;">
+          <div class="legend-item"><span class="dot-swatch" style="background: var(--left);"></span>外左 Left</div>
+          <div class="legend-item"><span class="dot-swatch" style="background: var(--right);"></span>外右 Right</div>
+          <div class="legend-item"><span class="dot-swatch" style="background: var(--patrol-left);"></span>内左 Patrol</div>
+          <div class="legend-item"><span class="dot-swatch" style="background: var(--patrol-right);"></span>内右 Patrol</div>
+          <div class="legend-item"><span class="dot-swatch" style="background: var(--height);"></span>高度带 ±Y</div>
+          <div class="legend-item"><span class="dot-swatch" style="background: var(--tol);"></span>水平越界容差</div>
+          <div class="legend-item"><span class="dot-swatch" style="background: var(--player);"></span>当前黄点</div>
+          <div class="legend-item"><span class="dot-swatch" style="background: var(--turn);"></span>折返参考线</div>
+        </div>
+        <ul class="hint-list">
+          <li>外圈用青/橙实线和菱形柄拖动，内圈用绿/粉虚线和圆点柄拖动。</li>
+          <li>内圈默认跟随外圈自动内缩；手调内圈后不再跟随，点“恢复默认”可恢复。</li>
+          <li>起点黄点只需在外圈 [Left, Right] 内即可保存，不必在内圈里。</li>
+          <li>高度容差控制同层匹配 ±Y，水平越界容差独立保留。</li>
+          <li>快捷键：Ctrl/Cmd+S 保存，Esc 取消，+/- 缩放。</li>
+        </ul>
+      </div>
+
+      <div class="actions">
+        <button type="button" id="resetBtn" class="btn">重置</button>
+        <button type="button" id="cancelBtn" class="btn btn-danger">取消</button>
+        <button type="button" id="saveBtn" class="btn btn-primary">保存边界</button>
+      </div>
+    </aside>
+  </main>
+</div>
+
+<script>
+(() => {
+  "use strict";
+
+  const params = new URLSearchParams(window.location.search);
+  const TOKEN = params.get("token") || "";
+  const ZOOM_LEVELS = [2, 3, 4, 5, 6, 8, 10, 12, 16];
+
+  const el = {
+    statusBadge: document.getElementById("statusBadge"),
+    metaProfile: document.getElementById("metaProfile"),
+    metaCharacter: document.getElementById("metaCharacter"),
+    metaSize: document.getElementById("metaSize"),
+    metaPlayer: document.getElementById("metaPlayer"),
+    zoomOutBtn: document.getElementById("zoomOutBtn"),
+    zoomInBtn: document.getElementById("zoomInBtn"),
+    zoomFitBtn: document.getElementById("zoomFitBtn"),
+    zoomSelect: document.getElementById("zoomSelect"),
+    toggleGrid: document.getElementById("toggleGrid"),
+    togglePreview: document.getElementById("togglePreview"),
+    toggleSnap: document.getElementById("toggleSnap"),
+    canvasScroll: document.getElementById("canvasScroll"),
+    canvas: document.getElementById("minimapCanvas"),
+    hoverReadout: document.getElementById("hoverReadout"),
+    coordReadout: document.getElementById("coordReadout"),
+    msgBox: document.getElementById("msgBox"),
+    innerModeBadge: document.getElementById("innerModeBadge"),
+    restoreDefaultBtn: document.getElementById("restoreDefaultBtn"),
+    inputLeft: document.getElementById("inputLeft"),
+    inputRight: document.getElementById("inputRight"),
+    inputPatrolLeft: document.getElementById("inputPatrolLeft"),
+    inputPatrolRight: document.getElementById("inputPatrolRight"),
+    inputHeightTol: document.getElementById("inputHeightTol"),
+    rangeHeightTol: document.getElementById("rangeHeightTol"),
+    inputTol: document.getElementById("inputTol"),
+    rangeTol: document.getElementById("rangeTol"),
+    leftRangeHint: document.getElementById("leftRangeHint"),
+    rightRangeHint: document.getElementById("rightRangeHint"),
+    patrolLeftHint: document.getElementById("patrolLeftHint"),
+    patrolRightHint: document.getElementById("patrolRightHint"),
+    heightTolHint: document.getElementById("heightTolHint"),
+    tolRangeHint: document.getElementById("tolRangeHint"),
+    statY: document.getElementById("statY"),
+    statWidth: document.getElementById("statWidth"),
+    statInnerWidth: document.getElementById("statInnerWidth"),
+    statMargins: document.getElementById("statMargins"),
+    statTolSpan: document.getElementById("statTolSpan"),
+    statTurnSpan: document.getElementById("statTurnSpan"),
+    statYLimits: document.getElementById("statYLimits"),
+    statWorldWidth: document.getElementById("statWorldWidth"),
+    rebaseY: document.getElementById("rebaseY"),
+    resetBtn: document.getElementById("resetBtn"),
+    cancelBtn: document.getElementById("cancelBtn"),
+    saveBtn: document.getElementById("saveBtn"),
+    modeButtons: Array.from(document.querySelectorAll(".seg button[data-mode]")),
+    nudgeButtons: Array.from(document.querySelectorAll("[data-nudge]")),
+  };
+
+  const ctx = el.canvas.getContext("2d");
+  const state = {
+    data: null,
+    image: null,
+    zoom: 6,
+    mode: "auto",
+    dragging: null,
+    hover: null,
+    left: 0,
+    right: 0,
+    patrolLeft: 0,
+    patrolRight: 0,
+    innerCustom: false,
+    tolerance: 0,
+    heightTolerance: 5,
+    baseline: null,
+    finished: false,
+    busy: false,
+  };
+
+  function apiHeaders(extra = {}) {
+    return Object.assign({
+      "X-Patrol-Token": TOKEN,
+      "Content-Type": "application/json",
+    }, extra);
+  }
+
+  function round1(v) {
+    return Math.round(v * 10) / 10;
+  }
+
+  function round2(v) {
+    return Math.round(v * 100) / 100;
+  }
+
+  function round4(v) {
+    return Math.round(v * 10000) / 10000;
+  }
+
+  function roundHalf(v) {
+    return Math.round(v * 2) / 2;
+  }
+
+  function snap(v) {
+    return el.toggleSnap.checked ? roundHalf(v) : round1(v);
+  }
+
+  function clamp(v, lo, hi) {
+    return Math.min(hi, Math.max(lo, v));
+  }
+
+  function fmt(v) {
+    if (!Number.isFinite(v)) return "-";
+    const r1 = round1(v);
+    if (Math.abs(v - r1) < 1e-3) return r1.toFixed(1);
+    return String(round2(v));
+  }
+
+  function computeMinInnerWidth(width, turnMargin) {
+    const twice = 2.0 * turnMargin;
+    if (twice < 4.0) return 4.0;
+    const step = Math.min(0.5, Math.max(0.0, (width - twice) * 0.25));
+    return twice + (step > 0.0 ? step : 0.1);
+  }
+
+  function defaultPatrolInterval(left, right, settings) {
+    const width = right - left;
+    if (!Number.isFinite(width) || width <= 0) return null;
+    const scale = settings.pixels_per_minimap_px;
+    const insetGame = settings.patrol_inset_px;
+    const turnMargin = settings.turn_margin_px;
+    const minInner = computeMinInnerWidth(width, turnMargin);
+    if (width <= minInner) return null;
+    const insetPx = insetGame / scale;
+    const desired = width > 2 * insetPx ? insetPx : width / 4.0;
+    const maxInset = (width - minInner) / 2.0;
+    const inset = Math.min(desired, maxInset);
+    const rawPl = left + inset;
+    const rawPr = right - inset;
+    const pl2 = round2(rawPl);
+    const pr2 = round2(rawPr);
+    if (pl2 > left + 1e-9 && pr2 < right - 1e-9 && pr2 - pl2 >= minInner - 1e-9) {
+      return { patrolLeft: pl2, patrolRight: pr2 };
+    }
+    return { patrolLeft: round4(rawPl), patrolRight: round4(rawPr) };
+  }
+
+  function applyAutoInner() {
+    if (!state.data || state.innerCustom) return;
+    const inner = defaultPatrolInterval(state.left, state.right, state.data.settings);
+    if (inner) {
+      state.patrolLeft = inner.patrolLeft;
+      state.patrolRight = inner.patrolRight;
+    }
+  }
+
+  function setMessage(text, kind = "info") {
+    el.msgBox.textContent = text;
+    el.msgBox.className = "message " + kind;
+  }
+
+  function setFinished(badgeText, msgText, kind = "ok") {
+    state.finished = true;
+    state.busy = false;
+    state.dragging = null;
+    el.statusBadge.textContent = badgeText;
+    el.statusBadge.className = "badge done";
+    el.saveBtn.disabled = true;
+    el.cancelBtn.disabled = true;
+    el.rebaseY.disabled = true;
+    el.resetBtn.disabled = true;
+    el.restoreDefaultBtn.disabled = true;
+    el.inputLeft.disabled = true;
+    el.inputRight.disabled = true;
+    el.inputPatrolLeft.disabled = true;
+    el.inputPatrolRight.disabled = true;
+    el.inputHeightTol.disabled = true;
+    el.rangeHeightTol.disabled = true;
+    el.inputTol.disabled = true;
+    el.rangeTol.disabled = true;
+    el.nudgeButtons.forEach((b) => { b.disabled = true; });
+    setMessage(msgText, kind);
+    draw();
+  }
+
+  function computeDefaultBounds(data) {
+    const w = data.width;
+    const px = data.player.x;
+    const s = data.settings;
+    const minW = s.min_width_px;
+    const maxTol = s.max_tolerance_px;
+    const maxHTol = s.max_height_tolerance_px;
+    const defTol = clamp(s.default_tolerance_px, 0, maxTol);
+    const defHTol = clamp(s.same_layer_y_px, 0, maxHTol);
+    if (data.initial_bounds) {
+      const ib = data.initial_bounds;
+      const left = round2(ib.left);
+      const right = round2(ib.right);
+      const hasInner = Number.isFinite(ib.patrol_left) && Number.isFinite(ib.patrol_right);
+      const inner = hasInner
+        ? { patrolLeft: round2(ib.patrol_left), patrolRight: round2(ib.patrol_right) }
+        : defaultPatrolInterval(left, right, s);
+      const ht = Number.isFinite(ib.height_tolerance)
+        ? round2(ib.height_tolerance)
+        : round2(defHTol);
+      return {
+        left,
+        right,
+        patrolLeft: inner ? inner.patrolLeft : left,
+        patrolRight: inner ? inner.patrolRight : right,
+        innerCustom: hasInner,
+        tolerance: round2(ib.tolerance),
+        heightTolerance: ht,
+      };
+    }
+    const half = Math.max(20, minW / 2);
+    let left = clamp(roundHalf(px - half), 0, w);
+    let right = clamp(left + half * 2, 0, w);
+    if (right - left < minW) {
+      left = clamp(right - minW, 0, Math.max(0, w - minW));
+      right = Math.min(w, left + minW);
+    }
+    if (px < left) left = clamp(Math.floor(px * 2) / 2, 0, w);
+    if (px > right) right = clamp(Math.ceil(px * 2) / 2, 0, w);
+    left = round2(left);
+    right = round2(right);
+    const inner = defaultPatrolInterval(left, right, s);
+    return {
+      left,
+      right,
+      patrolLeft: inner ? inner.patrolLeft : left,
+      patrolRight: inner ? inner.patrolRight : right,
+      innerCustom: false,
+      tolerance: round2(defTol),
+      heightTolerance: round2(defHTol),
+    };
+  }
+
+  function platformY() {
+    return el.rebaseY.checked ? state.data.player.y : (state.data.initial_bounds?.y ?? state.data.player.y);
+  }
+
+  function localValidationError() {
+    if (!state.data) return "尚未加载采样";
+    const { width, player, settings } = state.data;
+    const minW = settings.min_width_px;
+    const maxTol = settings.max_tolerance_px;
+    const maxHTol = settings.max_height_tolerance_px;
+    const turnMargin = settings.turn_margin_px;
+    const l = state.left;
+    const r = state.right;
+    const pl = state.patrolLeft;
+    const pr = state.patrolRight;
+    const t = state.tolerance;
+    const ht = state.heightTolerance;
+    if (![l, r, pl, pr, t, ht].every(Number.isFinite)) return "请输入有效的数值";
+    if (l < 0 || r > width) return `外边界 [${fmt(l)}, ${fmt(r)}] 超出小地图宽度 [0, ${width}]`;
+    if (l >= r) return `外左 (${fmt(l)}) 必须小于外右 (${fmt(r)})`;
+    if (r - l < minW - 1e-9) return `外圈宽度 ${fmt(r - l)} px 小于最小要求 ${fmt(minW)} px`;
+    if (player.x < l - 1e-9 || player.x > r + 1e-9) {
+      return `当前角色位置 x=${fmt(player.x)} 不在外边界 [${fmt(l)}, ${fmt(r)}] 内`;
+    }
+    if (!(pl > l + 1e-9 && pl < pr - 1e-9 && pr < r - 1e-9)) {
+      return `内圈 [${fmt(pl)}, ${fmt(pr)}] 必须严格嵌套于外圈 [${fmt(l)}, ${fmt(r)}] 内`;
+    }
+    const innerW = pr - pl;
+    if (innerW < 4.0 - 1e-9 || innerW <= 2.0 * turnMargin + 1e-9) {
+      return `内圈宽度 ${fmt(innerW)} px 必须 >= 4.0 px 且 > ${fmt(2.0 * turnMargin)} px (2×turn_margin)`;
+    }
+    if (t < 0 || t > maxTol + 1e-9) return `水平越界容差 ${fmt(t)} px 必须在 [0, ${fmt(maxTol)}] 范围内`;
+    if (Math.abs(player.y - platformY()) > ht + 1e-9) return "黄点超出高度带，请增大高度容差或改用当前黄点高度";
+    if (ht < 0 || ht > maxHTol + 1e-9) return `高度容差 ${fmt(ht)} px 必须在 [0, ${fmt(maxHTol)}] 范围内`;
+    return null;
+  }
+
+  function syncControls(skipInput = null) {
+    if (!state.data) return;
+    const { player, settings } = state.data;
+    const maxHTol = settings.max_height_tolerance_px;
+    if (skipInput !== el.inputLeft) el.inputLeft.value = String(fmt(state.left));
+    if (skipInput !== el.inputRight) el.inputRight.value = String(fmt(state.right));
+    if (skipInput !== el.inputPatrolLeft) el.inputPatrolLeft.value = String(fmt(state.patrolLeft));
+    if (skipInput !== el.inputPatrolRight) el.inputPatrolRight.value = String(fmt(state.patrolRight));
+    if (skipInput !== el.inputTol) el.inputTol.value = String(fmt(state.tolerance));
+    if (skipInput !== el.inputHeightTol) el.inputHeightTol.value = String(fmt(state.heightTolerance));
+    el.rangeTol.value = String(clamp(state.tolerance, 0, settings.max_tolerance_px));
+    el.rangeHeightTol.value = String(clamp(state.heightTolerance, 0, maxHTol));
+
+    if (state.innerCustom) {
+      el.innerModeBadge.textContent = "已手动微调";
+      el.innerModeBadge.className = "badge loaded";
+    } else {
+      el.innerModeBadge.textContent = "跟随默认";
+      el.innerModeBadge.className = "badge fresh";
+    }
+
+    const span = state.right - state.left;
+    const innerSpan = state.patrolRight - state.patrolLeft;
+    const leftMargin = player.x - state.left;
+    const rightMargin = state.right - player.x;
+    el.statY.textContent = `${fmt(platformY())} px`;
+    el.statWidth.textContent = `${fmt(span)} px`;
+    el.statInnerWidth.textContent = `${fmt(innerSpan)} px (${state.innerCustom ? "手调" : "默认"})`;
+    el.statMargins.textContent = `左 ${fmt(leftMargin)} / 右 ${fmt(rightMargin)} px`;
+    el.statTolSpan.textContent = `[${fmt(state.left - state.tolerance)}, ${fmt(state.right + state.tolerance)}] px`;
+
+    const turnMargin = settings.turn_margin_px;
+    if (Number.isFinite(turnMargin) && turnMargin >= 0) {
+      const tl = state.patrolLeft + turnMargin;
+      const tr = state.patrolRight - turnMargin;
+      el.statTurnSpan.textContent = tl < tr
+        ? `[${fmt(tl)}, ${fmt(tr)}] px`
+        : `过窄（边距 ${fmt(turnMargin)} px）`;
+    } else {
+      el.statTurnSpan.textContent = "-";
+    }
+
+    const pxScale = settings.pixels_per_minimap_px;
+    el.statYLimits.textContent = `[${fmt(platformY() - state.heightTolerance)}, ${fmt(platformY() + state.heightTolerance)}] (±${fmt(state.heightTolerance)} px)`;
+    if (Number.isFinite(pxScale) && pxScale > 0 && Number.isFinite(span)) {
+      el.statWorldWidth.textContent = `外 ≈${Math.round(Math.max(0, span) * pxScale)} / 内 ≈${Math.round(Math.max(0, innerSpan) * pxScale)} px`;
+    } else {
+      el.statWorldWidth.textContent = "未配置比例";
+    }
+
+    el.coordReadout.textContent = `外 [${fmt(state.left)}, ${fmt(state.right)}] · 内 [${fmt(state.patrolLeft)}, ${fmt(state.patrolRight)}] · ±Y=${fmt(state.heightTolerance)} · Tol=${fmt(state.tolerance)}`;
+
+    const width = innerSpan * pxScale;
+    const mode = width < settings.idle_width_px ? "清场后原地等怪" : "清场后继续巡逻";
+    if (!state.finished) {
+      const err = localValidationError();
+      el.saveBtn.disabled = Boolean(err) || state.busy;
+      if (err) {
+        setMessage(err, "err");
+      } else if (player.x < state.patrolLeft || player.x > state.patrolRight) {
+        setMessage(`起点在巡航区外，空闲时会向内返回。巡航宽度 ${fmt(width)} 游戏像素 · ${mode}`, "info");
+      } else if (state.data.initial_bounds) {
+        setMessage(`巡航宽度 ${fmt(width)} 游戏像素 · ${mode}`, "ok");
+      } else {
+        setMessage(`巡航宽度 ${fmt(width)} 游戏像素 · ${mode}`, "info");
+      }
+    }
+    draw();
+  }
+
+  function applyZoom(newZoom) {
+    if (!state.data) return;
+    const z = clamp(Math.round(newZoom), 2, 16);
+    state.zoom = z;
+    el.zoomSelect.value = String(ZOOM_LEVELS.includes(z) ? z : ZOOM_LEVELS.reduce((a, b) => Math.abs(b - z) < Math.abs(a - z) ? b : a));
+    el.canvas.width = state.data.width * z;
+    el.canvas.height = state.data.height * z;
+    draw();
+  }
+
+  function fitZoom() {
+    if (!state.data) return;
+    const rect = el.canvasScroll.getBoundingClientRect();
+    const availW = Math.max(160, rect.width - 48);
+    const availH = Math.max(160, rect.height - 48);
+    const raw = Math.floor(Math.min(availW / state.data.width, availH / state.data.height));
+    applyZoom(clamp(raw || 4, 2, 12));
+  }
+
+  function draw() {
+    if (!state.data || !state.image) return;
+    const z = state.zoom;
+    const w = state.data.width;
+    const h = state.data.height;
+    const cw = w * z;
+    const ch = h * z;
+    const px = state.data.player.x;
+    const py = platformY();
+    const { settings } = state.data;
+
+    ctx.clearRect(0, 0, cw, ch);
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(state.image, 0, 0, cw, ch);
+
+    // Optional pixel grid
+    if (el.toggleGrid.checked && z >= 4) {
+      ctx.save();
+      ctx.strokeStyle = z >= 8 ? "rgba(255,255,255,0.14)" : "rgba(255,255,255,0.08)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      for (let x = 1; x < w; x++) {
+        const sx = x * z + 0.5;
+        ctx.moveTo(sx, 0);
+        ctx.lineTo(sx, ch);
+      }
+      for (let y = 1; y < h; y++) {
+        const sy = y * z + 0.5;
+        ctx.moveTo(0, sy);
+        ctx.lineTo(cw, sy);
+      }
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    const lx = state.left * z;
+    const rx = state.right * z;
+    const plx = state.patrolLeft * z;
+    const prx = state.patrolRight * z;
+    const tolPx = Math.max(0, state.tolerance) * z;
+    const showPreview = el.togglePreview.checked;
+
+    // Dim area outside outer platform bounds
+    ctx.save();
+    ctx.fillStyle = "rgba(8, 12, 18, 0.54)";
+    if (lx > 0) ctx.fillRect(0, 0, Math.min(cw, lx), ch);
+    if (rx < cw) ctx.fillRect(Math.max(0, rx), 0, cw - Math.max(0, rx), ch);
+    // Subtle outer buffer tint between outer and inner bounds
+    if (plx > lx) {
+      ctx.fillStyle = "rgba(34, 211, 238, 0.10)";
+      ctx.fillRect(lx, 0, Math.min(cw, plx) - lx, ch);
+    }
+    if (rx > prx) {
+      ctx.fillStyle = "rgba(251, 146, 60, 0.10)";
+      ctx.fillRect(Math.max(0, prx), 0, rx - Math.max(0, prx), ch);
+    }
+    // Subtle active inner patrol tint
+    if (prx > plx) {
+      ctx.fillStyle = "rgba(52, 211, 153, 0.08)";
+      ctx.fillRect(plx, 0, prx - plx, ch);
+    }
+    ctx.restore();
+
+    // Horizontal tolerance overshoot preview bands
+    if (showPreview && tolPx > 0) {
+      ctx.save();
+      ctx.fillStyle = "rgba(245, 158, 11, 0.20)";
+      const tlx = Math.max(0, lx - tolPx);
+      const trx = Math.min(cw, rx + tolPx);
+      ctx.fillRect(tlx, 0, Math.max(0, lx - tlx), ch);
+      ctx.fillRect(rx, 0, Math.max(0, trx - rx), ch);
+
+      ctx.strokeStyle = "rgba(251, 191, 36, 0.85)";
+      ctx.lineWidth = Math.max(1, Math.min(2, z / 4));
+      ctx.setLineDash([6, 4]);
+      if (state.left - state.tolerance >= 0) {
+        ctx.beginPath();
+        ctx.moveTo(lx - tolPx, 0);
+        ctx.lineTo(lx - tolPx, ch);
+        ctx.stroke();
+      }
+      if (state.right + state.tolerance <= w) {
+        ctx.beginPath();
+        ctx.moveTo(rx + tolPx, 0);
+        ctx.lineTo(rx + tolPx, ch);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // Manual height tolerance band and turn-margin inner guide
+    if (showPreview) {
+      const hTol = Math.max(0, Number(state.heightTolerance) || 0);
+      const startY = Number(settings.start_y_tolerance_px);
+      ctx.save();
+      if (hTol > 0 && rx > lx) {
+        ctx.fillStyle = "rgba(56, 189, 248, 0.14)";
+        ctx.fillRect(lx, (py - hTol) * z, Math.max(0, rx - lx), hTol * 2 * z);
+        ctx.strokeStyle = "rgba(56, 189, 248, 0.72)";
+        ctx.lineWidth = 1.25;
+        ctx.setLineDash([5, 3]);
+        ctx.beginPath();
+        ctx.moveTo(lx, (py - hTol) * z);
+        ctx.lineTo(rx, (py - hTol) * z);
+        ctx.moveTo(lx, (py + hTol) * z);
+        ctx.lineTo(rx, (py + hTol) * z);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.font = "12px -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif";
+        ctx.fillStyle = "#bae6fd";
+        ctx.textAlign = "left";
+        ctx.textBaseline = "bottom";
+        const labelX = clamp(lx + 4, 4, Math.max(4, cw - 76));
+        const labelY = clamp((py - hTol) * z - 2, 38, ch - 28);
+        ctx.fillText(`±${fmt(hTol)} px`, labelX, labelY);
+      }
+      if (Number.isFinite(startY) && startY > 0 && rx > lx) {
+        ctx.fillStyle = "rgba(52, 211, 153, 0.12)";
+        ctx.fillRect(lx, (py - startY) * z, Math.max(0, rx - lx), startY * 2 * z);
+      }
+
+      // Turn margin inner reference lines inside patrol_left / patrol_right
+      const turnM = settings.turn_margin_px;
+      if (Number.isFinite(turnM) && turnM > 0 && state.patrolRight - state.patrolLeft > turnM * 2) {
+        ctx.strokeStyle = "rgba(125, 211, 252, 0.85)";
+        ctx.lineWidth = 1.5;
+        ctx.setLineDash([2, 3]);
+        ctx.beginPath();
+        ctx.moveTo((state.patrolLeft + turnM) * z, 0);
+        ctx.lineTo((state.patrolLeft + turnM) * z, ch);
+        ctx.moveTo((state.patrolRight - turnM) * z, 0);
+        ctx.lineTo((state.patrolRight - turnM) * z, ch);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // Horizontal Y guide line
+    ctx.save();
+    ctx.strokeStyle = "rgba(250, 204, 21, 0.5)";
+    ctx.lineWidth = 1;
+    ctx.setLineDash([4, 4]);
+    ctx.beginPath();
+    ctx.moveTo(0, py * z);
+    ctx.lineTo(cw, py * z);
+    ctx.stroke();
+    ctx.restore();
+
+    // Outer and inner boundary lines and offset handles
+    const outerHandleY = clamp(py * z - 20, 34, Math.max(34, ch - 56));
+    const innerHandleY = clamp(py * z + 20, 56, Math.max(56, ch - 34));
+    drawHandle(lx, ch, outerHandleY, "#22d3ee", "外左", state.dragging === "left", "outer", "top");
+    drawHandle(rx, ch, outerHandleY, "#fb923c", "外右", state.dragging === "right", "outer", "top");
+    drawHandle(plx, ch, innerHandleY, "#34d399", "内左", state.dragging === "patrol_left", "inner", "bottom");
+    drawHandle(prx, ch, innerHandleY, "#f472b6", "内右", state.dragging === "patrol_right", "inner", "bottom");
+
+    // Current player marker crosshair
+    const pxs = px * z;
+    const pys = state.data.player.y * z;
+    ctx.save();
+    ctx.strokeStyle = "#000";
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(pxs, pys, Math.max(5, z * 0.7), 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.strokeStyle = "#facc15";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(pxs, pys, Math.max(5, z * 0.7), 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.fillStyle = "#facc15";
+    ctx.beginPath();
+    ctx.arc(pxs, pys, 2.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    // Hover crosshair hint
+    if (state.hover && !state.finished) {
+      ctx.save();
+      ctx.strokeStyle = "rgba(255,255,255,0.35)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(state.hover.x * z, 0);
+      ctx.lineTo(state.hover.x * z, ch);
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  function drawHandle(x, ch, handleY, color, label, active, kind, pillPos) {
+    ctx.save();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = active ? 3 : 2;
+    if (kind === "inner") ctx.setLineDash([7, 4]);
+    ctx.beginPath();
+    ctx.moveTo(x, 0);
+    ctx.lineTo(x, ch);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    const size = active ? 10 : 8;
+    ctx.fillStyle = color;
+    ctx.strokeStyle = "#0b1016";
+    ctx.lineWidth = 1.5;
+    if (kind === "inner") {
+      ctx.beginPath();
+      ctx.arc(x, handleY, size * 0.85, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    } else {
+      ctx.beginPath();
+      ctx.moveTo(x, handleY - size);
+      ctx.lineTo(x + size, handleY);
+      ctx.lineTo(x, handleY + size);
+      ctx.lineTo(x - size, handleY);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    // Tag pill (outer at top, inner at bottom so tags never overlap)
+    const pillW = 34;
+    const pillH = 18;
+    const px = clamp(x - pillW / 2, 2, el.canvas.width - pillW - 2);
+    const py = pillPos === "bottom" ? Math.max(24, ch - pillH - 4) : 4;
+    ctx.fillStyle = color;
+    ctx.fillRect(px, py, pillW, pillH);
+    ctx.fillStyle = "#0b1016";
+    ctx.font = "bold 12px -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(label, px + pillW / 2, py + pillH / 2 + 0.5);
+    ctx.restore();
+  }
+
+  function eventToNative(ev) {
+    const rect = el.canvas.getBoundingClientRect();
+    const x = clamp((ev.clientX - rect.left) / state.zoom, 0, state.data.width);
+    const y = clamp((ev.clientY - rect.top) / state.zoom, 0, state.data.height);
+    return { x, y };
+  }
+
+  function pickHandle(pt) {
+    const z = state.zoom;
+    const ch = state.data.height * z;
+    const py = platformY();
+    const outerHandleY = clamp(py * z - 20, 34, Math.max(34, ch - 56));
+    const innerHandleY = clamp(py * z + 20, 56, Math.max(56, ch - 34));
+    const ptrY = pt.y * z;
+    const hitPx = Math.max(10 / z, 1.5);
+    const handles = [
+      { key: "left", x: state.left, hy: outerHandleY },
+      { key: "right", x: state.right, hy: outerHandleY },
+      { key: "patrol_left", x: state.patrolLeft, hy: innerHandleY },
+      { key: "patrol_right", x: state.patrolRight, hy: innerHandleY },
+    ];
+    let best = null;
+    for (const h of handles) {
+      const dx = Math.abs(pt.x - h.x);
+      if (dx > hitPx) continue;
+      const onMarker = Math.abs(ptrY - h.hy) <= 14;
+      const score = dx + (onMarker ? -100 : Math.abs(ptrY - h.hy) * 0.001);
+      if (!best || score < best.score) best = { key: h.key, score };
+    }
+    return best ? best.key : null;
+  }
+
+  function setEndpoint(which, value) {
+    if (!state.data) return;
+    const clamped = round2(clamp(value, 0, state.data.width));
+    if (which === "left") {
+      state.left = clamped;
+      applyAutoInner();
+    } else if (which === "right") {
+      state.right = clamped;
+      applyAutoInner();
+    } else if (which === "patrol_left") {
+      state.patrolLeft = clamped;
+      state.innerCustom = true;
+    } else if (which === "patrol_right") {
+      state.patrolRight = clamped;
+      state.innerCustom = true;
+    }
+    syncControls();
+  }
+
+  el.canvas.addEventListener("pointerdown", (ev) => {
+    if (!state.data || state.finished || ev.button !== 0) return;
+    const pt = eventToNative(ev);
+    let target = pickHandle(pt);
+    if (!target) {
+      if (state.mode !== "auto") {
+        target = state.mode;
+      } else {
+        target = Math.abs(pt.x - state.left) <= Math.abs(pt.x - state.right) ? "left" : "right";
+      }
+    }
+    state.dragging = target;
+    el.canvas.setPointerCapture(ev.pointerId);
+    setEndpoint(target, snap(pt.x));
+  });
+
+  el.canvas.addEventListener("pointermove", (ev) => {
+    if (!state.data) return;
+    const pt = eventToNative(ev);
+    state.hover = pt;
+    const pxInt = Math.min(state.data.width - 1, Math.floor(pt.x));
+    const pyInt = Math.min(state.data.height - 1, Math.floor(pt.y));
+    el.hoverReadout.textContent = `鼠标原生坐标: X=${fmt(pt.x)} (列 ${pxInt}), Y=${fmt(pt.y)} (行 ${pyInt})`;
+
+    if (state.dragging && !state.finished) {
+      el.canvas.style.cursor = "ew-resize";
+      setEndpoint(state.dragging, snap(pt.x));
+    } else {
+      const hit = pickHandle(pt);
+      el.canvas.style.cursor = hit ? "ew-resize" : "crosshair";
+      draw();
+    }
+  });
+
+  function endDrag(ev) {
+    if (state.dragging) {
+      state.dragging = null;
+      try { el.canvas.releasePointerCapture(ev.pointerId); } catch (_) {}
+      draw();
+    }
+  }
+  el.canvas.addEventListener("pointerup", endDrag);
+  el.canvas.addEventListener("pointercancel", endDrag);
+  el.canvas.addEventListener("pointerleave", () => {
+    state.hover = null;
+    if (!state.dragging) {
+      el.hoverReadout.textContent = "鼠标悬停查看原生像素坐标（拖动外圈青/橙菱形或内圈绿/粉圆点）";
+      draw();
+    }
+  });
+
+  el.canvasScroll.addEventListener("wheel", (ev) => {
+    if (!state.data) return;
+    if (!ev.ctrlKey && !ev.metaKey && Math.abs(ev.deltaY) < 4) return;
+    ev.preventDefault();
+    const dir = ev.deltaY < 0 ? 1 : -1;
+    applyZoom(state.zoom + dir);
+  }, { passive: false });
+
+  el.modeButtons.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.mode = btn.dataset.mode;
+      el.modeButtons.forEach((b) => b.classList.toggle("active", b === btn));
+    });
+  });
+
+  el.zoomSelect.addEventListener("change", () => applyZoom(Number(el.zoomSelect.value)));
+  el.zoomOutBtn.addEventListener("click", () => applyZoom(state.zoom - 1));
+  el.zoomInBtn.addEventListener("click", () => applyZoom(state.zoom + 1));
+  el.zoomFitBtn.addEventListener("click", fitZoom);
+  el.toggleGrid.addEventListener("change", draw);
+  el.togglePreview.addEventListener("change", draw);
+  el.toggleSnap.addEventListener("change", draw);
+
+  el.inputLeft.addEventListener("input", () => {
+    const v = el.inputLeft.value.trim() === "" ? NaN : Number(el.inputLeft.value);
+    if (Number.isFinite(v)) {
+      state.left = v;
+      applyAutoInner();
+      syncControls(el.inputLeft);
+    }
+  });
+  el.inputRight.addEventListener("input", () => {
+    const v = el.inputRight.value.trim() === "" ? NaN : Number(el.inputRight.value);
+    if (Number.isFinite(v)) {
+      state.right = v;
+      applyAutoInner();
+      syncControls(el.inputRight);
+    }
+  });
+  el.inputPatrolLeft.addEventListener("input", () => {
+    const v = el.inputPatrolLeft.value.trim() === "" ? NaN : Number(el.inputPatrolLeft.value);
+    if (Number.isFinite(v)) {
+      state.patrolLeft = v;
+      state.innerCustom = true;
+      syncControls(el.inputPatrolLeft);
+    }
+  });
+  el.inputPatrolRight.addEventListener("input", () => {
+    const v = el.inputPatrolRight.value.trim() === "" ? NaN : Number(el.inputPatrolRight.value);
+    if (Number.isFinite(v)) {
+      state.patrolRight = v;
+      state.innerCustom = true;
+      syncControls(el.inputPatrolRight);
+    }
+  });
+  el.inputHeightTol.addEventListener("input", () => {
+    const v = el.inputHeightTol.value.trim() === "" ? NaN : Number(el.inputHeightTol.value);
+    if (Number.isFinite(v)) {
+      state.heightTolerance = v;
+      syncControls(el.inputHeightTol);
+    }
+  });
+  el.rangeHeightTol.addEventListener("input", () => {
+    const v = Number(el.rangeHeightTol.value);
+    if (Number.isFinite(v)) {
+      state.heightTolerance = v;
+      syncControls();
+    }
+  });
+  el.inputTol.addEventListener("input", () => {
+    const v = el.inputTol.value.trim() === "" ? NaN : Number(el.inputTol.value);
+    if (Number.isFinite(v)) {
+      state.tolerance = v;
+      syncControls(el.inputTol);
+    }
+  });
+  el.rangeTol.addEventListener("input", () => {
+    const v = Number(el.rangeTol.value);
+    if (Number.isFinite(v)) {
+      state.tolerance = v;
+      syncControls();
+    }
+  });
+
+  el.nudgeButtons.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (!state.data || state.finished) return;
+      const [field, deltaStr] = btn.dataset.nudge.split(":");
+      const delta = Number(deltaStr);
+      const maxHTol = state.data.settings.max_height_tolerance_px;
+      if (field === "left") {
+        state.left = round2(clamp(state.left + delta, 0, state.data.width));
+        applyAutoInner();
+      } else if (field === "right") {
+        state.right = round2(clamp(state.right + delta, 0, state.data.width));
+        applyAutoInner();
+      } else if (field === "patrol_left") {
+        state.patrolLeft = round2(clamp(state.patrolLeft + delta, 0, state.data.width));
+        state.innerCustom = true;
+      } else if (field === "patrol_right") {
+        state.patrolRight = round2(clamp(state.patrolRight + delta, 0, state.data.width));
+        state.innerCustom = true;
+      } else if (field === "height_tolerance") {
+        state.heightTolerance = round2(clamp(state.heightTolerance + delta, 0, maxHTol));
+      } else if (field === "tolerance") {
+        state.tolerance = round2(clamp(state.tolerance + delta, 0, state.data.settings.max_tolerance_px));
+      }
+      syncControls();
+    });
+  });
+
+  el.restoreDefaultBtn.addEventListener("click", () => {
+    if (!state.data || state.finished) return;
+    state.innerCustom = false;
+    applyAutoInner();
+    syncControls();
+  });
+
+  el.rebaseY.addEventListener("change", () => syncControls());
+  el.resetBtn.addEventListener("click", () => {
+    if (!state.baseline || state.finished) return;
+    el.rebaseY.checked = false;
+    state.left = state.baseline.left;
+    state.right = state.baseline.right;
+    state.patrolLeft = state.baseline.patrolLeft;
+    state.patrolRight = state.baseline.patrolRight;
+    state.innerCustom = state.baseline.innerCustom;
+    state.tolerance = state.baseline.tolerance;
+    state.heightTolerance = state.baseline.heightTolerance;
+    syncControls();
+  });
+
+  async function doSave() {
+    if (!state.data || state.finished || state.busy) return;
+    const err = localValidationError();
+    if (err) {
+      setMessage(err, "err");
+      return;
+    }
+    state.busy = true;
+    el.saveBtn.disabled = true;
+    setMessage("正在校验并保存…", "info");
+    try {
+      const resp = await fetch("/api/save", {
+        method: "POST",
+        headers: apiHeaders(),
+        body: JSON.stringify({
+          y: platformY(),
+          left: Number(state.left),
+          right: Number(state.right),
+          patrol_left: Number(state.patrolLeft),
+          patrol_right: Number(state.patrolRight),
+          tolerance: Number(state.tolerance),
+          height_tolerance: Number(state.heightTolerance),
+        }),
+      });
+      const payload = await resp.json().catch(() => ({}));
+      if (!resp.ok || !payload.ok) {
+        state.busy = false;
+        syncControls();
+        setMessage(payload.error || `保存失败 (HTTP ${resp.status})`, "err");
+        return;
+      }
+      const b = payload.bounds;
+      const innerTxt = Number.isFinite(b.patrol_left) ? ` · 内圈 [${fmt(b.patrol_left)}, ${fmt(b.patrol_right)}]` : "";
+      const htTxt = Number.isFinite(b.height_tolerance) ? ` · 高度 ±${fmt(b.height_tolerance)}` : "";
+      setFinished(
+        "已保存",
+        `已保存外圈 [${fmt(b.left)}, ${fmt(b.right)}]${innerTxt}（y=${fmt(b.y)}${htTxt}，水平容差 ${fmt(b.tolerance)} px）。可以关闭此标签页。`,
+        "ok",
+      );
+    } catch (e) {
+      state.busy = false;
+      syncControls();
+      setMessage("保存请求失败：" + String(e && e.message ? e.message : e), "err");
+    }
+  }
+
+  async function doCancel() {
+    if (state.finished || state.busy) return;
+    state.busy = true;
+    try {
+      await fetch("/api/cancel", {
+        method: "POST",
+        headers: apiHeaders(),
+        body: "{}",
+      });
+    } catch (_) {}
+    setFinished("已取消", "已取消标定，未保存修改。可以关闭此标签页。", "info");
+  }
+
+  el.saveBtn.addEventListener("click", doSave);
+  el.cancelBtn.addEventListener("click", doCancel);
+
+  window.addEventListener("keydown", (ev) => {
+    if (state.finished) return;
+    if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "s") {
+      ev.preventDefault();
+      doSave();
+    } else if (ev.key === "Escape") {
+      ev.preventDefault();
+      doCancel();
+    } else if (ev.target.tagName !== "INPUT" && (ev.key === "+" || ev.key === "=")) {
+      ev.preventDefault();
+      applyZoom(state.zoom + 1);
+    } else if (ev.target.tagName !== "INPUT" && ev.key === "-") {
+      ev.preventDefault();
+      applyZoom(state.zoom - 1);
+    }
+  });
+
+  window.addEventListener("pagehide", () => {
+    if (state.finished || !TOKEN) return;
+    try {
+      fetch("/api/close", {
+        method: "POST",
+        headers: apiHeaders(),
+        body: JSON.stringify({ grace: true }),
+        keepalive: true,
+      });
+    } catch (_) {}
+  });
+
+  async function bootstrap() {
+    if (!TOKEN) {
+      setFinished("令牌缺失", "缺少访问令牌，请通过启动工具打开本页面。", "err");
+      return;
+    }
+    try {
+      const resp = await fetch("/api/state", {
+        method: "GET",
+        headers: { "X-Patrol-Token": TOKEN },
+        cache: "no-store",
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data.ok) {
+        setFinished("加载失败", data.error || `无法加载采样 (HTTP ${resp.status})`, "err");
+        return;
+      }
+      state.data = data;
+      el.metaProfile.textContent = data.profile;
+      el.metaCharacter.textContent = data.character;
+      el.metaSize.textContent = `${data.width}×${data.height} px`;
+      el.metaPlayer.textContent = `(${fmt(data.player.x)}, ${fmt(data.player.y)})`;
+      const maxHTol = data.settings.max_height_tolerance_px;
+      el.leftRangeHint.textContent = `0 – ${data.width}`;
+      el.rightRangeHint.textContent = `0 – ${data.width}`;
+      el.heightTolHint.textContent = `0 – ${fmt(maxHTol)} px`;
+      el.tolRangeHint.textContent = `0 – ${fmt(data.settings.max_tolerance_px)} px`;
+      el.inputLeft.max = String(data.width);
+      el.inputRight.max = String(data.width);
+      el.inputPatrolLeft.max = String(data.width);
+      el.inputPatrolRight.max = String(data.width);
+      el.inputHeightTol.max = String(maxHTol);
+      el.rangeHeightTol.max = String(maxHTol);
+      el.inputTol.max = String(data.settings.max_tolerance_px);
+      el.rangeTol.max = String(data.settings.max_tolerance_px);
+
+      if (data.initial_bounds) {
+        el.statusBadge.textContent = "已加载现有边界";
+        el.statusBadge.className = "badge loaded";
+      } else {
+        el.statusBadge.textContent = "新建标定";
+        el.statusBadge.className = "badge fresh";
+      }
+
+      document.getElementById("rebaseRow").hidden = !data.initial_bounds || data.initial_bounds.y === data.player.y;
+      el.rebaseY.checked = false;
+      const init = computeDefaultBounds(data);
+      state.baseline = Object.assign({}, init);
+      state.left = init.left;
+      state.right = init.right;
+      state.patrolLeft = init.patrolLeft;
+      state.patrolRight = init.patrolRight;
+      state.innerCustom = init.innerCustom;
+      state.tolerance = init.tolerance;
+      state.heightTolerance = init.heightTolerance;
+
+      const img = new Image();
+      img.onload = () => {
+        state.image = img;
+        fitZoom();
+        syncControls();
+      };
+      img.onerror = () => {
+        setFinished("图像失败", "无法解码小地图 PNG 图像。", "err");
+      };
+      img.src = data.image_data_url;
+    } catch (e) {
+      setFinished("连接失败", "无法连接本地标定服务：" + String(e && e.message ? e.message : e), "err");
+    }
+  }
+
+  bootstrap();
+})();
+</script>
+</body>
+</html>

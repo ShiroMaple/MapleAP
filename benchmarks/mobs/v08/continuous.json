@@ -1,0 +1,93 @@
+{
+  "stats": {
+    "frames": 523,
+    "actions": {
+      "pause": 13,
+      "wait": 390,
+      "right": 67,
+      "attack": 18,
+      "left": 35
+    },
+    "reasons": {
+      "warning_startup": 13,
+      "confirm_direction": 7,
+      "approach": 102,
+      "unconfirmed": 42,
+      "direct": 18,
+      "cooldown": 108,
+      "empty": 229,
+      "grace": 4
+    },
+    "fps": 17.46,
+    "warning_ms": {
+      "median": 0.01,
+      "p95": 16.4,
+      "max": 22.18
+    },
+    "detect_ms": {
+      "median": 30.54,
+      "p95": 39.41,
+      "max": 62.45
+    },
+    "process_ms": {
+      "median": 46.84,
+      "p95": 64.82,
+      "max": 85.26
+    },
+    "age_ms": {
+      "median": 104.79,
+      "p95": 128.77,
+      "max": 220.08
+    },
+    "stop": "deadline",
+    "captured": 523,
+    "unsaved": 0,
+    "sent": {
+      "idle": 383,
+      "right": 44,
+      "superseded": 44,
+      "await_fresh": 18,
+      "attack": 9,
+      "left": 24,
+      "deadline": 1
+    }
+  },
+  "attacks": [
+    {
+      "frame": 33,
+      "seconds": 2.105
+    },
+    {
+      "frame": 52,
+      "seconds": 3.186
+    },
+    {
+      "frame": 79,
+      "seconds": 4.759
+    },
+    {
+      "frame": 186,
+      "seconds": 10.846
+    },
+    {
+      "frame": 204,
+      "seconds": 11.866
+    },
+    {
+      "frame": 231,
+      "seconds": 13.443
+    },
+    {
+      "frame": 311,
+      "seconds": 18.01
+    },
+    {
+      "frame": 363,
+      "seconds": 21.065
+    },
+    {
+      "frame": 494,
+      "seconds": 28.419
+    }
+  ]
+}

@@ -1,0 +1,47 @@
+# V0.10 overlay for MSCW Classic. Does not mutate frozen V0.8/V0.9 configs.
+profile: mscw_classic
+keybindings:
+  potion_hp: "shift"
+  potion_mp: "end"
+supply:
+  hp_heal_pct: 72.0
+  hp_stop_pct: 45.0
+  mp_heal_pct: 35.0
+  cooldown_sec: 1.4
+  stop_on_depleted: true
+  pulse_sec: 0.06
+probe:
+  # Background discovery in the desktop and V0.13.2 pipelines.
+  discovery_interval_sec: 0.15
+  verified_interval_sec: 1.5
+  roster_ttl_sec: 60
+  full_scan_every: 5
+  species_ttl_sec: 12.0
+warmup:
+  frames: 4
+  max_sec: 3.0
+floor_switch:
+  min_climb_gain_px: 60
+  empty_sec: 8.5
+  scan_interval: 0.5
+  max_switches_per_min: 6
+  min_combat_after_switch: 4.0
+  depart_fallback_sec: 3.0
+runtime:
+  max_gap_sec: 0.55
+pose:
+  back_similarity: 0.70
+  back_separation: 0.25
+# Native grass ropes, measured from top support to the tail anchor.
+rope_fallback:
+  tail_score: 0.90
+  min_height: 150
+  expected_height: 176
+  max_height: 200
+  shaft_contrast: 50
+  shaft_fraction: 0.85
+  max_gap_px: 10
+  hanging_above_feet: 70
+  hanging_below_feet: 20
+  min_exposed_px: 20
+  locked_knot_score: 0.79

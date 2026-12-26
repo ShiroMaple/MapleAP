@@ -10,6 +10,10 @@ from typing import Callable, Optional, Tuple
 class BaseInput(ABC):
     """Abstract base for input controller implementations."""
 
+    def request_control_access(self) -> bool:
+        """Return whether the platform permits keyboard output, requesting access if needed."""
+        return True
+
     def set_input_blocker(self, blocker: Optional[Callable[[], bool]]) -> None:
         """Attach an optional predicate suppressing outgoing key/click actions while True."""
         self._input_blocker = blocker

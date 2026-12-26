@@ -6,12 +6,16 @@ from __future__ import annotations
 import ctypes
 from ctypes import wintypes
 import logging
+import sys
 import threading
 import time
 from typing import Callable, Dict, Optional, Set, Tuple
 
 from src.input.base import BaseInput
 from src.input.humanizer import Humanizer
+
+if sys.platform != "win32":
+    raise ImportError("The Windows input backend requires Windows")
 
 logger = logging.getLogger("MSAP.Input.Windows")
 
@@ -277,27 +281,36 @@ class WindowsDirectInput(BaseInput):
             return key.lower().strip() in self._held_keys
 
     def key_down(self, key: str) -> None:
-        if self._is_input_blocked():
-            return
+        self.try_key_down(key)
+
+    def try_key_down(self, key: str) -> bool:
+        """True means Windows queued the event. It cannot prove the game acted on it."""
         norm_key = key.lower().strip()
         if norm_key not in SCAN_CODES:
             logger.warning(f"Unmapped key: '{key}'")
-            return
+            return False
 
         scan_code, is_extended = SCAN_CODES[norm_key]
         with self._lock:
-            self._send_key_event(scan_code, is_extended, is_up=False)
+            if self._is_input_blocked() or not self._send_key_event(scan_code, is_extended, is_up=False):
+                return False
             self._held_keys.add(norm_key)
+            return True
 
     def key_up(self, key: str) -> None:
+        self.try_key_up(key)
+
+    def try_key_up(self, key: str) -> bool:
         norm_key = key.lower().strip()
         if norm_key not in SCAN_CODES:
-            return
+            return False
 
         scan_code, is_extended = SCAN_CODES[norm_key]
         with self._lock:
-            self._send_key_event(scan_code, is_extended, is_up=True)
+            if not self._send_key_event(scan_code, is_extended, is_up=True):
+                return False  # Leave it tracked so release_all can retry.
             self._held_keys.discard(norm_key)
+            return True
 
     def press(self, key: str, down_time: Optional[float] = None, precise: bool = False) -> None:
         if self._is_input_blocked():
@@ -329,8 +342,8 @@ class WindowsDirectInput(BaseInput):
             for k in list(self._held_keys):
                 if k in SCAN_CODES:
                     scan_code, is_extended = SCAN_CODES[k]
-                    self._send_key_event(scan_code, is_extended, is_up=True)
-            self._held_keys.clear()
+                    if self._send_key_event(scan_code, is_extended, is_up=True):
+                        self._held_keys.discard(k)
 
 
 class BackgroundWindowInput(BaseInput):

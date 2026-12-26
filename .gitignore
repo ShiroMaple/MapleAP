@@ -60,3 +60,14 @@ packaging/*_version.txt
 
 # 4. Runtime auto-scanned minimap topology cache
 config/maps/
+
+# Local replay fixtures include original game frames and logs.
+tests/fixtures/recordings/
+tests/fixtures/recordings_assassin/
+
+# Local characters, patrol settings and captured material
+config/local_templates/
+config/patrol_preferences.json
+config/classic_preferences.json
+config/characters/
+screenshots/

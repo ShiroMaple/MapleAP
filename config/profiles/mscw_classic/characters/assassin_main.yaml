@@ -1,0 +1,45 @@
+profile: mscw_classic
+character: assassin_main
+job: assassin
+status: verified
+# Select a configured trigger per run with --attack-key jump+a, jump+ctrl, ctrl or a (c aliases jump+a).
+attack_key: a
+keybindings:
+  attack: a
+  basic_attack: ctrl
+  jump_throw_trigger: c
+  jump_throw_high_trigger: v
+  jump: alt
+  potion_hp: shift
+  potion_mp: end
+supply: {hp_heal_pct: 60, mp_heal_pct: 50}
+casts: {}
+pose_region: [-34, -88, 34, -20]
+cast_region: [-62, -90, 62, -18]
+back_visible_rows: 32
+buff_keys: {haste: "1", booster: "2"}
+pose_front_fraction: 0.61
+plate_side: {width: 18, min_score: 0.88, min_pixels: 30}
+head_recovery:
+  # Relative to the calibrated standing pose and the nameplate center.
+  crop: [5, 0, 41, 15]
+  origin: [-18, -77]
+  score: 0.92
+  margin: 0.10
+face_crop: [5, 0, 41, 28]
+pet_food:
+  key: "5"
+  radius: [320, 190]
+  interval_sec: 0.25
+  score: 0.86
+  confirmations: 2
+  absent_sec: 5
+  cooldown_sec: 60
+  retry_sec: 5
+exit_hide:
+  key: "4"
+  after_attack_sec: 0.8
+  settle_sec: 0.10
+  poll_sec: 0.05
+  press_sec: 0.055
+  max_frame_age_sec: 0.24

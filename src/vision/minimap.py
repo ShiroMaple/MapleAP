@@ -13,6 +13,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import cv2
 import numpy as np
 
+from src.core.image_io import read_image
 from src.core.config import config
 from src.core.context import context
 from src.core.event_bus import event_bus, PlayerMovedEvent, StrangerDetectedEvent, RuneStateEvent
@@ -28,7 +29,10 @@ class MinimapTracker:
     _CACHED_CORNER_THRESHOLD: float = 0.72
     _HEADER_DIFF_THRESHOLD: float = 14.0
 
-    def __init__(self) -> None:
+    def __init__(self, *, profile_config=None, runtime_context=None) -> None:
+        # Offline readers may use another profile without rebinding module globals.
+        self._config = config if profile_config is None else profile_config
+        self._context = context if runtime_context is None else runtime_context
         self.minimap_rect: Optional[Tuple[int, int, int, int]] = None  # (x, y, w, h)
         self.calibrated: bool = False
         self._last_template_rect: Optional[Tuple[int, int, int, int]] = None
@@ -77,18 +81,20 @@ class MinimapTracker:
         self._last_header_sig = None
         self._last_content_bounds = None
         self.reset_visual_anchor()
-        templates_dir = config.get("vision.templates_dir", "assets/templates/profiles/classic_cn")
+        self._require_profile_templates = bool(self._config.get("vision.minimap.require_profile_templates", False))
+        self._map_title = self._config.get("vision.minimap.map_title")
+        templates_dir = self._config.get("vision.templates_dir", "assets/templates/profiles/classic_cn")
 
         def resolve_path(filename: str, legacy_subfolder: str = "minimap") -> str:
             # 1. Profile-specific template (portable runtime override -> bundled fallback)
             specific = resolve_resource_path(os.path.join(templates_dir, filename))
-            if os.path.exists(specific):
+            if os.path.exists(specific) or self._require_profile_templates:
                 return specific
 
             # 2. Legacy fallback (portable runtime override -> bundled fallback)
             legacy = resolve_resource_path(os.path.join("assets/templates/legacy", legacy_subfolder, filename))
             if os.path.exists(legacy):
-                logger.warning(f"Profile '{config.get('active_profile')}' lacks '{filename}', falling back to legacy: {legacy}")
+                logger.warning(f"Profile '{self._config.get('active_profile')}' lacks '{filename}', falling back to legacy: {legacy}")
                 return legacy
 
             return specific
@@ -98,15 +104,19 @@ class MinimapTracker:
         self.player_template = self._load_template(resolve_path("player_template.png", "minimap"))
         self.rune_template = self._load_template(resolve_path("rune_template.png", "rune"))
         self.other_template = self._load_template(resolve_path("other_template.png", "minimap"))
+        if self._require_profile_templates and any(
+            template is None for template in (self.tl_template, self.br_template, self.player_template)
+        ):
+            logger.warning("Minimap tracking unavailable: the active Profile lacks calibrated corner or player templates.")
 
     def _load_template(self, path: str) -> Optional[np.ndarray]:
         if os.path.exists(path):
-            img = cv2.imread(path, cv2.IMREAD_COLOR)
+            img = read_image(path, cv2.IMREAD_COLOR)
             return img
         return None
 
     def _manual_fallback_bounds(self) -> Tuple[int, int, int, int]:
-        bounds = config.get("vision.minimap.manual_bounds", [10, 35, 200, 150])
+        bounds = self._config.get("vision.minimap.manual_bounds", [10, 35, 200, 150])
         return (int(bounds[0]), int(bounds[1]), int(bounds[2]), int(bounds[3]))
 
     @staticmethod
@@ -172,7 +182,7 @@ class MinimapTracker:
 
         tl_h, tl_w = self.tl_template.shape[:2]
         br_h, br_w = self.br_template.shape[:2]
-        pad = 6
+        pad = 0 if self._require_profile_templates else 6
 
         tl_crop = frame[max(0, y - pad) : min(fh, y + tl_h + pad), max(0, x - pad) : min(fw, x + tl_w + pad)]
         if tl_crop.shape[0] < tl_h or tl_crop.shape[1] < tl_w:
@@ -201,10 +211,10 @@ class MinimapTracker:
         fh, fw = frame.shape[:2]
         self._last_frame_shape = (fh, fw)
 
-        if not config.get("vision.minimap.auto_detect", True) or self.tl_template is None or self.br_template is None:
+        if not self._require_profile_templates and not self._config.get("vision.minimap.auto_detect", True):
             self.minimap_rect = self._manual_fallback_bounds()
             self.calibrated = True
-            context.minimap_rect = self.minimap_rect
+            self._context.minimap_rect = self.minimap_rect
             return self.minimap_rect
 
         rect = self._locate_via_templates(frame)
@@ -214,22 +224,29 @@ class MinimapTracker:
             self._last_template_rect = rect
             self._last_header_sig = self._compute_header_sig(frame, rect)
             self.calibrated = True
-            context.minimap_rect = rect
+            self._context.minimap_rect = rect
             if prev_rect is not None and prev_rect != rect:
                 self.reset_visual_anchor()
                 logger.info(f"Minimap re-detected after map/layout change: {prev_rect} -> {rect}")
             return rect
 
+        if self._require_profile_templates:
+            self.minimap_rect = None
+            self.calibrated = False
+            self._context.minimap_rect = None
+            self._reset_active_map_state()
+            return None
+
         if preserve_on_miss and self._last_template_rect is not None:
             lx, ly, lw, lh = self._last_template_rect
             if lx >= 0 and ly >= 0 and lx + lw <= fw and ly + lh <= fh:
                 self.minimap_rect = self._last_template_rect
-                context.minimap_rect = self._last_template_rect
+                self._context.minimap_rect = self._last_template_rect
                 return self.minimap_rect
 
         self.minimap_rect = self._manual_fallback_bounds()
         self.calibrated = True
-        context.minimap_rect = self.minimap_rect
+        self._context.minimap_rect = self.minimap_rect
         return self.minimap_rect
 
     def update(self, frame: np.ndarray) -> Tuple[Optional[Tuple[float, float]], List[Tuple[int, int]]]:
@@ -243,19 +260,23 @@ class MinimapTracker:
 
         fh, fw = frame.shape[:2]
         frame_resized = self._last_frame_shape is not None and self._last_frame_shape != (fh, fw)
-        auto_enabled = bool(config.get("vision.minimap.auto_detect", True))
+        auto_enabled = self._require_profile_templates or bool(self._config.get("vision.minimap.auto_detect", True))
         has_templates = self.tl_template is not None and self.br_template is not None
+        now = time.monotonic()
+        interval = max(0.0, float(self._config.get("vision.minimap.redetect_interval_sec", 0.45)))
 
         if not self.calibrated or self.minimap_rect is None or frame_resized:
+            if self._require_profile_templates and not frame_resized:
+                if self._last_redetect_check > 0 and now - self._last_redetect_check < interval:
+                    return None, []
+            self._last_redetect_check = now
             self.locate_minimap(frame)
             if self.minimap_rect is None:
                 return None, []
         elif auto_enabled and has_templates:
             rx, ry, rw, rh = self.minimap_rect
             out_of_bounds = rx < 0 or ry < 0 or rx + rw > fw or ry + rh > fh
-            now = time.monotonic()
-            interval = max(0.0, float(config.get("vision.minimap.redetect_interval_sec", 0.45)))
-            if out_of_bounds or (now - self._last_redetect_check >= interval):
+            if self._require_profile_templates or out_of_bounds or (now - self._last_redetect_check >= interval):
                 self._last_redetect_check = now
                 corners_ok = (not out_of_bounds) and self._verify_cached_corners(frame, self.minimap_rect)
                 cur_sig = None if out_of_bounds else self._compute_header_sig(frame, self.minimap_rect)
@@ -280,15 +301,15 @@ class MinimapTracker:
             return None, []
 
         minimap = frame[y : y + h, x : x + w]
-        context.minimap_crop = minimap
+        self._context.minimap_crop = minimap
 
         # 1. Track Player Position & Strangers, Resolve Cached Map Platforms
         player_pos = self._track_player(minimap)
         content_bounds = self._detect_content_bounds(minimap, player_pos=player_pos)
         self._last_content_bounds = content_bounds
-        context.minimap_content_bounds = content_bounds
+        self._context.minimap_content_bounds = content_bounds
         strangers = self._detect_strangers(minimap)
-        context.detected_strangers = strangers
+        self._context.detected_strangers = strangers
         if strangers:
             event_bus.publish(StrangerDetectedEvent(stranger_count=len(strangers), positions=strangers))
 
@@ -300,10 +321,10 @@ class MinimapTracker:
         )
 
         if player_pos is not None:
-            context.set_player_pos(player_pos[0], player_pos[1])
+            self._context.set_player_pos(player_pos[0], player_pos[1])
             plat_bounds = self._lookup_platform_for_player(player_pos)
             self._current_platform_bounds = plat_bounds
-            context.set_current_platform_bounds(plat_bounds)
+            self._context.set_current_platform_bounds(plat_bounds)
             sx, sy = self.estimate_player_screen_pos(
                 frame.shape[1],
                 frame.shape[0],
@@ -311,21 +332,21 @@ class MinimapTracker:
                 content_bounds,
                 apply_visual_offset=True,
             )
-            context.set_player_screen_pos(sx, sy)
+            self._context.set_player_screen_pos(sx, sy)
             event_bus.publish(PlayerMovedEvent(x=player_pos[0], y=player_pos[1]))
         else:
-            context.set_current_platform_bounds(None)
+            self._context.set_current_platform_bounds(None)
 
         # 2. Track Runes on Minimap
         rune_pos = self._detect_rune(minimap)
         if rune_pos is not None:
-            if not context.rune_active:
-                context.rune_active = True
-                context.rune_pos = rune_pos
+            if not self._context.rune_active:
+                self._context.rune_active = True
+                self._context.rune_pos = rune_pos
                 event_bus.publish(RuneStateEvent(state="detected", location=(int(rune_pos[0]), int(rune_pos[1]))))
-        elif context.rune_active and not self._is_near_rune(player_pos, context.rune_pos):
+        elif self._context.rune_active and not self._is_near_rune(player_pos, self._context.rune_pos):
             # Rune was cleared
-            context.rune_active = False
+            self._context.rune_active = False
 
         return player_pos, strangers
 
@@ -334,10 +355,12 @@ class MinimapTracker:
         if self.player_template is not None:
             res = cv2.matchTemplate(minimap, self.player_template, cv2.TM_CCOEFF_NORMED)
             _, max_val, _, max_loc = cv2.minMaxLoc(res)
-            if max_val > 0.65:
+            if max_val > float(self._config.get("vision.minimap.player_template_min_similarity", 0.65)):
                 tw, th = self.player_template.shape[1], self.player_template.shape[0]
                 cx = max_loc[0] + tw / 2.0
                 cy = max_loc[1] + th / 2.0
+                if self._require_profile_templates:
+                    return cx, cy
                 # Refine with sub-pixel intensity centroid inside matched yellow dot patch
                 patch = minimap[max_loc[1] : max_loc[1] + th, max_loc[0] : max_loc[0] + tw]
                 if patch.size > 0:
@@ -349,14 +372,17 @@ class MinimapTracker:
                         cy = max_loc[1] + (m["m01"] / m["m00"])
                 return cx, cy
 
+        if self._require_profile_templates:
+            return self._track_player_at_edge(minimap)
+
         # Fallback: Color-based detection of player dot (typically bright yellow dot in MapleStory)
         hsv = cv2.cvtColor(minimap, cv2.COLOR_BGR2HSV)
-        h_min = config.get("vision.minimap.player_hsv.h_min", 20)
-        h_max = config.get("vision.minimap.player_hsv.h_max", 38)
-        s_min = config.get("vision.minimap.player_hsv.s_min", 160)
-        s_max = config.get("vision.minimap.player_hsv.s_max", 255)
-        v_min = config.get("vision.minimap.player_hsv.v_min", 180)
-        v_max = config.get("vision.minimap.player_hsv.v_max", 255)
+        h_min = self._config.get("vision.minimap.player_hsv.h_min", 20)
+        h_max = self._config.get("vision.minimap.player_hsv.h_max", 38)
+        s_min = self._config.get("vision.minimap.player_hsv.s_min", 160)
+        s_max = self._config.get("vision.minimap.player_hsv.s_max", 255)
+        v_min = self._config.get("vision.minimap.player_hsv.v_min", 180)
+        v_max = self._config.get("vision.minimap.player_hsv.v_max", 255)
         mask = cv2.inRange(hsv, (h_min, s_min, v_min), (h_max, s_max, v_max))
         contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
         for cnt in contours:
@@ -369,6 +395,43 @@ class MinimapTracker:
                     return cx, cy
 
         return None
+
+    def _track_player_at_edge(self, minimap: np.ndarray) -> Optional[Tuple[float, float]]:
+        """Match the visible part of a calibrated player marker at a map border."""
+        if self.player_template is None:
+            return None
+        edges = [(side, self._config.get(f"vision.minimap.player_{side}_edge")) for side in ("left", "right")]
+        if not any(isinstance(settings, dict) for _, settings in edges):
+            return None
+        template_height, template_width = self.player_template.shape[:2]
+        _, top, _, height = self._detect_content_bounds(minimap)
+        matches = []
+        for side, settings in edges:
+            if not isinstance(settings, dict):
+                continue
+            clipped = settings.get("clipped_columns")
+            search_width = settings.get("search_width")
+            min_similarity = settings.get("min_similarity")
+            if type(clipped) is not int or type(search_width) is not int or not isinstance(min_similarity, (int, float)):
+                continue
+            if not 0 < clipped < template_width or not 0 < min_similarity <= 1:
+                continue
+            if not template_width - clipped <= search_width <= minimap.shape[1] or height < template_height:
+                continue
+            if side == "left":
+                origin = 0
+                pattern = self.player_template[:, clipped:]
+                center_x = template_width / 2 - clipped
+            else:
+                origin = minimap.shape[1] - search_width
+                pattern = self.player_template[:, :-clipped]
+                center_x = template_width / 2
+            search = minimap[top:top + height, origin:origin + search_width]
+            scores = cv2.matchTemplate(search, pattern, cv2.TM_CCOEFF_NORMED)
+            _, similarity, _, (x, y) = cv2.minMaxLoc(scores)
+            if similarity >= min_similarity:
+                matches.append((origin + x + center_x, top + y + template_height / 2))
+        return matches[0] if len(matches) == 1 else None
 
     def _detect_strangers(self, minimap: np.ndarray) -> List[Tuple[int, int]]:
         """Detect red dots representing other players on the minimap."""
@@ -404,7 +467,7 @@ class MinimapTracker:
         if player_pos is None or rune_pos is None:
             return False
         dist = ((player_pos[0] - rune_pos[0]) ** 2 + (player_pos[1] - rune_pos[1]) ** 2) ** 0.5
-        return dist < config.get("navigation.move_tolerance", 3.5)
+        return dist < self._config.get("navigation.move_tolerance", 3.5)
 
     @staticmethod
     def _scan_border_thickness(strips) -> int:
@@ -445,7 +508,7 @@ class MinimapTracker:
         if mw < 16 or mh < 16:
             return (0, 0, mw, mh)
 
-        manual_bounds = config.get("vision.camera.minimap_content_bounds", None)
+        manual_bounds = self._config.get("vision.camera.minimap_content_bounds", None)
         if isinstance(manual_bounds, (list, tuple)) and len(manual_bounds) == 4:
             bx = max(0, min(int(manual_bounds[0]), mw - 1))
             by = max(0, min(int(manual_bounds[1]), mh - 1))
@@ -532,7 +595,7 @@ class MinimapTracker:
         self._static_bg_visited = None
         self._current_platform_bounds = None
         self._reset_active_map_state()
-        context.set_current_platform_bounds(None)
+        self._context.set_current_platform_bounds(None)
 
     def _update_static_minimap_bg(
         self,
@@ -602,7 +665,7 @@ class MinimapTracker:
         if py >= y_max - 7:
             return (float(x_min), float(x_max), py)
 
-        slope_tol = max(1, min(6, int(config.get("navigation.generic_patrol.slope_tolerance_px", 3))))
+        slope_tol = max(1, min(6, int(self._config.get("navigation.generic_patrol.slope_tolerance_px", 3))))
         bg_f = clean.astype(np.float32)
         gray_f = cv2.cvtColor(clean, cv2.COLOR_BGR2GRAY).astype(np.float32)
 
@@ -727,7 +790,7 @@ class MinimapTracker:
         """Calibrate screen camera residual between visual character tracking and minimap projection."""
         if frame_w <= 0 or frame_h <= 0:
             return
-        cb = content_bounds or self._last_content_bounds or context.minimap_content_bounds
+        cb = content_bounds or self._last_content_bounds or self._context.minimap_content_bounds
         if player_pos is not None:
             raw_sx, raw_sy = self.estimate_player_screen_pos(
                 frame_w, frame_h, player_pos, cb, apply_visual_offset=False
@@ -763,11 +826,11 @@ class MinimapTracker:
         """Project player minimap coordinates to screen coordinates via 2D camera viewport clamping."""
         cx, cy, cw, ch = content_bounds
         if cw <= 0 or ch <= 0 or frame_w <= 0 or frame_h <= 0:
-            y_ratio = float(config.get("vision.camera.player_screen_y_ratio", 0.54))
+            y_ratio = float(self._config.get("vision.camera.player_screen_y_ratio", 0.54))
             sx, sy = (frame_w * 0.5, frame_h * y_ratio)
         else:
-            scale = max(1.0, float(config.get("vision.camera.pixels_per_minimap_px", 16.0)))
-            y_ratio = min(max(float(config.get("vision.camera.player_screen_y_ratio", 0.54)), 0.1), 0.9)
+            scale = max(1.0, float(self._config.get("vision.camera.pixels_per_minimap_px", 16.0)))
+            y_ratio = min(max(float(self._config.get("vision.camera.player_screen_y_ratio", 0.54)), 0.1), 0.9)
 
             world_w = cw * scale
             world_h = ch * scale
@@ -802,26 +865,27 @@ class MinimapTracker:
         self._pending_map_shape = None
         self._pending_content_bounds = None
         self._force_rescan_pending = False
-        context.set_minimap_map_state("", [], False, "idle")
+        self._context.set_minimap_map_state("", [], False, "idle")
 
     @staticmethod
     def _safe_profile_slug(raw: str) -> str:
-        cleaned = re.sub(r"[^a-zA-Z0-9._-]+", "_", str(raw or "default").strip()).strip("._")
+        from src.core.game_profiles import calibration_id
+        cleaned = re.sub(r"[^a-zA-Z0-9._-]+", "_", calibration_id(str(raw or "default").strip())).strip("._")
         return cleaned or "default"
 
     def _get_map_cache_dir(self) -> str:
-        root = str(config.get("vision.minimap.map_cache_dir", "config/maps") or "config/maps")
-        profile = self._safe_profile_slug(str(config.get("active_profile", "default") or "default"))
+        root = str(self._config.get("vision.minimap.map_cache_dir", "config/maps") or "config/maps")
+        profile = self._safe_profile_slug(str(self._config.get("active_profile", "default") or "default"))
         return resolve_writable_path(os.path.join(root, profile))
 
     def _get_map_cache_read_dirs(self) -> List[str]:
-        root = str(config.get("vision.minimap.map_cache_dir", "config/maps") or "config/maps")
-        profile = self._safe_profile_slug(str(config.get("active_profile", "default") or "default"))
+        root = str(self._config.get("vision.minimap.map_cache_dir", "config/maps") or "config/maps")
+        profile = self._safe_profile_slug(str(self._config.get("active_profile", "default") or "default"))
         return resolve_resource_dirs(os.path.join(root, profile))
 
     def _ensure_map_index_loaded(self) -> List[Dict[str, Any]]:
-        root = str(config.get("vision.minimap.map_cache_dir", "config/maps") or "config/maps")
-        profile = self._safe_profile_slug(str(config.get("active_profile", "default") or "default"))
+        root = str(self._config.get("vision.minimap.map_cache_dir", "config/maps") or "config/maps")
+        profile = self._safe_profile_slug(str(self._config.get("active_profile", "default") or "default"))
         if (
             self._map_index_cache is not None
             and self._map_index_profile == profile
@@ -867,7 +931,7 @@ class MinimapTracker:
         inner_list = [round(float(v), 2) for v in inner_sig.flatten().tolist()]
         payload = {
             "version": 1,
-            "profile": self._safe_profile_slug(str(config.get("active_profile", "default") or "default")),
+            "profile": self._safe_profile_slug(str(self._config.get("active_profile", "default") or "default")),
             "map_id": map_id,
             "minimap_size": [int(minimap_shape[0]), int(minimap_shape[1])],
             "content_bounds": [int(v) for v in content_bounds],
@@ -903,8 +967,8 @@ class MinimapTracker:
         os.replace(idx_tmp, idx_path)
 
     def _load_map_file(self, map_id: str) -> Optional[Dict[str, Any]]:
-        root = str(config.get("vision.minimap.map_cache_dir", "config/maps") or "config/maps")
-        profile = self._safe_profile_slug(str(config.get("active_profile", "default") or "default"))
+        root = str(self._config.get("vision.minimap.map_cache_dir", "config/maps") or "config/maps")
+        profile = self._safe_profile_slug(str(self._config.get("active_profile", "default") or "default"))
         map_path = resolve_resource_path(os.path.join(root, profile, f"{map_id}.json"))
         if not os.path.exists(map_path):
             return None
@@ -934,6 +998,34 @@ class MinimapTracker:
             return np.zeros((6, 24), dtype=np.float32)
         gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
         return cv2.resize(gray, (24, 6), interpolation=cv2.INTER_AREA).astype(np.float32)
+
+    def _map_header_signature(self, minimap: np.ndarray, bounds: Tuple[int, int, int, int]) -> Optional[np.ndarray]:
+        if self._map_title is None:
+            return self._compute_widget_header_sig(minimap, bounds)
+        try:
+            x, y, width, height = self._map_title["box"]
+            brightness = int(self._map_title["brightness_min"])
+            max_difference = float(self._map_title["max_difference"])
+            right_inset = self._map_title.get("right_inset")
+        except (TypeError, KeyError, ValueError, OverflowError):
+            return None
+        if not all(type(value) is int for value in (x, y, width, height)):
+            return None
+        if not 0 <= brightness <= 255 or not 0 <= max_difference < 100:
+            return None
+        mh, mw = minimap.shape[:2]
+        right = x + width
+        if right_inset is not None:
+            if type(right_inset) is not int or right_inset < 0:
+                return None
+            right = min(right, mw - right_inset)
+        if min(x, y) < 0 or min(width, height) <= 0 or not x < right <= mw or y + height > mh:
+            return None
+        gray = cv2.cvtColor(minimap[y:y + height, x:right], cv2.COLOR_BGR2GRAY)
+        ink = gray >= brightness
+        if not 0.01 < ink.mean() < 0.5:
+            return None
+        return ink.astype(np.float32) * 100.0
 
     @staticmethod
     def _build_clean_inner(
@@ -988,6 +1080,10 @@ class MinimapTracker:
             return 999.0
         return float(np.mean(np.abs(a - b)))
 
+    def _matches_header(self, a: Optional[np.ndarray], b: Optional[np.ndarray], legacy_limit: float) -> bool:
+        limit = legacy_limit if self._map_title is None else float(self._map_title["max_difference"])
+        return self._sig_diff(a, b) <= limit
+
     def _find_cached_map(
         self,
         mw: int,
@@ -1006,8 +1102,8 @@ class MinimapTracker:
             einn = np.asarray(entry.get("inner_sig") or [], dtype=np.float32).reshape(inner_sig.shape) if len(entry.get("inner_sig") or []) == inner_sig.size else None
             hd = self._sig_diff(hdr_sig, ehdr)
             ind = self._sig_diff(inner_sig, einn)
-            if hd <= 8.5 and ind <= 8.5:
-                score = hd + ind
+            if self._matches_header(hdr_sig, ehdr, 8.5) and (self._map_title is not None or ind <= 8.5):
+                score = hd if self._map_title is not None else hd + ind
                 if score < best_score:
                     best_score = score
                     best_entry = entry
@@ -1212,7 +1308,7 @@ class MinimapTracker:
             return None
 
         px, py = float(player_pos[0]), float(player_pos[1])
-        best: Optional[Tuple[float, float, float, float]] = None  # (score, left_x, right_x, surf_y)
+        best = None
         for plat in self._current_map_platforms:
             lx = float(plat.get("left_x", 0.0))
             rx = float(plat.get("right_x", 0.0))
@@ -1222,8 +1318,11 @@ class MinimapTracker:
                 if -3.5 <= dy <= 8.5:
                     # Player center usually hovers 1..2px above walkable ridge surface
                     err = abs(dy - 1.5)
-                    if best is None or err < best[0]:
-                        best = (err, lx, rx, float(round(surf_y, 2)))
+                    # An adjacent stair can have a closer Y while still being beyond
+                    # the player. Use the edge tolerance only if no floor contains X.
+                    score = (not lx <= px <= rx, err)
+                    if best is None or score < best[0]:
+                        best = (score, lx, rx, float(round(surf_y, 2)))
 
         if best is None:
             return None
@@ -1241,7 +1340,12 @@ class MinimapTracker:
         if mw < 16 or mh < 16:
             return
 
-        hdr_sig = self._compute_widget_header_sig(minimap, content_bounds)
+        hdr_sig = self._map_header_signature(minimap, content_bounds)
+        if hdr_sig is None:
+            self._pending_map_frames = []
+            self._current_map_scan_status = "settling"
+            self._context.set_minimap_map_state("", [], False, "settling")
+            return
         clean_inner = self._build_clean_inner(
             minimap,
             content_bounds,
@@ -1258,10 +1362,14 @@ class MinimapTracker:
             not self._force_rescan_pending
             and self._current_map_id
             and self._current_map_shape == (mw, mh)
-            and self._sig_diff(hdr_sig, self._current_hdr_sig) <= 9.0
-            and self._sig_diff(inner_sig, self._current_inner_sig) <= 8.5
+            and self._matches_header(hdr_sig, self._current_hdr_sig, 9.0)
+            and (self._map_title is not None or self._sig_diff(inner_sig, self._current_inner_sig) <= 8.5)
         ):
             self._pending_map_frames = []
+            if self._current_map_scan_status == "settling":
+                status = "safe_zone" if self._current_is_safe_zone else "cached"
+                self._current_map_scan_status = status
+                self._context.set_minimap_map_state(self._current_map_id, self._current_map_platforms, self._current_is_safe_zone, status)
             return
 
         # Cache lookup path (skipped during explicit user rescan so fresh extraction runs cleanly)
@@ -1282,19 +1390,19 @@ class MinimapTracker:
                     self._current_hdr_sig = hdr_sig
                     self._current_inner_sig = inner_sig
                     self._pending_map_frames = []
-                    context.set_minimap_map_state(map_id, platforms, is_safe, status)
+                    self._context.set_minimap_map_state(map_id, platforms, is_safe, status)
                     logger.info(
                         f"Loaded cached minimap '{map_id}' ({len(platforms)} platforms/slopes, safe_zone={is_safe})."
                     )
                     return
 
         # New/rescanned map settling path (accumulate N consistent clean frames before one-shot scan)
-        settle_needed = max(1, int(config.get("vision.minimap.map_scan_settle_frames", 2)))
+        settle_needed = max(1, int(self._config.get("vision.minimap.map_scan_settle_frames", 2)))
         pending_ok = (
             bool(self._pending_map_frames)
             and self._pending_map_shape == (mw, mh)
-            and self._sig_diff(hdr_sig, self._pending_hdr_sig) <= 8.5
-            and self._sig_diff(inner_sig, self._pending_inner_sig) <= 8.5
+            and self._matches_header(hdr_sig, self._pending_hdr_sig, 8.5)
+            and (self._map_title is not None or self._sig_diff(inner_sig, self._pending_inner_sig) <= 8.5)
         )
         if pending_ok:
             self._pending_map_frames.append(clean_inner)
@@ -1307,7 +1415,7 @@ class MinimapTracker:
 
         if len(self._pending_map_frames) < settle_needed:
             self._current_map_scan_status = "settling"
-            context.set_minimap_map_state(self._current_map_id, self._current_map_platforms, self._current_is_safe_zone, "settling")
+            self._context.set_minimap_map_state(self._current_map_id, self._current_map_platforms, self._current_is_safe_zone, "settling")
             return
 
         # Fuse clean frames and run one-shot full-map extraction
@@ -1324,10 +1432,15 @@ class MinimapTracker:
         platforms = self._extract_map_platforms_and_slopes(fused, content_bounds)
         self._map_scan_count += 1
 
-        digest_bytes = np.concatenate([hdr_sig.flatten(), inner_sig.flatten()]).tobytes()
+        identity = hdr_sig if self._map_title is not None else np.concatenate([hdr_sig.flatten(), inner_sig.flatten()])
+        digest_bytes = identity.tobytes()
         digest = hashlib.sha1(digest_bytes).hexdigest()[:8]
-        map_id = self._current_map_id if (self._force_rescan_pending and self._current_map_id) else f"map_{mw}x{mh}_{digest}"
-        is_safe = bool(self._current_is_safe_zone) if self._force_rescan_pending else False
+        rescanning_current = (
+            self._force_rescan_pending and self._current_map_id
+            and (self._map_title is None or self._matches_header(hdr_sig, self._current_hdr_sig, 8.5))
+        )
+        map_id = self._current_map_id if rescanning_current else f"map_{mw}x{mh}_{digest}"
+        is_safe = bool(self._current_is_safe_zone) if rescanning_current else False
 
         self._persist_map_entry(
             map_id=map_id,
@@ -1348,7 +1461,7 @@ class MinimapTracker:
         self._current_inner_sig = inner_sig
         self._pending_map_frames = []
         self._force_rescan_pending = False
-        context.set_minimap_map_state(map_id, platforms, is_safe, status)
+        self._context.set_minimap_map_state(map_id, platforms, is_safe, status)
         logger.info(
             f"Scanned & cached minimap '{map_id}': {len(platforms)} platforms/slopes extracted (settle={len(aligned_frames)})."
         )
@@ -1374,7 +1487,7 @@ class MinimapTracker:
                 platforms=self._current_map_platforms,
                 is_safe_zone=new_safe,
             )
-        context.set_minimap_map_state(
+        self._context.set_minimap_map_state(
             self._current_map_id,
             self._current_map_platforms,
             new_safe,
@@ -1382,11 +1495,11 @@ class MinimapTracker:
         )
         if new_safe:
             self._current_platform_bounds = None
-            context.set_current_platform_bounds(None)
-        elif context.player_pos != (0.0, 0.0):
-            bounds = self._lookup_platform_for_player(context.player_pos)
+            self._context.set_current_platform_bounds(None)
+        elif self._context.player_pos != (0.0, 0.0):
+            bounds = self._lookup_platform_for_player(self._context.player_pos)
             self._current_platform_bounds = bounds
-            context.set_current_platform_bounds(bounds)
+            self._context.set_current_platform_bounds(bounds)
         logger.info(f"Updated minimap '{self._current_map_id}' safe_zone={new_safe}")
         return True
 
@@ -1395,7 +1508,7 @@ class MinimapTracker:
         self._pending_map_frames = []
         self._force_rescan_pending = True
         self._current_map_scan_status = "settling"
-        context.set_minimap_map_state(
+        self._context.set_minimap_map_state(
             self._current_map_id,
             self._current_map_platforms,
             self._current_is_safe_zone,

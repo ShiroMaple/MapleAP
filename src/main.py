@@ -5,6 +5,7 @@ Supports both modern Qt Desktop GUI and headless CLI execution modes.
 
 from __future__ import annotations
 import argparse
+import json
 import logging
 import os
 import sys
@@ -29,8 +30,20 @@ from src.core.app_bootstrap import (
     show_fatal_dialog,
 )
 from src.core.paths import resolve_resource_path
+from src.version import __version__
 
 logger = logging.getLogger("MSAP")
+
+
+def macos_permission_status() -> dict[str, bool]:
+    """Read permission state without displaying prompts or sending input."""
+    import Quartz
+
+    return {
+        "screen_recording": bool(Quartz.CGPreflightScreenCaptureAccess()),
+        "keyboard_control": bool(Quartz.CGPreflightPostEventAccess()),
+        "input_monitoring": bool(Quartz.CGPreflightListenEventAccess()),
+    }
 
 
 def run_diagnostics() -> None:
@@ -95,8 +108,13 @@ def run_cli_mode(routine_path: str | None, job_name: str | None) -> None:
     from src.core.context import context
     from src.engine import engine
 
+    start_key = keyboard.Key.__members__.get("insert", keyboard.Key.f11)
+    pause_key = keyboard.Key.__members__.get("pause", keyboard.Key.f12)
+    start_label = "Insert" if start_key != keyboard.Key.f11 else "F11"
+    pause_label = "Pause/Break" if pause_key != keyboard.Key.f12 else "F12"
+
     print("\n[~] Starting MSAP in Headless CLI Mode...")
-    print("Hotkeys: [Insert] = Start/Stop | [Pause/Break] = Pause | [Ctrl+C] = Exit\n")
+    print(f"Hotkeys: [{start_label}] = Start/Stop | [{pause_label}] = Pause | [Ctrl+C] = Exit\n")
 
     if job_name:
         engine.load_job(job_name)
@@ -110,14 +128,14 @@ def run_cli_mode(routine_path: str | None, job_name: str | None) -> None:
 
     def on_press(key):
         try:
-            if key == keyboard.Key.insert:
+            if key == start_key:
                 if context.is_running:
                     engine.stop()
                     print("\n[■] Bot Stopped")
                 else:
                     engine.start()
                     print("\n[▶] Bot Running")
-            elif key == keyboard.Key.pause:
+            elif key == pause_key:
                 engine.pause()
                 status = "Paused" if context.is_paused else "Resumed"
                 print(f"\n[⏸] Bot {status}")
@@ -147,16 +165,76 @@ def run_cli_mode(routine_path: str | None, job_name: str | None) -> None:
 
 def main() -> int:
     bootstrap_sys_paths()
-    log_path = configure_app_logging("msap.log")
+    if sys.argv[1:2] == ["--patrol-worker"]:
+        from tools.patrol_worker import main as run_worker
+        del sys.argv[1]
+        return run_worker()
 
     parser = argparse.ArgumentParser(description="MSAP (MapleStoryAutoPilot): Automation Framework for MapleStory Worlds (Unity)")
+    parser.add_argument("--version", action="version", version=f"MSAP v{__version__}")
+    parser.add_argument("--profile", help="Select the GUI profile for this launch only")
     parser.add_argument("--no-gui", action="store_true", help="Launch in headless terminal CLI mode")
     parser.add_argument("--test", action="store_true", help="Run system diagnostics and verify dependencies")
+    parser.add_argument("--check-platform", metavar="PROFILE",
+                        help="Load the packaged single-platform strategy without game capture or input")
+    parser.add_argument("--check-desktop", nargs="?", const="", metavar="PROFILE",
+                        help="Check the offscreen console and its loadout workers without game access")
+    parser.add_argument("--permissions", action="store_true", help="Print macOS permission status without requesting access")
     parser.add_argument("--routine", type=str, default=None, help="Path to initial Routine CSV")
     parser.add_argument("--job", type=str, default=None, help="Job CommandBook name or file path")
 
     args = parser.parse_args()
+    if args.profile:
+        from src.core.config import config
+        if args.no_gui or args.test or args.permissions or args.check_platform or args.check_desktop is not None:
+            parser.error("--profile selects the desktop workspace only")
+        if args.profile not in config.list_profiles() or not config.switch_profile(args.profile, persist=False):
+            parser.error("Unknown desktop profile")
+    if args.permissions:
+        if sys.platform != "darwin":
+            parser.error("--permissions requires macOS")
+        print(json.dumps(macos_permission_status()))
+        return 0
 
+    log_path = configure_app_logging("msap.log")
+    logger.info("MSAP v%s on %s", __version__, sys.platform)
+    if args.check_desktop is not None:
+        if args.no_gui or args.test or args.check_platform:
+            parser.error("--check-desktop is a standalone diagnostic")
+        try:
+            from src.gui.patrol_check import check_desktop
+            jobs = check_desktop(args.check_desktop)
+            logger.info("Desktop check passed: MSAP v%s, %s", __version__, ", ".join(jobs))
+            return 0
+        except Exception:
+            logger.exception("Desktop check failed")
+            return 1
+    if args.check_platform:
+        try:
+            from queue import SimpleQueue
+            from src.core.config import config
+            from src.decision.single_platform import MODE, PlatformCombat, ProfileWarningStrategy
+            if args.check_platform not in config.list_profiles() or not config.switch_profile(
+                    args.check_platform, persist=False):
+                raise ValueError("Single-platform strategy not available for this profile")
+            if args.check_platform == "classic_cn":
+                from tools.classic_session import check_platform
+                logger.info("CN single-platform check passed: %s", check_platform())
+                return 0
+            if not config.get(f"navigation.{MODE}.enabled"):
+                raise ValueError("Single-platform strategy not available for this profile")
+            profile = config.raw
+            from src.core.asset_pack import check_installation
+            check_installation()
+            warning = ProfileWarningStrategy(profile["safety"]["lie_detector"])
+            if "include_candidates" in profile["navigation"][MODE]:
+                profile["navigation"][MODE]["include_candidates"] = True
+            pipe = PlatformCombat(profile, None, warning, 0, SimpleQueue())
+            logger.info("Single-platform assets loaded: %s, %s poses", args.check_platform, len(pipe.probe.poses))
+            return 0
+        except Exception:
+            logger.exception("Single-platform startup check failed")
+            return 1
     if args.test:
         run_diagnostics()
         return 0
@@ -175,6 +253,13 @@ def main() -> int:
 
     install_gui_excepthook("MSAP", log_path, logger)
     try:
+        from src.core.config import config
+        if not args.profile:
+            saved = config._resolved_user_path()
+            preferred = config.get("desktop_profile")
+            if (preferred and preferred in config.list_profiles()
+                    and (not os.path.isfile(saved) or not config._load_file(saved).get("active_profile"))):
+                config.switch_profile(preferred, persist=False)
         from src.gui.app import launch_gui
         return int(launch_gui())
     except Exception as exc:

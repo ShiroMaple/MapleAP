@@ -1,0 +1,9 @@
+profile: mscw_classic
+exploration:
+  edge_lead_px: 125
+  edge_frames: 3
+  revisit_sec: 18.0
+  stalled_sec: 1.5
+  min_progress_px: 12
+  max_leg_sec: 24
+  floor_slop_px: 22

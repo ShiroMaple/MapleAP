@@ -3,7 +3,7 @@
 ## 1. 项目背景与目标
 
 本项目旨在构建一个高工程化、高扩展性、跨平台的 **MapleStory Worlds（以 Unity 引擎驱动的 Artale 等子世界）外部计算机视觉与键鼠自动化机器人框架**。
-在设计上，以 **[auto-maple](file:///g:/CodeSpace/MapleAP/reference/auto-maple)** 的多线程组件化、虚拟机/解释器架构（Routine + CommandBook + QuadTree/A*）为核心骨架，深度融合 **[MapleStoryAutoLevelUp](file:///g:/CodeSpace/MapleAP/reference/MapleStoryAutoLevelUp)** 在 Artale 游戏生态中的成熟功能闭环（独立喝药、血条读取、小地图特征、掉线重登、防封换频），并吸收 **[maplestory-worlds-automation](file:///g:/CodeSpace/MapleAP/reference/maplestory-worlds-automation)** 的现代深度学习（YOLOv8-Nano / ONNX Runtime）目标检测能力。
+在设计上，以 **auto-maple** 的多线程组件化、虚拟机/解释器架构（Routine + CommandBook + QuadTree/A*）为核心骨架，深度融合 **[MapleStoryAutoLevelUp](../reference/MapleStoryAutoLevelUp)** 在 Artale 游戏生态中的成熟功能闭环（独立喝药、血条读取、小地图特征、掉线重登、防封换频），并吸收 **[maplestory-worlds-automation](../reference/maplestory-worlds-automation)** 的现代深度学习（YOLOv8-Nano / ONNX Runtime）目标检测能力。
 
 ---
 

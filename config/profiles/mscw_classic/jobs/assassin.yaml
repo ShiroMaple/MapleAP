@@ -1,0 +1,213 @@
+profile: mscw_classic
+job: assassin
+status: verified
+attack_strategy: throw
+exit_strategy: dark_sight
+verified_modes: [basic, jump_throw]
+trial_modes: [jump_basic]
+# Ctrl and jump throw trials. Conservative same-floor tolerance and pacing, not measured limits.
+skill: basic_attack
+mode_skills: {jump_throw: jump_throw}
+combat:
+  attack_reach_x: 400  # User-selected trial distance (px)
+  attack_reach_up: 20
+  attack_reach_down: 20
+  attack_cooldown_sec: 0.7
+settle_sec: 0.10
+patrol_settle_frames: 2
+input_timing:
+  turn_sec: 0.035
+  attack_hold_sec: 0.055
+  move_sec: 0.095
+# Provisional half-angles. Jump lift estimates early release, not apex height.
+throw_cone:
+  up_deg: 20
+  max_rise_px: 220  # feet to feet, before apex lift
+  down_deg: 20
+  minimum_px: 20
+  jump_lift_px: 12
+  stationary_without_support: true
+  search_padding_px: 185
+  trajectory:
+    clearance_px: 6
+    surface_memory_sec: 0.85
+    apex_lift_px: 94
+    step_rise_px: 38  # Prefer apex throws above this observed height difference.
+    # High throw from Alt down, calibrated on stationary jumps.
+    high_jump: {delay_ms: 325, delay_jitter_ms: 15, timeout_ms: 390}
+    feedback_sec: 0.65
+    feedback_timeout: 1.1
+    memory_sec: 3.0
+    region_px: 90
+    floor_slop: 24
+    bar_radius: 38
+    misses: 2
+allow_mp_during_hp_cooldown: true
+hp_animation: {min_drop: 2.0, anticipate_pct: 5, max_gap_sec: 0.12}
+followup_sec: 0.85
+repeat_sec: 0.8
+# Alt then A confirmed on this client. Manual and automatic repeats share repeat_sec.
+jump_combo: {delay_ms: 25, delay_jitter_ms: 10, hold_ms: 52}
+timed_buffs:
+  after_attack_sec: 0.8
+  after_buff_sec: 0.8
+  intervals_sec:
+    haste: 300
+    booster: 100
+# Screen-space evidence and tracker calibration come from this profile's loadouts and vision.
+local_battle:
+  memory_repeat_mult: 1.0
+  memory_pad_sec: 0.15
+  max_predicted_attacks: 1
+  finish_overlap_px: 32  # approaching mob hidden behind the player
+  damage_history: {window: 12, min_samples: 3, cap: 0.40, fraction: 0.8}
+# Close-range same-layer low jump-throw policy (jump_throw mode only).
+close_throw:
+  enabled: true
+  max_dx_px: 90.0
+  floor_tolerance_px: 22.0
+  min_edge_margin_px: 64.0
+  min_frame_margin_sec: 0.087
+# Same-floor jump safety. Only a live contact threat can interrupt a low throw.
+knockback:
+  reach_px: 200
+  contact_px: 26
+  lookahead_sec: 0.70  # One observed low jump.
+  approach_ratio: 0.5  # Shorten the forecast when there is room to land.
+  pulse_sec: 0.095
+# User-drawn limits are in native minimap widget pixels, independent of browser zoom.
+patrol_bounds:
+  enabled: true
+  start_y_tolerance_px: 1.5
+  default_tolerance_px: 2
+  min_width_px: 6
+  max_tolerance_px: 8
+  editor_timeout_sec: 600
+  recover_timeout_sec: 4.0
+  lost_timeout_sec: 3.0
+  lost_attack_sec: 1.0
+  paired_knot_score: 0.80  # local refinement only, within the annotated shaft
+  turn_margin_px: 1.5
+  same_layer_y_px: 5
+  max_height_tolerance_px: 20  # minimap px
+  patrol_inset_px: 200         # game px per side
+  idle_width_px: 400           # game px, exclusive
+  pickup_lock_sec: 0.35
+  minimap_recovery:
+    enabled: true
+    pulse_sec: 0.12
+    move_memory_sec: 2.0
+    edge_margin_px: 1.5
+    stuck_timeout_sec: 0.65
+    stuck_min_move_px: 0.5
+    max_pulses: 0
+home_return: {enabled: true, timeout_sec: 4.0, max_attempts: 2}
+# Autonomous local ledge crossing for same-floor mode (no CLI flags).
+ledge_move:
+  enabled: true
+  min_step_px: 12
+  max_up_px: 72
+  max_down_px: 72
+  same_layer_max_dy_px: 34
+  min_landing_px: 80
+  screen_margin_px: 16
+  edge_probe_px: 196
+  scan_ahead_px: 380
+  approach_max_px: 220
+  up_takeoff_max_px: 96
+  # Shorter approach on a mapped tall riser, or retry of the same missed lip.
+  tall_up_takeoff_px: 56
+  down_takeoff_max_px: 76
+  max_edge_gap_px: 24
+  confirm_frames: 2
+  match_tol_x: 36
+  match_tol_y: 12
+  lip_contrast: 22.0
+  lip_min_luma: 135.0
+  lip_run_gap_px: 20
+  lip_min_votes: 36
+  min_lip_density: 0.55
+  body_match_min: 0.50
+  riser_match_min: 0.55
+  floor_conn_min: 0.55
+  air_above_max: 0.35
+  chroma_dist: 26.0
+  shadow_sat_min: 50
+  shadow_val_min: 60
+  shadow_scale: 0.35
+  texture_ratio: 0.45
+  approach_pulse_sec: 0.08
+  up_hold_sec: 0.18
+  down_hold_sec: 0.12
+  fail_detect_sec: 0.85
+  hop_timeout_sec: 1.6
+  stable_frames: 2
+  retry_sec: 4.0
+  cooldown_sec: 1.5
+  bounded_rock_step:
+    enabled: true
+    top_sat_min: 42
+    crack_val_min: 25
+    max_above_sat: 45
+    min_above_sat_gap: 10
+    min_lip_rock_ratio: 0.55
+    max_top_slope: 0.25
+    max_top_residual_px: 4.5
+    min_riser_slope: 0.45
+    max_riser_run_px: 56
+    max_gap_px: 18
+    max_air_gap_px: 4
+# Safe frame-verified same-direction lease renewal and ledge execution gating.
+walk_smoothing:
+  enabled: true
+  max_extend_sec: 0.15
+  brake_pad_px: 20
+  approach_brake_px: 96
+  camera_shift_pad_px: 16
+  max_dy_px: 10
+  min_hop_margin_sec: 0.10
+  min_approach_margin_sec: 0.05
+  min_after_attack_sec: 0.65
+
+# Two current-frame observations, idle and facing the target. One stationary trial.
+occlusion_review:
+  candidate_limit: 2
+  budget_ms: 14
+  pad_px: 60
+  match_px: 58
+  max_gap_sec: 0.28
+  clear_sec: 1.25
+
+# Shallow Passage / Forbidden Entrance, left rock below the starting ledge.
+# Calibrated on stationary_record_20261223_233609 frame 966 (approx. 40 s).
+stationary_foreground:
+  template: shallow_left_rock.png
+  left: 55
+  below_floor: 26
+  score: 0.95
+  max_x: 220
+  support: {window: 13, votes: 6}
+
+# Optional periodic same-layer loot sweep and return for --stationary --stationary-loot.
+stationary_loot:
+  interval_sec: 60.0          # Seconds from earliest confirmed drop before preempting combat.
+  idle_delay_sec: 1.0         # Early sweep when combat has been idle/empty with confirmed drops.
+  scan_interval_sec: 0.32     # Throttle drop template matching while idle between sweeps.
+  confirm_frames: 2           # Consecutive scans required to confirm a drop pile.
+  disappear_confirm_frames: 2 # Consecutive absent scans before treating a locked pile as cleared.
+  max_dx_px: 420.0            # Max horizontal distance from origin (reaches x=330-390 from x=20).
+  edge_margin_px: 36.0        # Player margin from current connected span edges while approaching.
+  drop_edge_margin_px: 24.0   # Reject drops closer than this to the current connected span edge.
+  pet_wait_sec: 0.8           # Wait after arriving so the pet can loot before rechecking.
+  max_loot_presses: 3         # Bounded manual loot-key retries per pile for residual drops.
+  loot_press_interval_sec: 0.35
+  trip_timeout_sec: 12.0      # Total approach/recheck budget before returning to origin.
+  abort_cooldown_sec: 5.0     # Cooldown after an aborted or timed-out sweep.
+  recheck_drift_px: 20.0      # Re-approach if displaced this far past arrival_px during recheck.
+
+# Shallow Passage / Forbidden Entrance, 20261224_010605. The left wall
+# clips a third marker column. Only the stationary reader uses this override.
+stationary_anchor:
+  player_left_edge: {clipped_columns: 3, search_width: 14, min_similarity: 0.90}
+  rock_vertical_search_px: 12
+  floor_slop_px: 2

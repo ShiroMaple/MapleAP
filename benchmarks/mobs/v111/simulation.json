@@ -1,0 +1,125 @@
+[
+  {
+    "duration_sec": 119.9,
+    "terminal_loss_sec": 0,
+    "scene": "hidden",
+    "version": "0.11",
+    "mode": "simulation",
+    "stop": "end",
+    "base": null,
+    "world_span_px": 252.0,
+    "camera_span_px": 0.0,
+    "scan_union_px": 1366.0,
+    "turns": [],
+    "searches": [
+      {
+        "world_span_px": 252.0,
+        "camera_span_px": 0.0,
+        "start": 0.0,
+        "observed_sec": 119.9,
+        "found_sec": null,
+        "end": "end"
+      }
+    ]
+  },
+  {
+    "duration_sec": 10.2,
+    "terminal_loss_sec": 0,
+    "scene": "hidden",
+    "version": "0.11.1",
+    "mode": "simulation",
+    "stop": "end",
+    "base": null,
+    "world_span_px": 1638.0,
+    "camera_span_px": 1083.0,
+    "scan_union_px": 2449.0,
+    "turns": [],
+    "searches": [
+      {
+        "world_span_px": 1638.0,
+        "camera_span_px": 1083.0,
+        "start": 0.0,
+        "observed_sec": 10.2,
+        "found_sec": 10.2,
+        "end": "target"
+      }
+    ]
+  },
+  {
+    "duration_sec": 119.9,
+    "terminal_loss_sec": 0,
+    "scene": "empty",
+    "version": "0.11",
+    "mode": "simulation",
+    "stop": "end",
+    "base": null,
+    "world_span_px": 252.0,
+    "camera_span_px": 0.0,
+    "scan_union_px": 1366.0,
+    "turns": [],
+    "searches": [
+      {
+        "world_span_px": 252.0,
+        "camera_span_px": 0.0,
+        "start": 0.0,
+        "observed_sec": 119.9,
+        "found_sec": null,
+        "end": "end"
+      }
+    ]
+  },
+  {
+    "duration_sec": 119.9,
+    "terminal_loss_sec": 0,
+    "scene": "empty",
+    "version": "0.11.1",
+    "mode": "simulation",
+    "stop": "end",
+    "base": null,
+    "world_span_px": 2415.0,
+    "camera_span_px": 1366.0,
+    "scan_union_px": 2732.0,
+    "turns": [
+      {
+        "side": "left",
+        "x": 189.0,
+        "frame": 137,
+        "reverse_px": 2373.0
+      },
+      {
+        "side": "right",
+        "x": 2562.0,
+        "frame": 253,
+        "reverse_px": 2373.0
+      },
+      {
+        "side": "left",
+        "x": 189.0,
+        "frame": 548,
+        "reverse_px": 2373.0
+      },
+      {
+        "side": "right",
+        "x": 2562.0,
+        "frame": 843,
+        "reverse_px": 2373.0
+      },
+      {
+        "side": "left",
+        "x": 189.0,
+        "frame": 1138,
+        "reverse_px": 0
+      }
+    ],
+    "searches": [
+      {
+        "world_span_px": 2415.0,
+        "camera_span_px": 1366.0,
+        "start": 0.0,
+        "observed_sec": 119.9,
+        "found_sec": null,
+        "end": "end"
+      }
+    ]
+  }
+]

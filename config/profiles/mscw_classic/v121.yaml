@@ -1,0 +1,4 @@
+profile: mscw_classic
+followup_sec: 0.55
+climb_pulse_sec: 0.18
+casts: {green_mushroom: 3}

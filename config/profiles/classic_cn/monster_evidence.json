@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "profile": "classic_cn",
+  "source_sha256": "66eff3dbf26bf47ceca23510d30257e9dba548df69b25ab90ef7d84e3efb0e6a",
+  "verified": {
+    "red_snail": {
+      "evidence": "射手训练场 I 国服原图，底层 x=733、828，顶层 x=602，两个姿态正向或镜像的前景采样均为 1.00。",
+      "poses": [
+        "70ace62cb295233625f654efa98b4569eac1b93876779a391ae9ac5716ed85be",
+        "bb7b37df36848132c692249ffae0daa776192a0970f76b432cdbb3c1d92419b3"
+      ]
+    },
+    "slime": {
+      "evidence": "射手训练场 I 国服原图，中层 x=678、48、455 的三个姿态，采样比例约 0.84、0.70、0.81。",
+      "poses": [
+        "a4ed1e38d00ce1245a992dc83a04fff2488fc45480a7c101bb0631b4431a91ee",
+        "2342e10beeb0e58dac8dbebbb291d8cefd9fd85d991c714947fdaceb2049c0b2",
+        "9bfd8da111300a593dd88be086cb9ce614b6336319217f8f45e415a03ee6cd9f"
+      ]
+    },
+    "blue_snail": {
+      "evidence": "射手训练场 I 国服原图，底层 x=601、1327 的采样为 1.00，中层 x=284 与底层 x=228 的遮挡姿态分别为 0.74、0.56。",
+      "poses": [
+        "61a2e20087e106a61fadca4f6d554ed1cf8563e30dcbdc64826431b45a3bc678",
+        "8c2e0e65fe48c23638ec18df00e0655984ab2b2f72e8dd90bc62e6e59be96e93"
+      ]
+    }
+  }
+}

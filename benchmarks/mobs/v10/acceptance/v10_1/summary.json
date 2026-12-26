@@ -1,0 +1,187 @@
+{
+  "version": "0.10.1",
+  "map": "Henesys Hunting Ground II",
+  "regression": {
+    "passed": 372,
+    "skipped": 7,
+    "seconds": 63.33
+  },
+  "runs": [
+    {
+      "run": "build/v10_1/smoke60",
+      "commit": "61e1f70",
+      "seconds": 60,
+      "save_every": 1,
+      "stop": "parked",
+      "phases": {
+        "depart": 6.787,
+        "combat": 49.037,
+        "switch": 10.939,
+        "return": 5.781
+      },
+      "empty_pct": 60.08,
+      "frames": 1189,
+      "fps": 16.38,
+      "unsaved": 0,
+      "errors": [],
+      "floor_switch": {
+        "attempts": 1,
+        "successes": 1,
+        "aborts": 0
+      },
+      "events": [
+        {
+          "frame": 332,
+          "reason": "late_scan",
+          "sent": "idle",
+          "switch_direction": "up",
+          "rope": [
+            405,
+            277,
+            453
+          ],
+          "facing": "right",
+          "origin_world_feet": 482,
+          "switch_dest": 241
+        },
+        {
+          "frame": 384,
+          "reason": "mount_up",
+          "sent": "grab",
+          "rope": [
+            558,
+            277,
+            453
+          ],
+          "facing": "left"
+        },
+        {
+          "frame": 415,
+          "reason": "mount_up",
+          "sent": "grab",
+          "rope": [
+            668,
+            304,
+            480
+          ],
+          "facing": "right"
+        },
+        {
+          "frame": 424,
+          "reason": "to_platform",
+          "sent": "up",
+          "rope": [
+            668,
+            316,
+            492
+          ],
+          "facing": "back",
+          "confirmed_hang": true
+        },
+        {
+          "frame": 510,
+          "reason": "observe_switch",
+          "sent": "idle",
+          "facing": "right",
+          "climb_gain_px": 240
+        },
+        {
+          "frame": 511,
+          "reason": "observe_switch",
+          "sent": "idle",
+          "facing": "right",
+          "climb_gain_px": 240
+        },
+        {
+          "frame": 512,
+          "reason": "switch_landed",
+          "sent": "idle",
+          "facing": "right",
+          "climb_gain_px": 240
+        }
+      ],
+      "attack_frames": [
+        522,
+        550,
+        575,
+        603,
+        631,
+        658
+      ],
+      "hits": 6,
+      "exp": [
+        1919,
+        1961
+      ],
+      "supply": {
+        "hp_sent": 0,
+        "mp_sent": 0
+      },
+      "last_frame": 1250
+    },
+    {
+      "run": "build/v10_1/long300",
+      "commit": "61e1f70",
+      "seconds": 300,
+      "save_every": 3,
+      "stop": "depart_timeout",
+      "phases": {
+        "depart": 11.992
+      },
+      "empty_pct": null,
+      "frames": 181,
+      "fps": 15.01,
+      "unsaved": 0,
+      "errors": [],
+      "floor_switch": {
+        "attempts": 0,
+        "successes": 0,
+        "aborts": 0
+      },
+      "events": [],
+      "attack_frames": [],
+      "hits": 0,
+      "exp": [
+        1961,
+        1961
+      ],
+      "supply": {
+        "hp_sent": 0,
+        "mp_sent": 0
+      },
+      "last_frame": 194
+    },
+    {
+      "run": "build/v10_1/long300_v2",
+      "commit": "9790b53",
+      "seconds": 300,
+      "save_every": 3,
+      "stop": "rope_lost",
+      "phases": {
+        "depart": 2.562
+      },
+      "empty_pct": null,
+      "frames": 39,
+      "fps": 14.83,
+      "unsaved": 0,
+      "errors": [],
+      "floor_switch": {
+        "attempts": 0,
+        "successes": 0,
+        "aborts": 0
+      },
+      "events": [],
+      "attack_frames": [],
+      "hits": 0,
+      "exp": [
+        1961,
+        1961
+      ],
+      "supply": {
+        "hp_sent": 0,
+        "mp_sent": 0
+      },
+      "last_frame": 43
+    }
+  ]
+}

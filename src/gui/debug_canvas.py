@@ -246,9 +246,14 @@ class DebugCanvas(QWidget):
                 ix2 = mx + int(round(pr))
                 iy_line = my + int(round(pfy)) + 2
                 cv2.line(viz, (ix1, iy_line), (ix2, iy_line), (0, 235, 160), 2)
-                margin = max(0.0, float(config.get("navigation.generic_patrol.cliff_margin_px", 4.5)))
-                sl = mx + int(round(min(pr, pl + margin)))
-                sr = mx + int(round(max(pl, pr - margin)))
+                analysis = context.get_decision_analysis()
+                if analysis.get("patrol_mode") == "local" and analysis.get("safe_bounds"):
+                    left, right = analysis["safe_bounds"]
+                else:
+                    margin = max(0.0, float(config.get("navigation.generic_patrol.cliff_margin_px", 4.5)))
+                    left, right = min(pr, pl + margin), max(pl, pr - margin)
+                sl = mx + int(round(left))
+                sr = mx + int(round(right))
                 cv2.line(viz, (sl, iy_line - 3), (sl, iy_line + 3), (0, 180, 255), 2)
                 cv2.line(viz, (sr, iy_line - 3), (sr, iy_line + 3), (0, 180, 255), 2)
 
@@ -338,20 +343,6 @@ class DebugCanvas(QWidget):
         # 2. Draw YOLO Detections (Mobs with live relative dx/dy readout, Items, and optional debug candidates)
         anchor = resolve_player_screen_anchor()
         show_raw_debug = self._debug_overlay or bool(config.get("vision.detection.debug_log_all_candidates", False))
-        near_roi = context.yolo_near_roi_rect
-        if near_roi is not None and show_raw_debug:
-            nx1, ny1, nx2, ny2 = near_roi
-            cv2.rectangle(viz, (nx1, ny1), (nx2, ny2), (210, 175, 60), 1)
-            cv2.putText(
-                viz,
-                "NEAR ROI",
-                (nx1 + 4, max(14, ny1 + 14)),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                0.42,
-                (210, 175, 60),
-                1,
-            )
-
         if show_raw_debug:
             for cand in context.raw_yolo_detections:
                 if cand.status != "below_threshold":

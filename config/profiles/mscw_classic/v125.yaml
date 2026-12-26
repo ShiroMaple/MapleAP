@@ -1,0 +1,11 @@
+profile: mscw_classic
+# Leaning forward during Magic Claw, measured relative to the nameplate.
+cast_region: [-60, -86, 60, -30]
+# Monster name text below a live bar, calibrated on 144803 frames 76 and 337.
+similarity: 0.76
+labels:
+  green_mushroom: {template: green_mushroom.png, offset: [-50, 5], slop: 6}
+  stump: {template: stump.png, offset: [-19, 5], slop: 6}
+casts: {stump: 2}
+# The upper part of the existing back pose remains visible above another climber.
+back_visible_rows: 20

@@ -1,0 +1,17 @@
+{
+  "sequence_sha256": "dad5b5647fdf98a843986475d061c93ab299326af34d2dd15ee89acc6ab659f4",
+  "platform": {
+    "left": 568,
+    "right": 1050,
+    "x": 800,
+    "feet": 199
+  },
+  "spans": [
+    {
+      "first": 1,
+      "last": 296,
+      "count": 0,
+      "occupied": false
+    }
+  ]
+}

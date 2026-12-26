@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "msap"
-version = "2.0.0"
+dynamic = ["version"]
 description = "MSAP (MapleStoryAutoPilot): Next-generation intelligent automation framework for MapleStory Worlds (Artale / Unity)"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -16,14 +16,19 @@ dependencies = [
     "numpy>=1.24.0",
     "opencv-python>=4.8.0",
     "onnxruntime>=1.16.0",
+    "rapidocr-onnxruntime>=1.3.24",
     "pillow>=10.0.0",
     "mss>=9.0.0",
     "pywin32>=306; sys_platform == 'win32'",
+    "pyobjc-framework-ScreenCaptureKit>=10.0; sys_platform == 'darwin'",
     "pynput>=1.7.6",
     "pyautogui>=0.9.54",
     "pyyaml>=6.0.1",
     "PyQt6>=6.5.0",
 ]
+
+[tool.setuptools.dynamic]
+version = {attr = "src.version.__version__"}
 
 [project.optional-dependencies]
 dev = [
@@ -35,3 +40,7 @@ testpaths = ["tests"]
 python_files = ["test_*.py"]
 python_classes = ["Test*"]
 python_functions = ["test_*"]
+markers = [
+    "windows: requires Windows APIs or the Windows-only standalone Buff tool",
+    "macos: requires the macOS runtime or native adapters",
+]

@@ -1,0 +1,59 @@
+[
+  {
+    "source": "build/v10/live-20261220-012038/long300/3180.jpg",
+    "normal": [
+      {
+        "x": 1007,
+        "top": 522,
+        "end": null
+      }
+    ],
+    "fallback": [
+      {
+        "x": 806,
+        "top": 287,
+        "end": 463,
+        "tail_score": 0.9448,
+        "knot_at_inferred_top": 0.8399
+      }
+    ]
+  },
+  {
+    "source": "build/v10/live-20261220-012038/long300_v4/1089.jpg",
+    "normal": [
+      {
+        "x": 606,
+        "top": 512,
+        "end": 688
+      }
+    ],
+    "fallback": [
+      {
+        "x": 405,
+        "top": 277,
+        "end": 453,
+        "tail_score": 0.9259,
+        "knot_at_inferred_top": 0.6814
+      }
+    ]
+  },
+  {
+    "source": "build/v10_1/smoke60/332.jpg",
+    "normal": [
+      {
+        "x": 606,
+        "top": 512,
+        "end": 688
+      }
+    ],
+    "fallback": [
+      {
+        "x": 405,
+        "top": 278,
+        "end": 453,
+        "tail_score": 0.9738,
+        "knot_at_inferred_top": 0.5032
+      }
+    ]
+  }
+]

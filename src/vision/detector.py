@@ -16,6 +16,7 @@ from src.core.config import config
 from src.core.context import context, DetectionBox
 from src.core.paths import resolve_resource_path
 from src.vision.health import scan_combat_zone_mob_hp_bars
+from src.vision.mob_appearance import MobAppearance
 
 logger = logging.getLogger("MSAP.Vision.Detector")
 
@@ -64,10 +65,8 @@ class OnnxYoloDetector:
         self.class_names: List[str] = ["mob", "item", "npc"]
         self._tracks: List[_MobTrack] = []
         self._next_track_id: int = 1
-        self._frame_counter: int = 0
-        self._near_empty_streak: int = 0
-        self._cached_far_candidates: List[DetectionBox] = []
-        self._last_far_scan_time: float = 0.0
+        self._appearance_identity: tuple[str, dict | None] | None = None
+        self._appearance: MobAppearance | None = None
 
         self._init_session()
 
@@ -122,163 +121,51 @@ class OnnxYoloDetector:
             logger.error(f"Failed to initialize ONNX Runtime session: {e}")
             self.session = None
 
-    def _compute_near_roi_rect(self, orig_w: int, orig_h: int) -> Optional[Tuple[int, int, int, int]]:
-        """Compute player-centered near-zone crop rectangle `(x1, y1, x2, y2)` scaled to frame size."""
-        if not bool(config.get("vision.detection.partition_enabled", True)):
-            return None
-
-        ref_h = max(360.0, float(config.get("vision.player_tracker.reference_frame_height", 1080)))
-        scale_ratio = max(0.55, min(1.5, orig_h / ref_h))
-        roi_w = int(round(float(config.get("vision.detection.near_roi_width_px", 760)) * scale_ratio))
-        roi_h = int(round(float(config.get("vision.detection.near_roi_height_px", 420)) * scale_ratio))
-        roi_w = max(320, min(orig_w, roi_w))
-        roi_h = max(220, min(orig_h, roi_h))
-
-        # If the crop covers almost the entire frame, skip partitioning overhead
-        if roi_w >= int(orig_w * 0.92) and roi_h >= int(orig_h * 0.92):
-            return None
-
-        psx, psy = context.player_screen_pos
-        if psx <= 0.0 and psy <= 0.0:
-            psx = orig_w * 0.5
-            psy = orig_h * float(config.get("vision.camera.player_screen_y_ratio", 0.54))
-
-        cx, cy = int(round(psx)), int(round(psy))
-        x1 = max(0, min(orig_w - roi_w, cx - roi_w // 2))
-        y1 = max(0, min(orig_h - roi_h, cy - int(roi_h * 0.55)))
-        return (x1, y1, x1 + roi_w, y1 + roi_h)
-
-    def _run_crop_inference(
-        self,
-        crop: np.ndarray,
-        full_w: int,
-        full_h: int,
-        conf_floor: float,
-        offset: Tuple[int, int] = (0, 0),
-        zone: str = "near",
-    ) -> List[DetectionBox]:
-        blob, scale, pad = self._preprocess(crop, self.input_size)
-        outputs = self.session.run(None, {self.input_name: blob})
-        return self._postprocess(
-            outputs[0],
-            crop.shape[1],
-            crop.shape[0],
-            scale,
-            pad,
-            conf_floor=conf_floor,
-            offset=offset,
-            full_size=(full_w, full_h),
-            zone=zone,
-        )
-
-    def detect(self, frame: np.ndarray) -> List[DetectionBox]:
-        """Run inference on the frame, maintain temporal hysteresis tracks, and update raw/active context."""
-        if self.session is None or frame is None or frame.size == 0:
+    def detect(self, frame: np.ndarray, *, direct_only: bool = False) -> List[DetectionBox]:
+        """Run one full-frame inference pass, update tracks, and publish detections."""
+        if frame is None or frame.size == 0:
             context.raw_yolo_detections = []
-            context.yolo_near_roi_rect = None
             return []
 
         t0 = time.perf_counter()
-        now = time.time()
-        self._frame_counter += 1
         self.conf_threshold = float(config.get("vision.detection.confidence_threshold", self.conf_threshold))
-        far_conf_thr = float(config.get("vision.detection.far_confidence_threshold", 0.60))
         self.iou_threshold = float(config.get("vision.detection.iou_threshold", self.iou_threshold))
         orig_h, orig_w = frame.shape[:2]
-
         cand_floor = min(
             self.conf_threshold,
-            far_conf_thr,
             max(0.10, float(config.get("vision.detection.candidate_confidence_threshold", 0.25))),
         )
-        near_rect = self._compute_near_roi_rect(orig_w, orig_h)
-        context.yolo_near_roi_rect = near_rect
 
-        try:
-            if near_rect is not None:
-                nx1, ny1, nx2, ny2 = near_rect
-                far_interval = max(1, int(config.get("vision.detection.far_scan_interval_frames", 5)))
-                run_far_this_frame = (
-                    ((self._frame_counter - 1) % far_interval == 0)
-                    or (self._near_empty_streak >= 2 and (now - self._last_far_scan_time) >= 0.35)
-                )
-                if run_far_this_frame:
-                    # Strictly 1 full-frame ONNX pass on scheduled far ticks; split candidates by near_rect.
-                    full_candidates = self._run_crop_inference(
-                        frame,
-                        orig_w,
-                        orig_h,
-                        conf_floor=cand_floor,
-                        offset=(0, 0),
-                        zone="far",
-                    )
-                    near_candidates: List[DetectionBox] = []
-                    far_only: List[DetectionBox] = []
-                    for fc in full_candidates:
-                        fcx, fcy = fc.center
-                        if (nx1 <= fcx <= nx2) and (ny1 <= fcy <= ny2):
-                            near_candidates.append(
-                                DetectionBox(
-                                    class_name=fc.class_name,
-                                    confidence=fc.confidence,
-                                    bbox=fc.bbox,
-                                    center=fc.center,
-                                    distance_to_player=fc.distance_to_player,
-                                    hp_ratio=fc.hp_ratio,
-                                    track_id=fc.track_id,
-                                    zone="near",
-                                )
-                            )
-                        else:
-                            far_only.append(fc)
-                    self._cached_far_candidates = far_only
-                    self._last_far_scan_time = now
-                else:
-                    # Near-only tick: 1 cropped ONNX pass around player + unexpired cached far boxes.
-                    near_crop = frame[ny1:ny2, nx1:nx2]
-                    near_candidates = self._run_crop_inference(
-                        near_crop,
-                        orig_w,
-                        orig_h,
-                        conf_floor=cand_floor,
-                        offset=(nx1, ny1),
-                        zone="near",
-                    )
-                    if (now - self._last_far_scan_time) > 1.5:
-                        self._cached_far_candidates = []
+        raw_candidates: List[DetectionBox] = []
+        if self.session is not None:
+            try:
+                blob, scale, pad = self._preprocess(frame, self.input_size)
+                outputs = self.session.run(None, {self.input_name: blob})
+                raw_candidates = self._postprocess(outputs[0], orig_w, orig_h, scale, pad, conf_floor=cand_floor)
+            except Exception as e:
+                logger.error("Inference error: %s", e)
 
-                near_has_active_mob = any(
-                    b.class_name == "mob" and b.confidence >= self.conf_threshold for b in near_candidates
-                )
-                self._near_empty_streak = 0 if near_has_active_mob else (self._near_empty_streak + 1)
-
-                raw_candidates = list(near_candidates) + [
-                    fc
-                    for fc in self._cached_far_candidates
-                    if not (nx1 <= fc.center[0] <= nx2 and ny1 <= fc.center[1] <= ny2)
-                    and not any(_bbox_iou(fc.bbox, nc.bbox) >= 0.25 for nc in near_candidates)
-                ]
-            else:
-                raw_candidates = self._run_crop_inference(
-                    frame,
-                    orig_w,
-                    orig_h,
-                    conf_floor=cand_floor,
-                    offset=(0, 0),
-                    zone="near",
-                )
-        except Exception as e:
-            logger.error(f"Inference error: {e}")
-            return []
-
-        # 4. Dual-threshold hysteresis tracking + kinematic mob/item disambiguation
-        active_boxes, annotated_raw = self._apply_hysteresis_and_annotate(raw_candidates)
-
-        # 5. Combat-zone overhead monster HP bar scan (locks overlapped mobs even when YOLO misses)
         psx, psy = context.player_screen_pos
         if psx <= 0.0 and psy <= 0.0:
             psx = orig_w * 0.5
             psy = orig_h * float(config.get("vision.camera.player_screen_y_ratio", 0.54))
+        appearance_mobs = self._detect_appearance(frame, (psx, psy))
+        raw_candidates = self.merge_appearance(raw_candidates, appearance_mobs)
+
+        if direct_only:
+            # V0.3 bypasses tracks and HP bars. The earlier item heuristic still applies.
+            mobs = [b for b in raw_candidates if b.class_name == "mob" and b.confidence >= self.conf_threshold]
+            self._tracks.clear()
+            context.raw_yolo_detections = mobs
+            context.yolo_infer_ms = (time.perf_counter() - t0) * 1000
+            context.yolo_scan_seq = context.latest_frame_seq
+            context.detected_mobs, context.detected_items = mobs, []
+            return mobs
+
+        # Track detections across short confidence dips and distinguish moving mobs from items.
+        active_boxes, annotated_raw = self._apply_hysteresis_and_annotate(raw_candidates)
+
+        # Scan for overhead HP bars around the player, including overlapping mobs.
         reach_x = float(config.get("combat.attack_reach_x", 135.0))
         reach_up = float(config.get("combat.attack_reach_up", 90.0))
         reach_down = float(config.get("combat.attack_reach_down", 55.0))
@@ -312,15 +199,39 @@ class OnnxYoloDetector:
 
         return active_boxes
 
+    def merge_appearance(self, candidates: list[DetectionBox], sprites: list[DetectionBox]) -> list[DetectionBox]:
+        """Give a corroborating sprite one track, including when YOLO labeled it as an item."""
+        if not sprites:
+            return candidates
+        return [
+            box for box in candidates
+            if box.class_name not in ("mob", "item") or not any(
+                _bbox_iou(box.bbox, mob.bbox) >= self.iou_threshold for mob in sprites
+            )
+        ] + sprites
+
+    def _detect_appearance(self, frame: np.ndarray, anchor: tuple[float, float]) -> list[DetectionBox]:
+        from src.core.game_profiles import calibration_id
+        profile = calibration_id(str(config.get("active_profile", "")))
+        settings = config.get("vision.detection.mob_appearance")
+        identity = (profile, settings)
+        if identity != self._appearance_identity:
+            self._appearance_identity = identity
+            self._appearance = None
+            if profile and settings is not None:
+                try:
+                    self._appearance = MobAppearance(profile, settings)
+                except (KeyError, TypeError, ValueError, OSError, OverflowError) as error:
+                    logger.warning("Monster appearance model unavailable for %s: %s", profile, error)
+        target_classes = config.get("vision.detection.target_classes")
+        if self._appearance is None or (target_classes and "mob" not in target_classes):
+            return []
+        return self._appearance.detect(frame, anchor, self.conf_threshold, self.iou_threshold)
+
     def reset_tracks(self) -> None:
         """Clear accumulated hysteresis object tracks (e.g. on capture restart or map switch)."""
         self._tracks.clear()
-        self._frame_counter = 0
-        self._near_empty_streak = 0
-        self._cached_far_candidates.clear()
-        self._last_far_scan_time = 0.0
         context.raw_yolo_detections = []
-        context.yolo_near_roi_rect = None
         context.yolo_scan_seq = -1
 
     def _apply_hysteresis_and_annotate(
@@ -328,28 +239,23 @@ class OnnxYoloDetector:
         raw_candidates: List[DetectionBox],
     ) -> Tuple[List[DetectionBox], List[DetectionBox]]:
         """
-        Keep confirmed detections (`>= zone_threshold`) plus existing IoU-matched tracks down to
+        Keep confirmed detections (`>= confidence_threshold`) plus existing IoU-matched tracks down to
         `track_keep_confidence` across transient dips, while promoting horizontally-moving `item`
         misclassifications to `mob` and extrapolating velocity on ghost frames.
         """
         hyst_on = bool(config.get("vision.detection.hysteresis_enabled", True))
-        far_conf_thr = float(config.get("vision.detection.far_confidence_threshold", self.conf_threshold))
         keep_thr = min(
             self.conf_threshold,
             max(0.10, float(config.get("vision.detection.track_keep_confidence", 0.30))),
         )
         max_missed = max(0, int(config.get("vision.detection.track_max_missed_frames", 1)))
 
-        def _zone_thr(box: DetectionBox) -> float:
-            return far_conf_thr if getattr(box, "zone", "near") == "far" else self.conf_threshold
-
         if not hyst_on:
             self._tracks.clear()
             active: List[DetectionBox] = []
             annotated: List[DetectionBox] = []
             for box in raw_candidates:
-                thr = _zone_thr(box)
-                if box.confidence >= thr:
+                if box.confidence >= self.conf_threshold:
                     kept = DetectionBox(
                         class_name=box.class_name,
                         confidence=box.confidence,
@@ -360,7 +266,6 @@ class OnnxYoloDetector:
                         track_id=0,
                         hp_ratio=box.hp_ratio,
                         is_moving_x=box.is_moving_x,
-                        zone=box.zone,
                     )
                     active.append(kept)
                     annotated.append(kept)
@@ -376,7 +281,6 @@ class OnnxYoloDetector:
                             track_id=0,
                             hp_ratio=box.hp_ratio,
                             is_moving_x=box.is_moving_x,
-                            zone=box.zone,
                         )
                     )
             return active, annotated
@@ -436,7 +340,6 @@ class OnnxYoloDetector:
                     track_id=trk.track_id,
                     hp_ratio=trk.box.hp_ratio,
                     is_moving_x=trk.box.is_moving_x,
-                    zone=trk.box.zone,
                 )
                 new_tracks.append(
                     _MobTrack(
@@ -456,9 +359,7 @@ class OnnxYoloDetector:
 
         for ci, cand in enumerate(raw_candidates):
             ti = matched_track_idx.get(ci, -1)
-            thr = _zone_thr(cand)
-            eff_keep = keep_thr if getattr(cand, "zone", "near") == "near" else max(keep_thr, far_conf_thr - 0.12)
-            if ti >= 0 and cand.confidence >= eff_keep:
+            if ti >= 0 and cand.confidence >= keep_thr:
                 prev_trk = self._tracks[ti]
                 trk_id = prev_trk.track_id
                 raw_dx = float(cand.center[0] - prev_trk.box.center[0])
@@ -477,7 +378,7 @@ class OnnxYoloDetector:
                 if resolved_cls == "item" and (is_moving_x or had_hp or mob_votes > item_votes):
                     resolved_cls = "mob"
 
-                status = "detected" if cand.confidence >= thr else "tracked"
+                status = "detected" if cand.confidence >= self.conf_threshold else "tracked"
                 box_obj = DetectionBox(
                     class_name=resolved_cls,
                     confidence=cand.confidence,
@@ -488,7 +389,6 @@ class OnnxYoloDetector:
                     track_id=trk_id,
                     hp_ratio=cand.hp_ratio if cand.hp_ratio is not None else prev_trk.box.hp_ratio,
                     is_moving_x=is_moving_x,
-                    zone=cand.zone,
                 )
                 new_tracks.append(
                     _MobTrack(
@@ -506,7 +406,7 @@ class OnnxYoloDetector:
                 )
                 active_out.append(box_obj)
                 annotated_out.append(box_obj)
-            elif cand.confidence >= thr:
+            elif cand.confidence >= self.conf_threshold:
                 trk_id = self._next_track_id
                 self._next_track_id += 1
                 box_obj = DetectionBox(
@@ -519,7 +419,6 @@ class OnnxYoloDetector:
                     track_id=trk_id,
                     hp_ratio=cand.hp_ratio,
                     is_moving_x=cand.is_moving_x,
-                    zone=cand.zone,
                 )
                 new_tracks.append(
                     _MobTrack(
@@ -549,7 +448,6 @@ class OnnxYoloDetector:
                         track_id=0,
                         hp_ratio=cand.hp_ratio,
                         is_moving_x=cand.is_moving_x,
-                        zone=cand.zone,
                     )
                 )
 
@@ -586,9 +484,8 @@ class OnnxYoloDetector:
         scale: float,
         pad: Tuple[int, int],
         conf_floor: Optional[float] = None,
-        offset: Tuple[int, int] = (0, 0),
-        full_size: Optional[Tuple[int, int]] = None,
-        zone: str = "near",
+        *,
+        allow_item_promotion: bool = True,
     ) -> List[DetectionBox]:
         # Typical YOLOv8 shape: (1, 4 + num_classes, num_anchors)
         if len(output.shape) == 3:
@@ -605,8 +502,6 @@ class OnnxYoloDetector:
         class_ids = []
 
         dx, dy = pad
-        off_x, off_y = offset
-        fw, fh = full_size if full_size is not None else (orig_w + off_x, orig_h + off_y)
         mob_cid = self.class_names.index("mob") if "mob" in self.class_names else -1
         item_cid = self.class_names.index("item") if "item" in self.class_names else -1
 
@@ -617,21 +512,21 @@ class OnnxYoloDetector:
             conf = float(scores[class_id])
 
             if conf >= eff_conf:
-                # Map back to crop coordinate system, then shift by crop offset into full-frame space
+                # Undo the model input scaling and padding to recover frame coordinates.
                 x1 = int((cx - bw / 2 - dx) / scale)
                 y1 = int((cy - bh / 2 - dy) / scale)
                 x2 = int((cx + bw / 2 - dx) / scale)
                 y2 = int((cy + bh / 2 - dy) / scale)
 
-                x1 = max(0, min(orig_w, x1)) + off_x
-                y1 = max(0, min(orig_h, y1)) + off_y
-                x2 = max(0, min(orig_w, x2)) + off_x
-                y2 = max(0, min(orig_h, y2)) + off_y
+                x1 = max(0, min(orig_w, x1))
+                y1 = max(0, min(orig_h, y1))
+                x2 = max(0, min(orig_w, x2))
+                y2 = max(0, min(orig_h, y2))
                 box_w = max(1, x2 - x1)
                 box_h = max(1, y2 - y1)
 
                 # Disambiguate mob vs item when a larger sprite or dual-scored mob is tagged as item
-                if class_id == item_cid and mob_cid >= 0 and mob_cid < len(scores):
+                if allow_item_promotion and class_id == item_cid and 0 <= mob_cid < len(scores):
                     mob_score = float(scores[mob_cid])
                     if mob_score >= conf * 0.65 or box_w >= 46 or box_h >= 42:
                         class_id = mob_cid
@@ -652,8 +547,8 @@ class OnnxYoloDetector:
         if psx > 0.0 and psy > 0.0:
             ref_x, ref_y = psx, psy
         else:
-            ref_x = fw / 2.0
-            ref_y = fh * float(config.get("vision.camera.player_screen_y_ratio", 0.54))
+            ref_x = orig_w / 2.0
+            ref_y = orig_h * float(config.get("vision.camera.player_screen_y_ratio", 0.54))
 
         target_classes = config.get("vision.detection.target_classes", None)
         allow_auto_loot_items = bool(config.get("combat.auto_loot.enabled", False)) and bool(
@@ -684,7 +579,6 @@ class OnnxYoloDetector:
                     bbox=(x, y, x + w, y + h),
                     center=(cx, cy),
                     distance_to_player=dist,
-                    zone=zone,
                 )
             )
 

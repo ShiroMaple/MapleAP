@@ -1,0 +1,892 @@
+{
+  "trip2": {
+    "stats": {
+      "frames": 37,
+      "actions": {
+        "pause": 13,
+        "up": 24
+      },
+      "reasons": {
+        "hanging": 13,
+        "to_platform": 24
+      },
+      "fps": 15.23,
+      "warning_ms": {
+        "median": 0.01,
+        "p95": 17.4,
+        "max": 23.45
+      },
+      "detect_ms": {
+        "median": 0.0,
+        "p95": 0.01,
+        "max": 0.01
+      },
+      "process_ms": {
+        "median": 30.85,
+        "p95": 50.43,
+        "max": 155.13
+      },
+      "age_ms": {
+        "median": 96.11,
+        "p95": 119.34,
+        "max": 235.11
+      },
+      "mode": "execute",
+      "stop": "rope_lost",
+      "captured": 39,
+      "unsaved": 0,
+      "sent": {
+        "idle": 29,
+        "up": 7,
+        "superseded": 1
+      }
+    },
+    "rows": [
+      {
+        "frame": 14,
+        "seconds": 0.82,
+        "reason": "to_platform",
+        "sent": "up",
+        "facing": "back",
+        "rope": [
+          712,
+          430,
+          606
+        ],
+        "evidence": null
+      },
+      {
+        "frame": 19,
+        "seconds": 1.17,
+        "reason": "to_platform",
+        "sent": "up",
+        "facing": "back",
+        "rope": [
+          712,
+          431,
+          607
+        ],
+        "evidence": null
+      },
+      {
+        "frame": 22,
+        "seconds": 1.369,
+        "reason": "to_platform",
+        "sent": "up",
+        "facing": "back",
+        "rope": [
+          712,
+          433,
+          609
+        ],
+        "evidence": null
+      },
+      {
+        "frame": 25,
+        "seconds": 1.573,
+        "reason": "to_platform",
+        "sent": "up",
+        "facing": "back",
+        "rope": [
+          712,
+          436,
+          612
+        ],
+        "evidence": null
+      },
+      {
+        "frame": 29,
+        "seconds": 1.808,
+        "reason": "to_platform",
+        "sent": "up",
+        "facing": "back",
+        "rope": [
+          712,
+          441,
+          617
+        ],
+        "evidence": null
+      },
+      {
+        "frame": 33,
+        "seconds": 2.056,
+        "reason": "to_platform",
+        "sent": "up",
+        "facing": "back",
+        "rope": [
+          712,
+          448,
+          624
+        ],
+        "evidence": null
+      },
+      {
+        "frame": 36,
+        "seconds": 2.244,
+        "reason": "to_platform",
+        "sent": "up",
+        "facing": "back",
+        "rope": [
+          712,
+          454,
+          630
+        ],
+        "evidence": null
+      },
+      {
+        "frame": 38,
+        "seconds": 2.365,
+        "reason": "to_platform",
+        "sent": "idle",
+        "facing": "back",
+        "rope": [
+          712,
+          458,
+          634
+        ],
+        "evidence": null
+      }
+    ]
+  },
+  "trip3": {
+    "stats": {
+      "frames": 261,
+      "actions": {
+        "pause": 40,
+        "up": 31,
+        "wait": 78,
+        "attack": 10,
+        "right": 22,
+        "left": 46,
+        "down": 34
+      },
+      "reasons": {
+        "hanging": 10,
+        "observe_rope": 23,
+        "to_platform": 31,
+        "landed": 1,
+        "unconfirmed": 12,
+        "cooldown": 59,
+        "direct": 10,
+        "confirm_direction": 6,
+        "approach": 31,
+        "grace": 1,
+        "unavailable": 6,
+        "align_rope": 37,
+        "mount_down": 3,
+        "to_clearance": 31
+      },
+      "fps": 15.69,
+      "warning_ms": {
+        "median": 0.17,
+        "p95": 16.79,
+        "max": 21.03
+      },
+      "detect_ms": {
+        "median": 0.0,
+        "p95": 51.68,
+        "max": 59.64
+      },
+      "process_ms": {
+        "median": 45.75,
+        "p95": 75.63,
+        "max": 148.11
+      },
+      "age_ms": {
+        "median": 112.23,
+        "p95": 170.18,
+        "max": 211.81
+      },
+      "mode": "execute",
+      "stop": "parked",
+      "captured": 268,
+      "unsaved": 0,
+      "sent": {
+        "idle": 174,
+        "up": 9,
+        "superseded": 11,
+        "left": 22,
+        "await_fresh": 14,
+        "attack": 3,
+        "right": 15,
+        "phase_end": 3,
+        "down": 10
+      }
+    },
+    "rows": [
+      {
+        "frame": 21,
+        "seconds": 1.268,
+        "reason": "to_platform",
+        "sent": "up",
+        "facing": "back",
+        "rope": [
+          712,
+          491,
+          667
+        ],
+        "evidence": null
+      },
+      {
+        "frame": 26,
+        "seconds": 1.588,
+        "reason": "to_platform",
+        "sent": "up",
+        "facing": "back",
+        "rope": [
+          712,
+          491,
+          667
+        ],
+        "evidence": null
+      },
+      {
+        "frame": 29,
+        "seconds": 1.763,
+        "reason": "to_platform",
+        "sent": "up",
+        "facing": "back",
+        "rope": [
+          712,
+          491,
+          667
+        ],
+        "evidence": "tail"
+      },
+      {
+        "frame": 33,
+        "seconds": 2.017,
+        "reason": "to_platform",
+        "sent": "up",
+        "facing": "back",
+        "rope": [
+          712,
+          491,
+          667
+        ],
+        "evidence": "tail"
+      },
+      {
+        "frame": 37,
+        "seconds": 2.284,
+        "reason": "to_platform",
+        "sent": "up",
+        "facing": "back",
+        "rope": [
+          712,
+          491,
+          667
+        ],
+        "evidence": "tail"
+      },
+      {
+        "frame": 41,
+        "seconds": 2.523,
+        "reason": "to_platform",
+        "sent": "up",
+        "facing": "back",
+        "rope": [
+          712,
+          491,
+          667
+        ],
+        "evidence": "tail"
+      },
+      {
+        "frame": 44,
+        "seconds": 2.718,
+        "reason": "to_platform",
+        "sent": "up",
+        "facing": "back",
+        "rope": [
+          712,
+          491,
+          667
+        ],
+        "evidence": "tail"
+      },
+      {
+        "frame": 47,
+        "seconds": 2.92,
+        "reason": "to_platform",
+        "sent": "up",
+        "facing": "back",
+        "rope": [
+          712,
+          493,
+          669
+        ],
+        "evidence": "tail"
+      },
+      {
+        "frame": 50,
+        "seconds": 3.123,
+        "reason": "to_platform",
+        "sent": "up",
+        "facing": "back",
+        "rope": [
+          712,
+          496,
+          672
+        ],
+        "evidence": "tail"
+      },
+      {
+        "frame": 58,
+        "seconds": 3.6,
+        "reason": "landed",
+        "sent": "idle",
+        "facing": "right",
+        "rope": null,
+        "evidence": null
+      },
+      {
+        "frame": 65,
+        "seconds": 4.049,
+        "reason": "direct",
+        "sent": "left",
+        "facing": "right",
+        "rope": null,
+        "evidence": null
+      },
+      {
+        "frame": 68,
+        "seconds": 4.206,
+        "reason": "cooldown",
+        "sent": "attack",
+        "facing": "left",
+        "rope": null,
+        "evidence": null
+      },
+      {
+        "frame": 82,
+        "seconds": 5.109,
+        "reason": "approach",
+        "sent": "right",
+        "facing": null,
+        "rope": null,
+        "evidence": null
+      },
+      {
+        "frame": 83,
+        "seconds": 5.17,
+        "reason": "approach",
+        "sent": "right",
+        "facing": "left",
+        "rope": null,
+        "evidence": null
+      },
+      {
+        "frame": 84,
+        "seconds": 5.238,
+        "reason": "approach",
+        "sent": "right",
+        "facing": "left",
+        "rope": null,
+        "evidence": null
+      },
+      {
+        "frame": 86,
+        "seconds": 5.352,
+        "reason": "approach",
+        "sent": "right",
+        "facing": "right",
+        "rope": null,
+        "evidence": null
+      },
+      {
+        "frame": 87,
+        "seconds": 5.421,
+        "reason": "approach",
+        "sent": "right",
+        "facing": "right",
+        "rope": null,
+        "evidence": null
+      },
+      {
+        "frame": 89,
+        "seconds": 5.556,
+        "reason": "approach",
+        "sent": "right",
+        "facing": "right",
+        "rope": null,
+        "evidence": null
+      },
+      {
+        "frame": 91,
+        "seconds": 5.687,
+        "reason": "approach",
+        "sent": "left",
+        "facing": "right",
+        "rope": null,
+        "evidence": null
+      },
+      {
+        "frame": 92,
+        "seconds": 5.745,
+        "reason": "approach",
+        "sent": "left",
+        "facing": "right",
+        "rope": null,
+        "evidence": null
+      },
+      {
+        "frame": 97,
+        "seconds": 6.051,
+        "reason": "approach",
+        "sent": "left",
+        "facing": "left",
+        "rope": null,
+        "evidence": null
+      },
+      {
+        "frame": 98,
+        "seconds": 6.122,
+        "reason": "approach",
+        "sent": "left",
+        "facing": "left",
+        "rope": null,
+        "evidence": null
+      },
+      {
+        "frame": 100,
+        "seconds": 6.241,
+        "reason": "approach",
+        "sent": "left",
+        "facing": "left",
+        "rope": null,
+        "evidence": null
+      },
+      {
+        "frame": 101,
+        "seconds": 6.304,
+        "reason": "approach",
+        "sent": "left",
+        "facing": "left",
+        "rope": null,
+        "evidence": null
+      },
+      {
+        "frame": 103,
+        "seconds": 6.436,
+        "reason": "approach",
+        "sent": "left",
+        "facing": "left",
+        "rope": null,
+        "evidence": null
+      },
+      {
+        "frame": 112,
+        "seconds": 6.948,
+        "reason": "direct",
+        "sent": "left",
+        "facing": "left",
+        "rope": null,
+        "evidence": null
+      },
+      {
+        "frame": 120,
+        "seconds": 7.434,
+        "reason": "direct",
+        "sent": "left",
+        "facing": "left",
+        "rope": null,
+        "evidence": null
+      },
+      {
+        "frame": 129,
+        "seconds": 8.022,
+        "reason": "direct",
+        "sent": "left",
+        "facing": "left",
+        "rope": null,
+        "evidence": null
+      },
+      {
+        "frame": 133,
+        "seconds": 8.244,
+        "reason": "cooldown",
+        "sent": "attack",
+        "facing": "left",
+        "rope": null,
+        "evidence": null
+      },
+      {
+        "frame": 148,
+        "seconds": 9.149,
+        "reason": "approach",
+        "sent": "right",
+        "facing": "left",
+        "rope": null,
+        "evidence": null
+      },
+      {
+        "frame": 149,
+        "seconds": 9.215,
+        "reason": "approach",
+        "sent": "right",
+        "facing": "left",
+        "rope": null,
+        "evidence": null
+      },
+      {
+        "frame": 151,
+        "seconds": 9.333,
+        "reason": "approach",
+        "sent": "right",
+        "facing": "right",
+        "rope": null,
+        "evidence": null
+      },
+      {
+        "frame": 153,
+        "seconds": 9.449,
+        "reason": "approach",
+        "sent": "right",
+        "facing": "right",
+        "rope": null,
+        "evidence": null
+      },
+      {
+        "frame": 154,
+        "seconds": 9.508,
+        "reason": "approach",
+        "sent": "right",
+        "facing": "right",
+        "rope": null,
+        "evidence": null
+      },
+      {
+        "frame": 156,
+        "seconds": 9.639,
+        "reason": "direct",
+        "sent": "right",
+        "facing": "right",
+        "rope": null,
+        "evidence": null
+      },
+      {
+        "frame": 164,
+        "seconds": 10.107,
+        "reason": "direct",
+        "sent": "right",
+        "facing": "right",
+        "rope": null,
+        "evidence": null
+      },
+      {
+        "frame": 167,
+        "seconds": 10.292,
+        "reason": "cooldown",
+        "sent": "attack",
+        "facing": "right",
+        "rope": null,
+        "evidence": null
+      },
+      {
+        "frame": 183,
+        "seconds": 11.257,
+        "reason": "approach",
+        "sent": "right",
+        "facing": null,
+        "rope": null,
+        "evidence": null
+      },
+      {
+        "frame": 184,
+        "seconds": 11.326,
+        "reason": "approach",
+        "sent": "right",
+        "facing": "right",
+        "rope": null,
+        "evidence": null
+      },
+      {
+        "frame": 189,
+        "seconds": 11.656,
+        "reason": "align_rope",
+        "sent": "left",
+        "facing": "right",
+        "rope": [
+          606,
+          516,
+          692
+        ],
+        "evidence": null
+      },
+      {
+        "frame": 193,
+        "seconds": 11.918,
+        "reason": "align_rope",
+        "sent": "left",
+        "facing": "left",
+        "rope": [
+          606,
+          516,
+          692
+        ],
+        "evidence": null
+      },
+      {
+        "frame": 196,
+        "seconds": 12.108,
+        "reason": "align_rope",
+        "sent": "left",
+        "facing": "left",
+        "rope": [
+          606,
+          516,
+          692
+        ],
+        "evidence": null
+      },
+      {
+        "frame": 199,
+        "seconds": 12.309,
+        "reason": "align_rope",
+        "sent": "left",
+        "facing": "left",
+        "rope": [
+          606,
+          516,
+          692
+        ],
+        "evidence": null
+      },
+      {
+        "frame": 203,
+        "seconds": 12.549,
+        "reason": "align_rope",
+        "sent": "left",
+        "facing": "left",
+        "rope": [
+          606,
+          516,
+          692
+        ],
+        "evidence": null
+      },
+      {
+        "frame": 207,
+        "seconds": 12.797,
+        "reason": "align_rope",
+        "sent": "left",
+        "facing": "left",
+        "rope": [
+          606,
+          516,
+          692
+        ],
+        "evidence": null
+      },
+      {
+        "frame": 210,
+        "seconds": 12.994,
+        "reason": "align_rope",
+        "sent": "left",
+        "facing": "left",
+        "rope": [
+          606,
+          516,
+          692
+        ],
+        "evidence": null
+      },
+      {
+        "frame": 214,
+        "seconds": 13.223,
+        "reason": "align_rope",
+        "sent": "left",
+        "facing": "left",
+        "rope": [
+          606,
+          516,
+          692
+        ],
+        "evidence": null
+      },
+      {
+        "frame": 217,
+        "seconds": 13.394,
+        "reason": "align_rope",
+        "sent": "left",
+        "facing": "left",
+        "rope": [
+          606,
+          516,
+          692
+        ],
+        "evidence": null
+      },
+      {
+        "frame": 220,
+        "seconds": 13.593,
+        "reason": "align_rope",
+        "sent": "left",
+        "facing": "left",
+        "rope": [
+          606,
+          516,
+          692
+        ],
+        "evidence": null
+      },
+      {
+        "frame": 223,
+        "seconds": 13.791,
+        "reason": "align_rope",
+        "sent": "left",
+        "facing": "left",
+        "rope": [
+          606,
+          516,
+          692
+        ],
+        "evidence": null
+      },
+      {
+        "frame": 226,
+        "seconds": 13.996,
+        "reason": "mount_down",
+        "sent": "down",
+        "facing": "left",
+        "rope": [
+          606,
+          516,
+          692
+        ],
+        "evidence": "tail"
+      },
+      {
+        "frame": 230,
+        "seconds": 14.248,
+        "reason": "to_clearance",
+        "sent": "down",
+        "facing": "back",
+        "rope": [
+          610,
+          516,
+          692
+        ],
+        "evidence": "tail"
+      },
+      {
+        "frame": 233,
+        "seconds": 14.443,
+        "reason": "to_clearance",
+        "sent": "down",
+        "facing": "back",
+        "rope": [
+          619,
+          516,
+          692
+        ],
+        "evidence": "tail"
+      },
+      {
+        "frame": 237,
+        "seconds": 14.7,
+        "reason": "to_clearance",
+        "sent": "down",
+        "facing": "back",
+        "rope": [
+          628,
+          516,
+          692
+        ],
+        "evidence": "tail"
+      },
+      {
+        "frame": 241,
+        "seconds": 14.952,
+        "reason": "to_clearance",
+        "sent": "down",
+        "facing": "back",
+        "rope": [
+          635,
+          516,
+          692
+        ],
+        "evidence": "tail"
+      },
+      {
+        "frame": 244,
+        "seconds": 15.151,
+        "reason": "to_clearance",
+        "sent": "down",
+        "facing": "back",
+        "rope": [
+          640,
+          516,
+          692
+        ],
+        "evidence": "tail"
+      },
+      {
+        "frame": 247,
+        "seconds": 15.344,
+        "reason": "to_clearance",
+        "sent": "down",
+        "facing": "back",
+        "rope": [
+          643,
+          516,
+          692
+        ],
+        "evidence": "tail"
+      },
+      {
+        "frame": 250,
+        "seconds": 15.544,
+        "reason": "to_clearance",
+        "sent": "down",
+        "facing": "back",
+        "rope": [
+          646,
+          513,
+          689
+        ],
+        "evidence": null
+      },
+      {
+        "frame": 254,
+        "seconds": 15.774,
+        "reason": "to_clearance",
+        "sent": "down",
+        "facing": "back",
+        "rope": [
+          649,
+          509,
+          685
+        ],
+        "evidence": null
+      },
+      {
+        "frame": 257,
+        "seconds": 15.953,
+        "reason": "to_clearance",
+        "sent": "down",
+        "facing": "back",
+        "rope": [
+          651,
+          504,
+          680
+        ],
+        "evidence": null
+      },
+      {
+        "frame": 267,
+        "seconds": 16.575,
+        "reason": "observe_rope",
+        "sent": "idle",
+        "facing": "back",
+        "rope": [
+          656,
+          486,
+          662
+        ],
+        "evidence": "tail"
+      }
+    ]
+  }
+}

@@ -2,6 +2,7 @@
 Unit tests for Safety module (HealthMonitor, Notifier, Watchdog, SessionManager).
 """
 
+from copy import deepcopy
 import time
 import pytest
 from src.core.context import context
@@ -9,6 +10,15 @@ from src.core.event_bus import event_bus, StrangerDetectedEvent
 from src.safety.notifier import Notifier
 from src.safety.watchdog import Watchdog
 from src.safety.session import SessionManager
+
+
+@pytest.fixture(autouse=True)
+def _isolate_safety_profile(monkeypatch, tmp_path):
+    """Safety tests switch to MSCW Modern and change live options on the singleton."""
+    from src.core.config import config
+
+    monkeypatch.setattr(config, "_config", deepcopy(config.raw))
+    monkeypatch.setattr(config, "user_path", str(tmp_path / "config_user.yaml"))
 
 
 class MockInput:

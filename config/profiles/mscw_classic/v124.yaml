@@ -1,0 +1,10 @@
+profile: mscw_classic
+# Damaged monster bar measured in the 14:33:46 capture (frames 58, 88, 96).
+bar:
+  height_band: [65, 105]
+  width: 52
+  height: 10
+  size_slop: 2
+  white_min: 165
+  dark_max: 95
+  color_margin: 35

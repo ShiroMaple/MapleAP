@@ -1,0 +1,14 @@
+profile: mscw_classic
+# V132 nameplate localization-loss recovery (provisional until attended trials).
+timeout_s: 3.0
+partial_top_ratio: 0.5
+partial_min_rows: 4
+partial_min_glyph_px: 12
+partial_score: 0.60
+partial_margin: 0.15
+partial_search_px: 80
+partial_confirm_frames: 2
+full_score: 0.72
+full_margin: 0.09
+full_confirm_frames: 2
+confirm_step_px: 24

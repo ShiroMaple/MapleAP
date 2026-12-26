@@ -1,0 +1,27 @@
+profile: mscw_classic
+desktop: true
+desktop_seconds: 120
+desktop_job: assassin  # Initial panel only. The live HUD determines the active character.
+default_job: magician
+default_characters:
+  magician: shiftgolf
+  assassin: assassin_main
+
+# MSCW tracking and HP-bar evidence. Attack authorization and timing stay per run/job.
+battle_evidence:
+  recovery_direct_min_score: 0.55
+  max_camera_delta_px: 64.0
+  hold_eta_sec: 0.95
+  patrol_switch_ratio: 1.0
+  exclude_memory_sec: 0.95
+  exclude_radius_px: 48.0
+  bar_radius_px: 38.0
+  bar_floor_slop_px: 24.0
+  bar_drop_min: 0.02
+  bar_feedback_sec: 0.65
+  bar_timeout_sec: 1.1
+  bar_lost_sec: 0.25
+  bar_max_chase_sec: 1.6
+  kill_hp_max: 0.15
+  predicted_drift_age_sec: 0.65
+  predicted_drift_px: 64.0

@@ -10,6 +10,7 @@ import threading
 from typing import Any, Dict, List, Optional
 import yaml
 
+from src.core.game_profiles import apply_layout, game_version, selection_id
 from src.core.paths import (
     resolve_resource_dirs,
     resolve_resource_path,
@@ -91,11 +92,25 @@ class ConfigManager:
     def _find_profile_path(self, profile_name: str) -> str:
         if not profile_name:
             return ""
+        profile_name = game_version(profile_name)
         for pdir in self._profile_dirs():
             candidate = os.path.join(pdir, f"{profile_name}.yaml")
             if os.path.exists(candidate):
                 return candidate
         return os.path.join(os.path.dirname(self._resolved_default_path()), "profiles", f"{profile_name}.yaml")
+
+    def profile_data(self, name: str) -> dict:
+        """Pure load of calibration and chosen layout without inherited desktop state."""
+        if name not in self.list_profiles():
+            raise ValueError(f"Unknown profile: {name}")
+        path = self._find_profile_path(name)
+        raw = self._load_file(path)
+        if not raw:
+            raise ValueError(f"Missing configuration: {name}")
+        profile = apply_layout(raw, name, path)
+        if profile.get("game_version") and profile.get("vision", {}).get("detection", {}).get("template_benchmark", {}).get("folders"):
+            profile["vision"]["detection"]["library_profile"] = profile["game_version"]
+        return profile
 
     def reload(self) -> None:
         """Reload configuration from disk, merging default, user settings, active profile, and scoped overrides."""
@@ -113,12 +128,16 @@ class ConfigManager:
                 if user_config:
                     logger.info(f"Merged user config from {usr_path}")
 
-            active_profile = str(user_config.get("active_profile") or base_config.get("active_profile") or "")
+            active_profile = selection_id(str(user_config.get("active_profile") or base_config.get("active_profile") or ""))
             profile_config: Dict[str, Any] = {}
             if active_profile:
                 profile_path = self._find_profile_path(active_profile)
                 if os.path.exists(profile_path):
-                    profile_config = self._load_file(profile_path)
+                    try:
+                        profile_config = self.profile_data(active_profile)
+                    except (OSError, ValueError, yaml.YAMLError) as exc:
+                        logger.error("Cannot load selected layout: %s", exc)
+                        profile_config = {}
                     if profile_config:
                         logger.info(f"Loaded target profile '{active_profile}' from {profile_path}")
                 else:
@@ -129,22 +148,29 @@ class ConfigManager:
 
     def switch_profile(self, profile_name: str, persist: bool = False) -> bool:
         """Switch active target profile dynamically and reload configuration."""
-        profile_path = self._find_profile_path(profile_name)
-        if not os.path.exists(profile_path):
-            logger.error(f"Profile '{profile_name}' does not exist at {profile_path}")
+        profile_name = selection_id(profile_name)
+        if profile_name not in self.list_profiles():
+            logger.error(f"Profile '{profile_name}' does not exist")
             return False
 
         with self._lock:
             base_config = self._load_file(self._resolved_default_path())
             usr_path = self._resolved_user_path()
             user_config = self._load_file(usr_path) if os.path.exists(usr_path) else {}
-            profile_config = self._load_file(profile_path)
+            try:
+                profile_config = self.profile_data(profile_name)
+            except (ValueError, OSError, yaml.YAMLError) as exc:
+                logger.error("Unable to resolve %s: %s", profile_name, exc)
+                return False
             self._merge_profile_scoped_overrides(base_config, user_config, profile_name, profile_config)
             self._config = base_config
 
             if persist:
                 user_cfg = self._load_file(usr_path) if os.path.exists(usr_path) else {}
                 user_cfg["active_profile"] = profile_name
+                if profile_name in ("mscw_classic", "mscw_modern"):
+                    user_cfg["last_mscw_layout"] = profile_name
+                    self._config["last_mscw_layout"] = profile_name
                 try:
                     os.makedirs(os.path.dirname(os.path.abspath(usr_path)), exist_ok=True)
                     with open(usr_path, "w", encoding="utf-8") as f:
@@ -166,6 +192,9 @@ class ConfigManager:
                     if pid not in seen:
                         seen.add(pid)
                         profiles.append(pid)
+        # Keep the command-line and recorded selection IDs, without extra profile files.
+        if "mscw" in seen:
+            profiles.extend(k for k in ("mscw_classic", "mscw_modern") if k not in seen)
         return profiles
 
     def _load_file(self, file_path: str) -> Dict[str, Any]:
@@ -278,7 +307,7 @@ class ConfigManager:
             if active_profile:
                 profile_path = self._find_profile_path(active_profile)
                 if os.path.exists(profile_path):
-                    self._deep_update(baseline, self._load_file(profile_path))
+                    self._deep_update(baseline, self.profile_data(active_profile))
 
             restored: Dict[str, Any] = {}
             for kp in key_paths:

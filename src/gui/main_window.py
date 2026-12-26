@@ -7,25 +7,23 @@ import glob
 import logging
 import os
 import sys
-import yaml
 from src.combat import save_job_attack_reach
 from src.core.config import config
 from src.core.context import context
-from src.core.event_bus import event_bus, BotStatusChangedEvent
-from src.core.i18n import i18n, tr, LanguageChangedEvent
+from src.core.event_bus import BotStatusChangedEvent, PotionStockDepletedEvent, event_bus
+from src.core.i18n import tr, LanguageChangedEvent
 from src.core.paths import resolve_resource_dirs, resolve_resource_path
 from src.engine import engine
 from src.gui.buff_editor import BuffScheduleEditor
 from src.gui.debug_canvas import DebugCanvas
-from src.gui.feature_toggles import FeatureTogglePanel
-from src.gui.hotkey_button import HotkeyButton, format_hotkey_badge
+from src.gui.feature_toggles import FeatureTogglePanel, is_single_platform_combat_available
+from src.gui.hotkey_button import HotkeyButton, format_hotkey_badge, qt_key_to_canonical_name
 from src.gui.job_panel import JobAttributePanel
 from src.gui.log_panel import LogDebugWidget
 from src.gui.perception_supply_panel import PerceptionSupplyPanel
 from src.gui.qt_compat import (
     QApplication,
     QComboBox,
-    QFont,
     QHBoxLayout,
     QIcon,
     QLabel,
@@ -37,16 +35,22 @@ from src.gui.qt_compat import (
     QTimer,
     Qt,
     QVBoxLayout,
+    Signal,
     QWidget,
 )
 from src.gui.routine_editor import RoutineEditor
 from src.gui.settings_widget import SettingsWidget
+from src.version import __version__
 
 logger = logging.getLogger("MSAP.GUI")
 
 
 class MainWindow(QMainWindow):
     """Main desktop control console for MSAP."""
+
+    profile_changed = Signal(str)
+    potion_stock_depleted = Signal(str)
+    bot_status_changed = Signal(object)
 
     def __init__(self) -> None:
         super().__init__()
@@ -55,13 +59,18 @@ class MainWindow(QMainWindow):
         if os.path.exists(icon_path):
             self.setWindowIcon(QIcon(icon_path))
         self._hotkey_prev_down = {"capture": False, "run": False}
+        self._last_patrol_mode = str(config.get("navigation.patrol_mode", "generic")).strip().lower()
         self._init_ui()
         self.retranslate_ui()
         self._setup_timer()
 
-        # Subscribe to status and language events
-        self._status_handler = self._on_bot_status_changed
+        # Signals queue inventory alerts from the engine thread to the UI thread.
+        self.potion_stock_depleted.connect(self._show_potion_stock_alert)
+        self._stock_handler = lambda event: self.potion_stock_depleted.emit(event.resource)
+        self.bot_status_changed.connect(self._on_bot_status_changed)
+        self._status_handler = self.bot_status_changed.emit
         self._lang_handler = self._on_language_changed
+        event_bus.subscribe(PotionStockDepletedEvent, self._stock_handler)
         event_bus.subscribe(BotStatusChangedEvent, self._status_handler)
         event_bus.subscribe(LanguageChangedEvent, self._lang_handler)
 
@@ -91,6 +100,15 @@ class MainWindow(QMainWindow):
         self.btn_run_pause.clicked.connect(self._toggle_run_pause)
         ctrl_ribbon.addWidget(self.btn_run_pause)
 
+        self.btn_takeover = QPushButton()
+        self.btn_takeover.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.btn_takeover.setFixedHeight(36)
+        self.btn_takeover.setStyleSheet(
+            "background-color: #b71c1c; color: white; font-weight: bold; font-size: 13px; padding: 0 12px;"
+        )
+        self.btn_takeover.clicked.connect(self._toggle_takeover)
+        ctrl_ribbon.addWidget(self.btn_takeover)
+
         # Profile selector
         self.lbl_profile = QLabel()
         ctrl_ribbon.addWidget(self.lbl_profile)
@@ -108,12 +126,33 @@ class MainWindow(QMainWindow):
         self._populate_routines()
         self.combo_routine.currentIndexChanged.connect(self._on_routine_changed)
         ctrl_ribbon.addWidget(self.combo_routine)
+        self.lbl_local = QLabel()
+        ctrl_ribbon.addWidget(self.lbl_local)
 
         ctrl_ribbon.addStretch()
         main_layout.addLayout(ctrl_ribbon)
+        self.lbl_takeover = QLabel()
+        self.lbl_takeover.setWordWrap(True)
+        main_layout.addWidget(self.lbl_takeover)
+        self.lbl_single_platform_hint = QLabel()
+        self.lbl_single_platform_hint.setWordWrap(True)
+        self.lbl_single_platform_hint.setStyleSheet(
+            "background-color: #1e3a5f; color: #e5f0ff; border: 1px solid #3b82f6; "
+            "border-radius: 4px; font-size: 12px; padding: 4px 8px;"
+        )
+        self.lbl_single_platform_hint.setVisible(False)
+        main_layout.addWidget(self.lbl_single_platform_hint)
+        self._warning_timer = QTimer(self)
+        self._warning_timer.setInterval(3000)
+        self._warning_timer.timeout.connect(self._notify_takeover)
+        self._warning_shown = False
 
         # 2. Main Tabbed Workspace
         self.tabs = QTabWidget()
+        self.btn_samples = QPushButton()
+        self.btn_samples.clicked.connect(self._open_samples)
+        self.tabs.setCornerWidget(self.btn_samples)
+        self._reviewing = False
 
         # Tab 1: Left Perception & Supply Sidebar + Right Live Perception Canvas
         perception_tab = QWidget(self)
@@ -126,7 +165,6 @@ class MainWindow(QMainWindow):
         self.perception_panel.hotkey_changed.connect(self._on_feature_hotkey_changed)
         self.perception_panel.potion_threshold_changed.connect(self._on_potion_threshold_changed)
         self.perception_panel.yolo_threshold_changed.connect(self._on_yolo_threshold_changed)
-        self.perception_panel.yolo_far_threshold_changed.connect(self._on_yolo_far_threshold_changed)
         self.perception_panel.perception_fps_changed.connect(self._on_perception_fps_changed)
         self.perception_panel.reidentify_requested.connect(self._on_nameplate_reidentify_requested)
         self.perception_panel.safe_zone_toggled.connect(self._on_map_safe_zone_toggled)
@@ -203,6 +241,23 @@ class MainWindow(QMainWindow):
 
     def _sync_action_buttons(self) -> None:
         """Synchronize top control ribbon Capture & Run/Pause buttons with live state and hotkeys."""
+        mode = str(config.get("navigation.patrol_mode", "generic")).strip().lower()
+        local = mode == "local"
+        single_platform = mode == "single_platform"
+        self._sync_takeover(local or single_platform)
+        self.lbl_routine.setVisible(not local and not single_platform)
+        self.combo_routine.setVisible(not local and not single_platform)
+        self.lbl_local.setVisible(local and not context.lie_detector_active)
+        if hasattr(self, "lbl_single_platform_hint"):
+            self.lbl_single_platform_hint.setVisible(single_platform)
+            if single_platform:
+                self.lbl_single_platform_hint.setText(tr("toggles.mode_single_platform_tip"))
+        if local:
+            info = context.get_decision_analysis()
+            state = info.get("state") if info.get("patrol_mode") == "local" else "idle"
+            gain = info.get("exp_gain")
+            self.lbl_local.setText(tr(f"status.local_{state}", laps=info.get("laps", 0),
+                                      attacks=info.get("attacks", 0), gain="—" if gain is None else f"+{gain}"))
         cap_key = str(config.get("keybindings.capture_toggle", "f11") or "").strip().lower()
         run_key = str(config.get("keybindings.start_stop", "insert") or "").strip().lower()
 
@@ -225,9 +280,65 @@ class MainWindow(QMainWindow):
         if self.btn_run_pause.styleSheet() != run_style:
             self.btn_run_pause.setStyleSheet(run_style)
 
+    def keyPressEvent(self, event) -> None:
+        # A key delivered directly to the Qt window need not update global key
+        # state. It may stop the run, but must never acknowledge the warning.
+        key = str(config.get("safety.focus_guard.terminate_hotkey", "") or "").strip().lower()
+        if (key and context.is_running and config.get("navigation.patrol_mode") in ("local", "single_platform")
+                and qt_key_to_canonical_name(event.key(), event.text()) == key):
+            engine.request_takeover()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def _toggle_takeover(self) -> None:
+        if context.lie_detector_active:
+            engine.acknowledge_takeover()
+        else:
+            engine.request_takeover()
+        self._sync_action_buttons()
+
+    def _notify_takeover(self) -> None:
+        if not context.lie_detector_active:
+            self._warning_timer.stop()
+            return
+        QApplication.alert(self, 2500)
+        if config.get("safety.lie_detector.alert_sound", True):
+            QApplication.beep()
+
+    def _sync_takeover(self, local: bool) -> None:
+        locked = context.lie_detector_active
+        self.btn_run_pause.setEnabled(not locked)
+        self.btn_capture.setEnabled(not locked)
+        self.btn_takeover.setVisible(locked or (local and context.is_running))
+        self.btn_takeover.setEnabled(not locked or not context.is_running)
+        self.lbl_takeover.setVisible(locked or local)
+        if locked:
+            source = engine.lie_detector_guard.source
+            state = {"manual": "manual", "scan_error": "failed"}.get(source, "warning")
+            self.btn_takeover.setText(tr("status.takeover_ack"))
+            if not self._warning_shown and source != "manual":
+                self._notify_takeover()
+                self._warning_timer.start()
+        else:
+            self._warning_timer.stop()
+            if not local:
+                self._warning_shown = False
+                return
+            state = "experimental" if config.get("safety.lie_detector.enabled", True) else "disabled"
+            key = str(config.get("safety.focus_guard.terminate_hotkey", "") or "")
+            suffix = f" [{format_hotkey_badge(key)}]" if key and engine.focus_guard else ""
+            self.btn_takeover.setText(tr("status.takeover_stop") + suffix)
+        self._warning_shown = locked
+        self.lbl_takeover.setText(tr(f"status.takeover_{state}"))
+        color = "#b71c1c" if locked else "#75430b"
+        style = f"background-color: {color}; color: white; font-size: 13px; padding: 5px 8px;"
+        if self.lbl_takeover.styleSheet() != style:
+            self.lbl_takeover.setStyleSheet(style)
+
     def retranslate_ui(self) -> None:
         """Update window and controls text on language change."""
-        self.setWindowTitle(tr("app.title"))
+        self.setWindowTitle(f"{tr('app.title')}   ·   V{__version__}")
         self._sync_action_buttons()
 
         if not context.is_running:
@@ -240,6 +351,7 @@ class MainWindow(QMainWindow):
         self.lbl_profile.setText(tr("labels.profile"))
         self.lbl_routine.setText(tr("labels.routine"))
 
+        self.btn_samples.setText(tr("mob_studio.title"))
         self.tabs.setTabText(0, tr("tabs.perception"))
         self.tabs.setTabText(1, tr("tabs.routine"))
         self.tabs.setTabText(2, tr("tabs.buffs"))
@@ -276,10 +388,21 @@ class MainWindow(QMainWindow):
         self.combo_profile.blockSignals(False)
 
     def _on_profile_changed(self) -> None:
+        if context.lie_detector_active:
+            self.sync_profile_combo()
+            return
         p = self.combo_profile.currentData()
         if p and p != config.get("active_profile"):
+            prev_mode = self._last_patrol_mode
             success = config.switch_profile(p, persist=True)
             if success:
+                new_mode = str(config.get("navigation.patrol_mode", "generic")).strip().lower()
+                if context.is_running and (
+                    (prev_mode != new_mode and "single_platform" in (prev_mode, new_mode))
+                    or (new_mode == "single_platform" and not is_single_platform_combat_available())
+                ):
+                    engine.stop()
+                self._last_patrol_mode = new_mode
                 self._log(f"[Profile] 已切换目标配置为 '{p}'")
                 self.settings_widget.populate_tree()
                 if hasattr(self.settings_widget, "sync_profile_combo"):
@@ -299,6 +422,8 @@ class MainWindow(QMainWindow):
 
     def sync_feature_toggles(self) -> None:
         """Synchronize bottom quick-toggle checkboxes, perception panel, job panel, buff planner, and engine gates."""
+        self.profile_changed.emit(config.get("active_profile"))
+        self._last_patrol_mode = str(config.get("navigation.patrol_mode", "generic")).strip().lower()
         if hasattr(self, "perception_panel"):
             self.perception_panel.refresh_from_config()
         if hasattr(self, "feature_panel"):
@@ -328,10 +453,18 @@ class MainWindow(QMainWindow):
             self.buff_editor.refresh_live_status()
 
     def _on_patrol_mode_changed(self, mode: str) -> None:
+        prev_mode = self._last_patrol_mode
+        normalized_mode = str(mode or "generic").strip().lower()
+        self._last_patrol_mode = normalized_mode
+        if context.is_running and prev_mode != normalized_mode and "single_platform" in (prev_mode, normalized_mode):
+            engine.stop()
+        if normalized_mode == "routine" and not context.routine and self.combo_routine.currentData():
+            self._on_routine_changed()
         if hasattr(engine, "navigator") and engine.navigator:
             engine.navigator.reset_patrol_state()
         self.settings_widget.populate_tree()
-        msg = f"[PatrolMode] -> {mode}"
+        self._sync_action_buttons()
+        msg = f"[PatrolMode] -> {normalized_mode}"
         self._log(msg)
         self.status_bar.showMessage(msg, 3000)
 
@@ -370,12 +503,6 @@ class MainWindow(QMainWindow):
         self._log(msg)
         self.status_bar.showMessage(msg, 3000)
 
-    def _on_yolo_far_threshold_changed(self, val: float) -> None:
-        self.settings_widget.populate_tree()
-        msg = f"[YOLO] far_confidence_threshold -> {val:.2f}"
-        self._log(msg)
-        self.status_bar.showMessage(msg, 3000)
-
     def _on_perception_fps_changed(self, fps: int) -> None:
         self.settings_widget.populate_tree()
         msg = f"[Perception] perception_fps_limit -> {int(fps)} FPS"
@@ -398,12 +525,18 @@ class MainWindow(QMainWindow):
         self.canvas.update()
 
     def _on_feature_defaults_restored(self) -> None:
+        prev_mode = self._last_patrol_mode
+        cur_mode = str(config.get("navigation.patrol_mode", "generic")).strip().lower()
+        self._last_patrol_mode = cur_mode
+        if context.is_running and prev_mode != cur_mode and "single_platform" in (prev_mode, cur_mode):
+            engine.stop()
         if hasattr(self, "perception_panel"):
             self.perception_panel.refresh_from_config()
         if hasattr(self, "buff_editor"):
             self.buff_editor.refresh_live_status()
         engine.sync_runtime_toggles()
         self.settings_widget.populate_tree()
+        self._sync_action_buttons()
         msg = tr("toggles.reset_msg")
         self._log(f"[Toggle] {msg}")
         self.status_bar.showMessage(msg, 3000)
@@ -427,7 +560,7 @@ class MainWindow(QMainWindow):
                     continue
                 seen_names.add(name)
                 self.combo_routine.addItem(name, f)
-        if self.combo_routine.count() > 0:
+        if self.combo_routine.count() > 0 and config.get("navigation.patrol_mode") not in ("local", "single_platform"):
             engine.load_routine(self.combo_routine.currentData())
 
     def _on_job_changed(self, job: str) -> None:
@@ -493,7 +626,7 @@ class MainWindow(QMainWindow):
 
     def _poll_global_hotkeys(self, vk_pressed_fn=None, focus_checker=None) -> None:
         """Poll configured Capture, Run/Pause, and game-focused Buff Trigger hotkeys on rising edge."""
-        if self._is_hotkey_recording():
+        if self._reviewing or self._is_hotkey_recording():
             self._hotkey_prev_down["capture"] = False
             self._hotkey_prev_down["run"] = False
             if hasattr(self, "buff_editor"):
@@ -544,6 +677,19 @@ class MainWindow(QMainWindow):
                 suppressed=rope_cal_visible,
             )
 
+    def _open_samples(self) -> None:
+        if context.is_running or context.lie_detector_active:
+            self.status_bar.showMessage(tr("mob_studio.blocked"), 5000)
+            return
+        from src.gui.mob_studio import MobStudio
+        studio = MobStudio(self)
+        self._reviewing = True
+        try:
+            studio.exec()
+        finally:
+            self._reviewing = False
+            studio.deleteLater()
+
     def _toggle_capture(self) -> None:
         engine.toggle_capture()
         self._sync_action_buttons()
@@ -555,6 +701,7 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event) -> None:
         if hasattr(self, "ui_timer") and self.ui_timer is not None:
             self.ui_timer.stop()
+        event_bus.unsubscribe(PotionStockDepletedEvent, self._stock_handler)
         event_bus.unsubscribe(BotStatusChangedEvent, self._status_handler)
         event_bus.unsubscribe(LanguageChangedEvent, self._lang_handler)
         for attr in (
@@ -592,6 +739,10 @@ class MainWindow(QMainWindow):
             if reason == "no_target":
                 return tr("status.running_waiting_target")
             return tr("status.running_waiting_focus", delay=delay_sec)
+        if context.is_capturing and config.get("navigation.patrol_mode") == "local":
+            return tr("status.running", detail=tr("toggles.mode_local"))
+        if context.is_capturing and config.get("navigation.patrol_mode") == "single_platform":
+            return tr("status.running", detail=tr("toggles.mode_single_platform"))
         if context.is_capturing:
             detail = fallback_detail or (context.routine.name if context.routine else "")
             return tr("status.running", detail=detail)
@@ -603,12 +754,21 @@ class MainWindow(QMainWindow):
             self.status_bar.showMessage(self._format_running_focus_status(event.status_text))
         elif event.is_running and context.is_paused:
             self.status_bar.showMessage(f"{tr('status.paused')} - {event.status_text}")
+        elif event.status_text == "Single-platform: appearance_alert":
+            self.status_bar.showMessage(tr("status.appearance_alert"))
         elif event.is_capturing:
             self.status_bar.showMessage(tr("status.capturing"))
         else:
             self.status_bar.showMessage(tr("status.ready"))
 
         self._log(f"[Status] {event.status_text}")
+
+    def _show_potion_stock_alert(self, resource: str) -> None:
+        message = tr(f"status.{resource}_potions_depleted")
+        self.status_bar.showMessage(message, 10000)
+        self._log(message)
+        if config.get("safety.player_alert.alert_sound", True):
+            QApplication.beep()
 
     def _on_ui_tick(self) -> None:
         self._poll_global_hotkeys()

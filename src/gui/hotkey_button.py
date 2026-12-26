@@ -3,6 +3,8 @@ Click-to-capture hotkey badge button converting Qt key events into canonical `SC
 """
 
 from __future__ import annotations
+import sys
+from time import monotonic
 from typing import Dict, Optional
 
 from src.core.i18n import tr
@@ -113,6 +115,7 @@ class HotkeyButton(QPushButton):
         self.config_path = config_path
         self._key_name = (current_key or "").strip().lower()
         self._recording = False
+        self._last_capture = ("", 0.)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.clicked.connect(self._on_clicked)
         self._refresh_visuals()
@@ -124,6 +127,11 @@ class HotkeyButton(QPushButton):
     @property
     def is_recording(self) -> bool:
         return self._recording
+
+    def consumes_shortcut(self, key: str) -> bool:
+        # Qt may deliver the key to this control just before the global poll.
+        last_key, when = self._last_capture
+        return self._recording or (last_key == key and monotonic() - when < .25)
 
     def set_key_name(self, key_name: str) -> None:
         self._key_name = (key_name or "").strip().lower()
@@ -170,6 +178,13 @@ class HotkeyButton(QPushButton):
             return
 
         key_code = int(event.key())
+        # Cocoa can present Command as Qt Control. Record the physical
+        # Control key without changing standard shortcuts in the entire app.
+        if (sys.platform == "darwin" and key_code in (Qt.Key.Key_Control, Qt.Key.Key_Meta)
+                and (vk := getattr(event, "nativeVirtualKey", lambda: 0)())):
+            from pynput.keyboard import Key
+            key_code = (Qt.Key.Key_Control if vk in (Key.ctrl_l.value.vk, Key.ctrl_r.value.vk)
+                        else Qt.Key.Key_Meta)
         if key_code == int(Qt.Key.Key_Escape):
             event.accept()
             self.stop_recording()
@@ -178,6 +193,7 @@ class HotkeyButton(QPushButton):
         mapped = qt_key_to_canonical_name(key_code, event.text() if hasattr(event, "text") else "")
         event.accept()
         if mapped:
+            self._last_capture = (mapped, monotonic())
             self._key_name = mapped
             self.stop_recording()
             self.hotkey_changed.emit(self.config_path, mapped)

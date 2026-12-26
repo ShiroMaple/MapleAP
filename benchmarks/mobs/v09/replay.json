@@ -1,0 +1,194 @@
+{
+  "hanging": {
+    "pose": "back",
+    "plate": [
+      635,
+      551
+    ],
+    "knot": 636,
+    "destination": 612
+  },
+  "expiry": [
+    {
+      "run": "one",
+      "frame": 18,
+      "result": "discarded",
+      "stopped": false
+    },
+    {
+      "run": "oneb",
+      "frame": 307,
+      "result": "discarded",
+      "stopped": false
+    }
+  ],
+  "strikes": [
+    {
+      "run": "onec",
+      "frame": 16,
+      "requested": "left",
+      "observed": "left",
+      "result": "attack"
+    },
+    {
+      "run": "onec",
+      "frame": 38,
+      "requested": "left",
+      "observed": "left",
+      "result": "attack"
+    },
+    {
+      "run": "onec",
+      "frame": 54,
+      "requested": "left",
+      "observed": "left",
+      "result": "attack"
+    },
+    {
+      "run": "onec",
+      "frame": 79,
+      "requested": "left",
+      "observed": "left",
+      "result": "attack"
+    },
+    {
+      "run": "twoc",
+      "frame": 18,
+      "requested": "right",
+      "observed": "left",
+      "result": "face_unconfirmed"
+    },
+    {
+      "run": "twoc",
+      "frame": 34,
+      "requested": "right",
+      "observed": "right",
+      "result": "attack"
+    },
+    {
+      "run": "twoc",
+      "frame": 65,
+      "requested": "right",
+      "observed": "right",
+      "result": "attack"
+    },
+    {
+      "run": "twoc",
+      "frame": 81,
+      "requested": "right",
+      "observed": "right",
+      "result": "attack"
+    },
+    {
+      "run": "twoc",
+      "frame": 214,
+      "requested": "left",
+      "observed": "left",
+      "result": "attack"
+    },
+    {
+      "run": "twoc",
+      "frame": 353,
+      "requested": "right",
+      "observed": "right",
+      "result": "attack"
+    },
+    {
+      "run": "twoc",
+      "frame": 374,
+      "requested": "right",
+      "observed": "right",
+      "result": "attack"
+    },
+    {
+      "run": "twoc",
+      "frame": 502,
+      "requested": "right",
+      "observed": "right",
+      "result": "attack"
+    },
+    {
+      "run": "three",
+      "frame": 94,
+      "requested": "right",
+      "observed": "right",
+      "result": "attack"
+    },
+    {
+      "run": "three",
+      "frame": 224,
+      "requested": "right",
+      "observed": "right",
+      "result": "attack"
+    }
+  ],
+  "scans": [
+    {
+      "run": "onec",
+      "windows": [
+        [
+          961,
+          []
+        ],
+        [
+          967,
+          []
+        ],
+        [
+          973,
+          []
+        ],
+        [
+          979,
+          []
+        ]
+      ],
+      "reason": "empty",
+      "action": "wait",
+      "eligible": false,
+      "return_x": 561
+    },
+    {
+      "run": "twoc",
+      "windows": [
+        [
+          1021,
+          [
+            196.5
+          ]
+        ],
+        [
+          1027,
+          [
+            188.5
+          ]
+        ]
+      ],
+      "reason": "distant",
+      "action": "left",
+      "eligible": false,
+      "return_x": 512
+    },
+    {
+      "run": "three",
+      "windows": [
+        [
+          1012,
+          [
+            82.5
+          ]
+        ],
+        [
+          1018,
+          [
+            99.5
+          ]
+        ]
+      ],
+      "reason": "distant",
+      "action": "left",
+      "eligible": false,
+      "return_x": 234
+    }
+  ]
+}

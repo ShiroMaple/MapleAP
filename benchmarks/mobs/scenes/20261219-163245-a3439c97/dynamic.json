@@ -1,0 +1,17 @@
+{
+  "sequence_sha256": "0d5084e51259a1ef071afea50aeb379dd456ad5ecea7c9aa105a4c0c7ff72646",
+  "plate": [712,584],
+  "criteria": {"reach":135, "up":90, "down":55, "floor_tolerance":22, "feet_offset":34},
+  "world_spans": [[1,115,680,795,574],[121,277,341,1269,634]],
+  "columns": ["one_based_frame", "same_level_count", "in_reach_present"],
+  "notes": "Manual visual review using adjacent frames. Null excludes ambiguous spawn, death, occlusion or range boundary. Airborne mobs outside floor tolerance excluded. No pets or other players.",
+  "samples": [
+    [112,0,false],[114,0,false],[115,null,null],
+    [125,2,true],[131,2,true],[137,null,true],[148,1,true],[154,1,true],
+    [160,null,null],[166,null,true],[172,4,true],[184,5,true],[190,5,true],
+    [196,5,true],[202,5,true],[208,5,true],[214,5,true],[220,null,null],
+    [222,null,false],[223,null,false],[224,null,false],[225,null,false],
+    [226,null,null],[232,null,true],[238,null,true],[244,2,true],
+    [255,3,true],[261,3,true],[267,3,true],[273,3,true],[277,null,true]
+  ]
+}

@@ -1,0 +1,60 @@
+{
+  "version": 1,
+  "profile": "mscw",
+  "verified": {
+    "stone_mask": "104740/2020 与 143050/1866，3 个石面怪人定位框，最低分 0.871，含云雾。",
+    "wooden_mask": "104740/2020 与 032132/1915，3 个木面怪人定位框，最低分 0.999，重叠处漏检。",
+    "fire_boar": "200941/1 与 221035/1066，2 个火野猪定位框，最低分 1.000，贴身受遮挡时漏检。",
+    "echopus": "012007/79 与 020549/1，7 个 Echopus 定位框，最低分 0.943，群体重叠不保证计数。",
+    "golden_stirge": "020549/1、233609/966 与 010605/1595，3 个黄金蝙蝠定位框，最低分 1.000。",
+    "zombie_mushroom": "233609/966 与 010605/1595，2 个僵尸蘑菇定位框，最低分 0.880，部分遮挡时漏检。",
+    "rafflesia": "222813/1 与 115905/final，11 个 Rafflesia 定位框，最低分 0.828，含左右镜像。",
+    "duskmander": "084831/1438 与 115905/final，3 个暮色蜥蜴定位框，最低分 0.958，保留候选门槛抑制界面误报。"
+  },
+  "keep_strict_threshold": [
+    "stone_mask", "wooden_mask", "fire_boar", "echopus",
+    "golden_stirge", "zombie_mushroom", "rafflesia", "duskmander"
+  ],
+  "frames": {
+    "recordings_assassin/record_20261222_104740/2020.jpg": {
+      "stone_mask": [[1029, 517]], "wooden_mask": [[928, 514], [1143, 506], [1194, 507]]
+    },
+    "recordings_assassin/record_20261222_143050/1866.jpg": {
+      "stone_mask": [[264, 528], [749, 489]]
+    },
+    "recordings_assassin/record_20261223_032132/1915.jpg": {
+      "wooden_mask": [[363, 542]], "stone_mask": [[940, 523]]
+    },
+    "recordings_assassin/record_20261222_200941/1.jpg": {
+      "fire_boar": [[564, 552], [745, 549]]
+    },
+    "recordings_assassin/record_20261222_221035/1066.jpg": {
+      "fire_boar": [[321, 575]]
+    },
+    "recordings_assassin/record_20261223_012007/79.jpg": {
+      "echopus": [[232, 316], [614, 316]]
+    },
+    "recordings_assassin/record_20261223_020549/1.jpg": {
+      "echopus": [[115, 316], [223, 316], [319, 316], [376, 316], [657, 316]], "golden_stirge": [[608, 645]]
+    },
+    "recordings_assassin/stationary_record_20261223_233609/966.jpg": {
+      "golden_stirge": [[618, 576]], "zombie_mushroom": [[549, 601]]
+    },
+    "recordings_assassin/stationary_record_20261224_010605/1595.jpg": {
+      "golden_stirge": [[1329, 709]], "zombie_mushroom": [[21, 539], [502, 586], [888, 598]]
+    },
+    "recordings_assassin/record_20261224_084831/1438.jpg": {
+      "duskmander": [[177, 353]]
+    },
+    "recordings_assassin/norecord_20261225_115905/final.jpg": {
+      "duskmander": [[18, 579], [517, 420], [1266, 583]],
+      "rafflesia": [[599, 109], [840, 94], [1294, 102], [205, 482], [419, 563], [1111, 560]]
+    },
+    "recordings_assassin/record_20261224_222813/1.jpg": {
+      "rafflesia": [[608, 313], [685, 313], [1004, 311], [1129, 312], [487, 609], [973, 609]]
+    },
+    "recordings/v131_003625/1.jpg": {},
+    "recordings_assassin/record_20261224_232324/1.jpg": {},
+    "recordings_assassin/record_20261224_094503/1.jpg": {}
+  }
+}

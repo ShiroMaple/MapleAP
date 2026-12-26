@@ -36,6 +36,7 @@ from _build_common import (
     write_version_info_file,
 )
 from _desktop_package import config_files, desktop_datas, verify_desktop_data
+from _msvc_runtime import ROOT_DLLS, runtime_sources, verify_runtime
 from src.version import __version__
 
 BUILD_WORK_DIR = os.path.join(PROJECT_ROOT, "build", "msap")
@@ -49,7 +50,7 @@ APP_AUTHOR = "SRMP"
 APP_VERSION = __version__
 APP_VERSION_TUPLE = (*map(int, APP_VERSION.split(".")), 0)
 
-CPP_RUNTIME = ("msvcp140.dll", "msvcp140_1.dll")
+CPP_RUNTIME = ROOT_DLLS
 EXPLICIT_TRIAL_HIDDENIMPORTS = (
     "tools.trial_v127",
     "benchmarks.mobs.v11.protocol",
@@ -69,6 +70,9 @@ EXPLICIT_TRIAL_HIDDENIMPORTS = (
 REQUIRED_MODULES: Tuple[str, ...] = (
     "src.gui.main_window",
     "src.gui.patrol_window",
+    "src.gui.patrol_theme",
+    "src.gui.patrol_appearance",
+    "src.gui.patrol_form",
     "src.gui.patrol_transport",
     "src.gui.patrol_check",
     "src.version",
@@ -223,22 +227,6 @@ def _windows_defaults() -> str:
     return output.as_posix()
 
 
-def _windows_runtime_binaries() -> list[tuple[str, str]]:
-    """Make the redistributables used by OCR available before importing Qt."""
-    if sys.platform != "win32":
-        return []  # Allow spec inspection on the development host.
-    from PyQt6.QtCore import QLibraryInfo
-
-    qt_bin = Path(QLibraryInfo.path(QLibraryInfo.LibraryPath.BinariesPath))
-    binaries = []
-    for name in CPP_RUNTIME:
-        path = qt_bin / name
-        if not path.is_file():
-            raise FileNotFoundError(f"Missing Qt C++ runtime: {path}")
-        binaries.append((path.as_posix(), "."))
-    return binaries
-
-
 def _collect_msap_datas() -> List[Tuple[str, str]]:
     """Keep game assets and user-specific files out of the desktop executable."""
     from PyInstaller.utils.hooks import collect_data_files
@@ -292,10 +280,16 @@ def write_spec_file(output_path: str = SPEC_PATH) -> str:
     icon_posix = ICON_PATH.replace("\\", "/")
     ver_posix = VERSION_INFO_PATH.replace("\\", "/")
     datas = _collect_msap_datas()
-    binaries = _windows_runtime_binaries()
+    # Qt and the Python interpreter can carry incompatible copies of these DLLs.
+    runtime = runtime_sources() if sys.platform == "win32" else {}
+    binaries = [(path, ".") for path in runtime.values()]
 
     spec_text = f"""# -*- mode: python ; coding: utf-8 -*-
 # Auto-generated PyInstaller spec for {APP_NAME} v{APP_VERSION} by {APP_AUTHOR}
+
+import sys
+sys.path.insert(0, {_THIS_DIR!r})
+from _msvc_runtime import bind_runtime
 
 block_cipher = None
 
@@ -315,6 +309,7 @@ a = Analysis(
     noarchive=False,
 )
 
+a.binaries = bind_runtime(a.binaries, {runtime!r})
 pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
 
 exe = EXE(
@@ -329,7 +324,7 @@ exe = EXE(
     bootloader_ignore_signals=False,
     strip=False,
     upx=False,
-    upx_exclude=[],
+    upx_exclude={list(runtime)!r},
     runtime_tmpdir=None,
     console=False,
     disable_windowed_traceback=False,
@@ -357,6 +352,7 @@ def get_required_data_substrings() -> Tuple[str, ...]:
         "resources/routines/sample.csv",
         "rapidocr_onnxruntime/config.yaml",
         "rapidocr_onnxruntime/models/",
+        "onnxruntime/capi/onnxruntime_pybind11_state",
     )
 
 
@@ -380,6 +376,7 @@ def verify_packaged_exe(
     if missing:
         raise RuntimeError(f"Missing C++ runtime at archive root: {sorted(missing)}")
     verify_desktop_data(files, Path(PROJECT_ROOT))
+    summary["vc_runtime"] = verify_runtime(exe_path)
     return summary
 
 

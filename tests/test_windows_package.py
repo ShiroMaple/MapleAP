@@ -88,8 +88,12 @@ def test_windows_verifier_checks_actual_toc(monkeypatch):
     files = {f"{dest}/{Path(src).name}" for src, dest in build_msap._collect_msap_datas()}
     files.update(build_msap.CPP_RUNTIME)
     monkeypatch.setattr(build_msap, "inspect_pe_executable", lambda **kwargs: {"ok": True})
+    # This synthetic TOC has no PE bytes. Runtime validation is exercised separately
+    # in test_msvc_runtime and by the actual built EXE below.
+    monkeypatch.setattr(build_msap, "verify_runtime", lambda _: "test-only")
     monkeypatch.setattr(readers, "CArchiveReader", lambda _: type("CArchive", (), {"toc": files}))
-    assert build_msap.verify_packaged_exe()["ok"]
+    result = build_msap.verify_packaged_exe()
+    assert result["ok"] and result["vc_runtime"] == "test-only"
     for forbidden in (r"ASSETS\models\mob_yolov8n.onnx", "assets/templates/one.png", "config/config_user.yaml",
                       "config/maps/home.json", "config/patrol_preferences.json"):
         files.add(forbidden)
@@ -252,6 +256,7 @@ def test_built_msap_exe_contents_and_headless_diagnostics(tmp_path):
     summary = build_msap.verify_packaged_exe(str(exe_path))
     assert summary["has_uac_manifest"] is True
     assert summary["has_version_strings"] is True
+    assert summary["vc_runtime"]
 
     from PyInstaller.archive.readers import CArchiveReader
 

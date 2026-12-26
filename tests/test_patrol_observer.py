@@ -20,8 +20,11 @@ def _patch_trial_env(monkeypatch, tmp_path, *, execute=True, focus_state=None,
     monkeypatch.setattr(runner.config, "_config", deepcopy(runner.config._config))
     monkeypatch.setattr(runner.config, "user_path", runner.config.user_path)
 
-    # Import pynput before stubbing Quartz. No real controller is constructed.
-    from src.input import macos
+    # Resolve pynput before stubbing Quartz on macOS. Other hosts need the
+    # fake Quartz module before importing the macOS input adapter.
+    if sys.platform == "darwin":
+        import pynput.keyboard
+    monkeypatch.setattr("tools.patrol_platform.is_windows", lambda: False)
     frame = np.zeros((796, 1366, 3), dtype=np.uint8) if cap_frame is None else cap_frame
     cap = Mock(hwnd=1)
     cap.find_window.return_value = 1
@@ -60,6 +63,7 @@ def _patch_trial_env(monkeypatch, tmp_path, *, execute=True, focus_state=None,
     monkeypatch.setattr(runner, "LieDetectorGuard", Mock(return_value=alarm_mock))
 
     kb = Mock(spec=["press", "release"])
+    from src.input import macos
     monkeypatch.setattr(macos, "Controller", lambda: kb)
     monkeypatch.setattr(trial_v14.PriorityPlatform, "warmup_frame", lambda *_: None)
     monkeypatch.setattr(trial_v14.PriorityPlatform, "read_vitals", lambda *_: (82.0, 70.0))
@@ -235,9 +239,8 @@ def test_cli_without_observer_passes_no_extra_kwargs(monkeypatch, tmp_path):
 
 
 def test_observer_lifecycle_events_for_assassin_and_magician(monkeypatch, tmp_path):
-    from src.input import macos
-
     env = _patch_trial_env(monkeypatch, tmp_path)
+    from src.input import macos
     def save_edit(profile, character, snapshot, options):
         b = pb.Bounds(30.0, 120.0, 91.0, 2.0)
         pb.save_bounds(profile, character, snapshot, b, options, replace_current=True)

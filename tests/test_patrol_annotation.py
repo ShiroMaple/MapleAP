@@ -105,6 +105,8 @@ def _sample(xy: tuple[float, float] = (50.0, 60.0)) -> MiniSample:
 
 
 def _install_fake_capture(monkeypatch, capturer: _FakeCapturer, *, screen_access: bool = True) -> None:
+    # This fixture supplies Quartz and a fake MacOSCapturer, even on Windows.
+    monkeypatch.setattr("tools.patrol_platform.is_windows", lambda: False)
     quartz = types.ModuleType("Quartz")
     quartz.CGPreflightScreenCaptureAccess = lambda: screen_access
     quartz.CGPreflightPostEventAccess = lambda: (_ for _ in ()).throw(

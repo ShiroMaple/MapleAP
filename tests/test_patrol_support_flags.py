@@ -277,6 +277,8 @@ def _patch_simulated_runtime(monkeypatch, tmp_path):
     from src.decision import patrol_bounds as pb
     from tools import paired_editor, patrol_bounds_editor
 
+    # Route to the simulated capture backend below on every host.
+    monkeypatch.setattr("tools.patrol_platform.is_windows", lambda: False)
     cap = Mock(hwnd=1)
     cap.find_window.return_value = 1
     cap.grab_frame.return_value = object()

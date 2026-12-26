@@ -1,15 +1,15 @@
 # V0.19.1 国服巡航与 Windows 控制台对接
 
-本次只更新国服巡航执行、日志和回归测试，随附程序保留原有控制台布局。Windows 端负责把国服接到共用布局。两端继续使用同一个 `classic_cn` 配置标识，不新增 `cn_classic` 或另一份游戏配置。
+本文记录巡航修复分支的原始对接约定。Windows 分支已完成合入与共用控制台接线，构建及离线验收请见 [Windows 构建与交接](WINDOWS_HANDOFF.md)。两端继续使用同一个 `classic_cn` 配置标识，不新增 `cn_classic` 或另一份游戏配置。
 
-## 合入方式
+## 仅限尚未合入的旧分支
 
 修复分支 `codex/cn-patrol-v0191` 基于公开快照 `352a2480ab27158d5015855f0d036d8fff3f26a8`。在 Windows 界面工作分支、工作区干净时执行以下命令。若已合入同一补丁，跳过这一步。
 
 ```powershell
 git fetch origin codex/cn-patrol-v0191
 git log --oneline 352a2480ab27158d5015855f0d036d8fff3f26a8..FETCH_HEAD
-git cherry-pick FETCH_HEAD
+git cherry-pick -x 5228fb04a60a9146cb7078651dc796f8fa632a0b
 ```
 
 本次公开交接只有一个提交。如果 Windows 分支已另行升级版本号，冲突时保留该端更新的版本号。沿用 V0.19.0 的外置素材。构建和原生 Windows 自检见源码根目录的 `WINDOWS_HANDOFF.md`。
@@ -26,7 +26,7 @@ git cherry-pick FETCH_HEAD
 
 V0.19.0 的 `src/gui/patrol_tools.py::build_hud` 隐藏公共面板、模式开关和运行方式，再创建 `ClassicPanel`。统一布局时移除这条替换路径。同步调整 `src/gui/patrol_window.py` 的 `_available`、`_sync` 和 `_shortcut`，将可用性按版本能力计算。保留 `src/gui/classic_panel.py` 中现有的设置读写、角色复核和命令构造逻辑，可将其移到无界面的适配器。
 
-**F8 和鼠标共用同一个启动入口。** 选择只读时一定传 `--read-only`。原国服快捷键分支会直接调用 `classic.start("execute")`，移植时应去掉这条固定调用。执行模式继续走用户确认、目标窗口身份复核和焦点检查。切回手动、失焦或收到停止回执后，等待原子进程释放输入和退出，禁止自动重启。F12 必须能打断启动等待与执行，不能代替人工解除安全锁。
+**F8 和鼠标共用同一个启动入口。** 选择只读时一定传 `--read-only`。Windows 端已移除国服快捷键直接调用 `classic.start("execute")` 的旧分支。执行模式继续走用户确认、目标窗口身份复核和焦点检查。切回手动、失焦或收到停止回执后，等待原子进程释放输入和退出，禁止自动重启。F12 必须能打断启动等待与执行，不能代替人工解除安全锁。
 
 ## 与巡航进程通信
 

@@ -1,7 +1,7 @@
 """
 Standalone build & verification pipeline for packaging the main MSAP desktop application
 into a Windows administrator-elevated single-file program (`release/MSAP.exe`).
-Game templates and the project detector are distributed independently.
+The default portable ZIP includes a separate, updatable game asset directory.
 
 Metadata:
 - Product Name: MSAP
@@ -56,6 +56,8 @@ EXPLICIT_TRIAL_HIDDENIMPORTS = (
     "benchmarks.mobs.v11.protocol",
     "tools.trial_v15",
     "tools.patrol_worker",
+    "tools.classic_session",
+    "tools.classic_actuator",
     "tools.patrol_winpipe",
     "tools.patrol_platform",
     "tools.patrol_annotation",
@@ -70,6 +72,8 @@ EXPLICIT_TRIAL_HIDDENIMPORTS = (
 REQUIRED_MODULES: Tuple[str, ...] = (
     "src.gui.main_window",
     "src.gui.patrol_window",
+    "src.gui.classic_panel",
+    "src.gui.patrol_panel",
     "src.gui.patrol_theme",
     "src.gui.patrol_appearance",
     "src.gui.patrol_form",
@@ -382,7 +386,7 @@ def verify_packaged_exe(
 
 def build_exe(clean: bool = True) -> dict:
     """Run full MSAP icon/version/spec generation, PyInstaller build, and PE verification."""
-    icon = generate_app_icon()
+    icon = ICON_PATH if Path(ICON_PATH).is_file() else generate_app_icon()
     ver = write_version_info_file(
         output_path=VERSION_INFO_PATH,
         app_name=APP_NAME,
@@ -392,7 +396,7 @@ def build_exe(clean: bool = True) -> dict:
         file_description=f"{APP_NAME} - MapleStory Worlds Automation Framework",
     )
     spec = write_spec_file()
-    print(f"[Build] Generated icon: {icon}")
+    print(f"[Build] Using icon: {icon}")
     print(f"[Build] Generated version info: {ver}")
     print(f"[Build] Generated spec: {spec}")
 
@@ -408,17 +412,26 @@ def build_exe(clean: bool = True) -> dict:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Build standalone single-file MSAP.exe in release/")
+    parser = argparse.ArgumentParser(description="Build MSAP.exe and the complete portable Windows ZIP in release/")
     parser.add_argument("--no-clean", action="store_true", help="Reuse PyInstaller work cache")
-    parser.add_argument("--verify-only", action="store_true", help="Only verify existing release/MSAP.exe")
+    operation = parser.add_mutually_exclusive_group()
+    operation.add_argument("--verify-only", action="store_true", help="Verify outputs without replacing them")
+    operation.add_argument("--bundle-only", action="store_true", help="Repackage the existing verified MSAP.exe")
+    parser.add_argument("--exe-only", action="store_true", help="Build or check just the single-file executable")
     args = parser.parse_args()
+    if args.bundle_only and args.exe_only:
+        parser.error("--bundle-only and --exe-only cannot be combined")
 
-    if args.verify_only:
+    if args.verify_only or args.bundle_only:
         summary = verify_packaged_exe(EXE_OUTPUT_PATH)
         print(f"[Verify] OK: {summary}")
-        return 0
+    else:
+        build_exe(clean=not args.no_clean)
+    if not args.exe_only:
+        from tools._windows_bundle import windows_bundle
 
-    build_exe(clean=not args.no_clean)
+        info = windows_bundle(Path(EXE_OUTPUT_PATH), Path(PROJECT_ROOT), APP_VERSION, verify_only=args.verify_only)
+        print(f"[Portable] Verified: {info}")
     return 0
 
 

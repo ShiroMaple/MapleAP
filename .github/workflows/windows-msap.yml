@@ -44,7 +44,7 @@ jobs:
         run: |
           python -c "import platform, struct, cv2, numpy, onnxruntime, rapidocr_onnxruntime, yaml, PIL, mss, pynput, pyautogui, win32api, win32con, win32gui, win32process, pywintypes, PyQt6.QtCore, PyQt6.QtGui, PyQt6.QtWidgets, PyInstaller, src.capture.windows; print('Python:', platform.python_version(), 'bits:', struct.calcsize('P') * 8)"
 
-      - name: Build release/MSAP.exe
+      - name: Build MSAP.exe and portable ZIP
         shell: pwsh
         run: python tools/build_msap.py
 
@@ -54,13 +54,15 @@ jobs:
           MSAP_VERIFY_EXE: "1"
         run: |
           python tools/build_msap.py --verify-only
-          python -m pytest tests/test_windows_package.py tests/test_single_platform.py -v
+          python -m pytest tests/test_windows_package.py tests/test_windows_bundle.py tests/test_single_platform.py -v
+          python -m pytest tests/test_classic_console_v191.py tests/test_classic_hold_v191.py tests/test_classic_lease_replay.py -v
           python -m pytest tests/test_windows_capture.py tests/test_patrol_worker.py tests/test_patrol_worker_windows.py tests/test_patrol_windows.py -v -s
 
-      - name: Upload MSAP.exe artifact
+      - name: Upload verified portable Windows ZIP
         uses: actions/upload-artifact@v4
         with:
           name: MSAP-windows-x64
-          path: release/MSAP.exe
+          path: release/MapleAP-v*-Windows-x64.zip
+          compression-level: 0
           if-no-files-found: error
           retention-days: 14

@@ -235,7 +235,9 @@ def test_windows_workflow_contract():
     assert "tests/test_windows_package.py" in all_runs
 
     upload = next(s for s in steps if str(s.get("uses", "")).startswith("actions/upload-artifact@"))
-    assert upload["with"]["path"] == "release/MSAP.exe"
+    assert upload["with"]["path"] == "release/MapleAP-v*-Windows-x64.zip"
+    assert "tests/test_windows_bundle.py" in all_runs and "--verify-only" in all_runs
+    assert "tests/test_classic_console_v191.py" in all_runs
     assert upload["with"]["if-no-files-found"] == "error"
 
 

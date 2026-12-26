@@ -7,6 +7,7 @@ from copy import deepcopy
 from datetime import datetime
 from hashlib import sha256
 import json
+import math
 from pathlib import Path
 import time
 
@@ -21,6 +22,7 @@ from src.decision.classic_combat import ClassicCombat
 from src.vision.classic_scene import ClassicScene
 from src.vision.mob_templates import TemplateProbe
 from src.vision.player_identity import identify_player
+from src.version import __version__
 from tools import patrol_platform
 from tools.classic_actuator import ClassicActuator, _load_classic_config
 from tools.patrol_bounds_editor import edit_bounds, EditorCancelled
@@ -183,6 +185,17 @@ class _RunPolicy:
             self.combat.feedback(sent, at)
 
 
+def _capture_stamp(cap, started, captured):
+    """Time the pixels from the request, never from the end of a slow grab."""
+    stamp = getattr(cap, "request_started_at", None)
+    if stamp is None:
+        return started
+    if (type(stamp) not in (int, float) or not math.isfinite(stamp)
+            or not started <= stamp <= captured):
+        return None
+    return stamp
+
+
 def _loop(args, observer, cap, route, sample, bounds, actuator, out, *, policy=None, stats=None):
     """Only movement accepted by the actuator counts toward the no-progress timeout."""
     settings = route.options
@@ -191,7 +204,9 @@ def _loop(args, observer, cap, route, sample, bounds, actuator, out, *, policy=N
     timed = getattr(args, "combat", None) == "timed" or (not hasattr(args, "combat") and args.attack)
     last_move = lost = None
     moving_time = 0.
-    previous = start
+    prior_start = prior_walk = None
+    last_sent_at = move_until = start
+    diagnostics = actuator.diagnostics
     frames = 0
     reason = ""
     executed, reasons, arrivals = Counter(), Counter(), Counter()
@@ -200,16 +215,18 @@ def _loop(args, observer, cap, route, sample, bounds, actuator, out, *, policy=N
     with (out / "trial.jsonl").open("x", encoding="utf8") as log:
         while True:
             at = time.monotonic()
-            if last_move:
-                moving_time += at - previous
-            previous = at
             reason = observer.stop_reason() or actuator.stop_reason
             if reason or (args.seconds and at >= start + args.seconds):
                 reason = reason or "completed"
                 break
             frame = cap.grab_frame()
+            captured = time.monotonic()
             if frame is None:
                 reason = "capture"
+                break
+            frame_at = _capture_stamp(cap, at, captured)
+            if frame_at is None:
+                reason = "clock"
                 break
             hp, mp = route.vitals(frame)
             point = route.read(frame)
@@ -224,27 +241,52 @@ def _loop(args, observer, cap, route, sample, bounds, actuator, out, *, policy=N
                        xy=list(point.xy) if point else None, detected=None, target=None, player=None)
             if why in ("turn_left", "turn_right"):
                 arrivals["right" if why == "turn_left" else "left"] += 1
+            routed = time.monotonic()
             if policy:
                 action, why = policy.choose(action, why, hp, mp, at, frame, point, bounds, row)
             if (timed and action == last_move and why in ("patrol_left", "patrol_right")
                     and at >= due and actuator.warning_confirmed):
                 action, why = "attack", "timed_attack"
+            if prior_walk is not None:
+                # Slow processing after key-up must not count as walking in place.
+                moving_time += max(0., min(time.monotonic(), move_until) - last_sent_at)
             if (args.execute and action in ("left", "right")
                     and route.stalled(action, point.xy[0], moving_time)):
                 action, why = "stop", "stuck"
-            age = time.monotonic() - at
-            sent, halt = actuator.step(frame, at, action, hp, mp)
+            dispatch = time.monotonic()
+            sent, halt = actuator.step(frame, frame_at, action, hp, mp)
+            last_sent_at = time.monotonic()
+            # Preserve age_ms for comparison with V0.19.0. Only frame_age_ms is
+            # the input age at step entry. It includes all post-grab checks.
+            row["timing"] = {
+                "gap_ms": None if prior_start is None else round((at - prior_start) * 1000, 1),
+                "lookup_ms": round((frame_at - at) * 1000, 1),
+                "capture_ms": round((captured - frame_at) * 1000, 1),
+                "route_ms": round((routed - captured) * 1000, 1),
+                "decision_ms": round((dispatch - routed) * 1000, 1),
+                "frame_age_ms": round((dispatch - frame_at) * 1000, 1),
+                "prior_walk_age_ms": None if prior_walk is None else round((dispatch - prior_walk) * 1000, 1),
+                "actuator_ms": round((last_sent_at - dispatch) * 1000, 1),
+            }
+            prior_start = at
+            current = actuator.diagnostics
+            changed = current != diagnostics
+            if changed:
+                row["hold"] = diagnostics = current
             if policy:
                 policy.feedback(sent, at)
             if sent in ("attack", "dry_attack"):
                 due = at + settings["attack_interval_sec"]
             last_move = action if sent in ("left", "right", "dry_left", "dry_right") else None
+            prior_walk = frame_at if sent in ("left", "right") else None
+            if prior_walk is not None:
+                move_until = actuator.walk_valid_until or last_sent_at
             if not point or sent == "wait_ocr":
                 route.suspend_progress()
             frames += 1
             executed[sent] += 1
             reasons[why] += 1
-            row.update(action=action, reason=why, sent=sent, stop=halt, age_ms=round(age * 1000, 1))
+            row.update(action=action, reason=why, sent=sent, stop=halt, age_ms=round((dispatch - at) * 1000, 1))
             if args.record and at >= next_save:
                 filename = f"frame_{frames:06d}.jpg"
                 ok, data = cv2.imencode(".jpg", frame)
@@ -253,7 +295,7 @@ def _loop(args, observer, cap, route, sample, bounds, actuator, out, *, policy=N
                     row["image"] = filename
                 next_save = at + settings["record_interval_sec"]
             log.write(json.dumps(row, ensure_ascii=False, allow_nan=False) + "\n")
-            if at >= next_report or halt or sent.removeprefix("dry_") in ("attack", "potion_hp", "potion_mp"):
+            if changed or at >= next_report or halt or sent.removeprefix("dry_") in ("attack", "potion_hp", "potion_mp"):
                 observer.event("classic", **row)
                 observer.decision(row, frame=frame)
                 log.flush()
@@ -313,11 +355,14 @@ def run_classic(argv, *, observer):
                  species=sorted({p[0] for p in probe.poses}) if probe else [])
     observer.event("classic_ready", output=str(out), **stats)
     actuator = ClassicActuator(profile, args.window, args.pid, observer,
-                               execute=args.execute, runtime_sec=args.seconds)
+                               execute=args.execute, runtime_sec=args.seconds,
+                               recovery_sec=route.options["recover_timeout_sec"])
     try:
-        reason, count = _loop(args, observer, cap, route, sample, bounds, actuator, out, policy=policy, stats=stats)
+        reason, count = _loop(args, observer, cap, route, sample, bounds, actuator, out,
+                              policy=policy, stats=stats)
     finally:
         actuator.close()
-    summary = dict(stop=reason, detail=actuator.stop_detail, frames=count, execute=args.execute, **stats)
+    summary = dict(stop=reason, detail=actuator.stop_detail if actuator.stop_reason != "closed" else None,
+                   frames=count, execute=args.execute, version=__version__, hold=actuator.diagnostics, **stats)
     (out / "summary.json").write_text(json.dumps(summary, ensure_ascii=False), encoding="utf8")
     observer.event("final", **summary)

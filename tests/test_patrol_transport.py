@@ -355,6 +355,26 @@ def test_stub_early_cancel_before_started_sends_command_without_ping(
     assert packets[1] == {"kind": "early_exit", "line": command}
 
 
+def test_inline_started_signal_prioritizes_stop_and_discards_stale_heartbeat(core_app, monkeypatch):
+    """Reproduce Windows' synchronous started emission on every test platform."""
+    transport = PatrolTransport()
+    old, new = _FakeProcess(transport), _FakeProcess(transport)
+    processes = iter((old, new))
+    old.on_start = new.on_start = lambda p: p.started.emit()
+    monkeypatch.setattr(transport, "_create_process", lambda: next(processes))
+    transport.start(["--one"])
+    assert transport.request("takeover")
+    assert old.writes == [b"takeover\n"]
+    old.finished.emit(0, QtCore.QProcess.ExitStatus.NormalExit)
+
+    transport.start(["--two"])
+    core_app.processEvents()
+    assert old.writes == [b"takeover\n"]
+    assert new.writes == [b"ping\n"]
+    assert transport._heartbeat_timer.isActive()
+    new.finished.emit(0, QtCore.QProcess.ExitStatus.NormalExit)
+
+
 def test_fake_control_ordering_duplicate_start_and_heartbeat_stop(
     core_app: QtCore.QCoreApplication,
     monkeypatch: pytest.MonkeyPatch,

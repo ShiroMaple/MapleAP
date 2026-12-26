@@ -105,6 +105,7 @@ class PatrolTransport(QtCore.QObject):
         self._heartbeat_timer.timeout.connect(self._on_heartbeat_timeout)
 
         self._process: QtCore.QProcess | None = None
+        self._starting_process: QtCore.QProcess | None = None
         self._signal_connections: list[tuple[Any, Callable[..., Any]]] = []
         self._session_id = 0
         self._active = False
@@ -157,7 +158,11 @@ class PatrolTransport(QtCore.QObject):
             proc.setWorkingDirectory(work_dir)
             proc.setProcessChannelMode(QtCore.QProcess.ProcessChannelMode.SeparateChannels)
             self._connect_process(session_id, proc)
-            proc.start(program, command_args)
+            self._starting_process = proc
+            try:
+                proc.start(program, command_args)
+            finally:
+                self._starting_process = None
         except Exception as exc:
             if self._active and session_id == self._session_id and not self._finished_emitted:
                 self._finish_session(session_id, proc, -1, error_log=f"启动巡航子进程异常：{exc}")
@@ -251,6 +256,16 @@ class PatrolTransport(QtCore.QObject):
                     break
             return
 
+        # Windows can emit started inside QProcess.start(). Give an immediate
+        # pause/stop on this UI turn priority, without delaying control writes.
+        if self._starting_process is proc:
+            QtCore.QTimer.singleShot(0, lambda: self._begin_heartbeat(session_id, proc))
+        else:
+            self._begin_heartbeat(session_id, proc)
+
+    def _begin_heartbeat(self, session_id: int, proc: QtCore.QProcess) -> None:
+        if not self._is_active(session_id, proc) or self._stopping:
+            return
         if self._write_bytes(proc, _PING_BYTES, "心跳指令"):
             if self._is_active(session_id, proc) and self._started and not self._stopping:
                 self._heartbeat_timer.start()

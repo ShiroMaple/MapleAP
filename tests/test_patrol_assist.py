@@ -153,7 +153,10 @@ class _FakeHarness:
         self.stop_vks = {"safety.focus_guard.pause_hotkey": 101, "safety.focus_guard.terminate_hotkey": 109}
         harness = self
 
-        # Fake Quartz
+        # Always route this Quartz harness through its fake macOS adapters.
+        # On a Windows test host the real Win32 polling path must stay untouched.
+        from tools import patrol_platform
+        monkeypatch.setattr(patrol_platform, "is_windows", lambda: False)
         fake_quartz = types.ModuleType("Quartz")
         fake_quartz.kCGEventSourceStateCombinedSessionState = 1
         fake_quartz.CGPreflightScreenCaptureAccess = lambda: harness.screen_ok

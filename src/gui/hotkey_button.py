@@ -155,10 +155,16 @@ class HotkeyButton(QPushButton):
     def _refresh_visuals(self) -> None:
         if self._recording:
             self.setText(str(tr("toggles.hotkey_recording")))
-            self.setStyleSheet(self._REC_STYLE)
+            if not self.property("patrolKey"):
+                self.setStyleSheet(self._REC_STYLE)
         else:
             self.setText(f"[{format_hotkey_badge(self._key_name)}]")
-            self.setStyleSheet(self._IDLE_STYLE)
+            if not self.property("patrolKey"):
+                self.setStyleSheet(self._IDLE_STYLE)
+        if self.property("patrolKey"):
+            self.setProperty("recording", self._recording)
+            self.style().unpolish(self)
+            self.style().polish(self)
         self.setToolTip(
             str(tr("toggles.hotkey_tip", key=self._key_name or "-", path=self.config_path))
         )

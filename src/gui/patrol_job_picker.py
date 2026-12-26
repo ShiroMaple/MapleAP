@@ -21,6 +21,7 @@ from src.gui.qt_compat import (
     QtGui,
     Signal,
 )
+from src.gui.patrol_theme import MOON, Theme
 from src.gui.theme import MIN_UI_FONT_PX, make_ui_font
 
 # Classic advancement hierarchy using jobs.names IDs: beginner + 4 first-job branches + 10 second-job classes.
@@ -35,10 +36,6 @@ JOB_TREE: tuple[tuple[str, tuple[str, ...]], ...] = (
 _JOB_ID_ROLE = int(Qt.ItemDataRole.UserRole) + 1
 _SELECTABLE_ROLE = int(Qt.ItemDataRole.UserRole) + 2
 
-_COLOR_READY = QColor("#f1f5f9")
-_COLOR_MUTED = QColor("#6b7280")
-_COLOR_VERIFIED = QColor("#6ee7b7")
-_COLOR_PROVISIONAL = QColor("#fde68a")
 
 
 def job_display_name(job_id: str) -> str:
@@ -71,7 +68,7 @@ class _PickerButton(QPushButton):
         painter = QtGui.QPainter(self)
         painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor("#a5b4c5" if self.isEnabled() else "#657183"))
+        painter.setBrush(self.palette().buttonText())
         painter.drawPolygon(QtGui.QPolygon([
             QtCore.QPoint(x - 4, y - 2), QtCore.QPoint(x + 4, y - 2), QtCore.QPoint(x, y + 3)
         ]))
@@ -104,7 +101,7 @@ class PatrolJobPicker(QWidget):
         self.button.setMinimumHeight(24)
         self.button.setMinimumWidth(190)
         self.button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.button.setStyleSheet(self._button_style())
+        self._theme = MOON
         self.button.clicked.connect(self.toggle_popup)
         layout.addWidget(self.button)
 
@@ -112,7 +109,6 @@ class PatrolJobPicker(QWidget):
         self.popup.setObjectName("patrolJobPickerPopup")
         self.popup.setFont(base_font)
         self.popup.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self.popup.setStyleSheet(self._popup_style())
 
         pop_layout = QVBoxLayout(self.popup)
         pop_layout.setContentsMargins(4, 4, 4, 4)
@@ -140,7 +136,7 @@ class PatrolJobPicker(QWidget):
         header.setFont(base_font)
         header.setStretchLastSection(False)
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Fixed)
 
         self.tree.itemClicked.connect(self._on_item_clicked)
         self.tree.installEventFilter(self)
@@ -149,28 +145,19 @@ class PatrolJobPicker(QWidget):
         self._rebuild_tree()
         self._update_button()
 
-    @staticmethod
-    def _button_style() -> str:
-        px = MIN_UI_FONT_PX
-        return (
-            f"QPushButton#patrolJobPickerBtn {{ background-color: #111318; color: #f1f5f9; "
-            f"border: 1px solid #374151; border-radius: 4px; padding: 1px 24px 1px 10px; "
-            f"text-align: left; font-size: {px}px; min-height: 24px; }}"
-            f"QPushButton#patrolJobPickerBtn:hover:!disabled {{ border-color: #60a5fa; background-color: #161b24; }}"
-            f"QPushButton#patrolJobPickerBtn:disabled {{ color: #8994a6; background-color: #161920; border-color: #272c36; }}"
-        )
-
-    @staticmethod
-    def _popup_style() -> str:
-        px = MIN_UI_FONT_PX
-        return (
-            f"QFrame#patrolJobPickerPopup {{ background-color: #141820; border: 1px solid #3b4658; border-radius: 5px; }}"
-            f"QTreeWidget#patrolJobTree {{ background-color: #141820; color: #e2e8f0; border: none; "
-            f"outline: none; font-size: {px}px; }}"
-            f"QTreeWidget#patrolJobTree::item {{ padding: 3px 6px; min-height: 22px; font-size: {px}px; }}"
-            f"QTreeWidget#patrolJobTree::item:hover {{ background-color: #1f2937; }}"
-            f"QTreeWidget#patrolJobTree::item:selected {{ background-color: #1d3557; color: #f8fafc; }}"
-        )
+    def apply_theme(self, theme: Theme) -> None:
+        self._theme = theme
+        self.popup.setPalette(theme.palette())
+        self.popup.setStyleSheet(f"""
+            QFrame#patrolJobPickerPopup {{ background: {theme.panel}; border: 1px solid {theme.rim}; border-radius: 8px; }}
+            QTreeWidget#patrolJobTree {{ background: {theme.panel}; color: {theme.text}; border: 0;
+                font-size: {MIN_UI_FONT_PX}px; }}
+            QTreeWidget#patrolJobTree::item {{ padding: 0 4px; min-height: 28px; }}
+            QTreeWidget#patrolJobTree::item:hover {{ background: {theme.low}; }}
+            QTreeWidget#patrolJobTree::item:selected {{ background: {theme.solid}; color: {theme.on_solid}; }}
+        """)
+        for job_id, item in self._items.items():
+            self._apply_item_text(item, job_id, self._jobs.get(job_id))
 
     def set_jobs(self, jobs: Sequence[JobSpec], *, unavailable_reason: str = "") -> None:
         self._jobs = {job.job: job for job in jobs}
@@ -240,21 +227,21 @@ class PatrolJobPicker(QWidget):
         item.setText(1, job_status_text(spec))
 
         if selectable and spec is not None:
-            item.setForeground(0, _COLOR_READY)
+            item.setForeground(0, QColor(self._theme.text))
             if spec.calibration_status == "verified":
-                item.setForeground(1, _COLOR_VERIFIED)
+                item.setForeground(1, QColor(self._theme.good))
             elif spec.calibration_status == "provisional":
-                item.setForeground(1, _COLOR_PROVISIONAL)
+                item.setForeground(1, QColor(self._theme.warn))
             else:
-                item.setForeground(1, _COLOR_MUTED)
+                item.setForeground(1, QColor(self._theme.disabled))
             tip = f"{job_id} / {spec.character} · {job_status_text(spec)}"
         elif spec is not None and spec.error:
-            item.setForeground(0, _COLOR_MUTED)
-            item.setForeground(1, _COLOR_MUTED)
+            item.setForeground(0, QColor(self._theme.disabled))
+            item.setForeground(1, QColor(self._theme.disabled))
             tip = str(tr("patrol_panel.job_unavailable", error=spec.error))
         else:
-            item.setForeground(0, _COLOR_MUTED)
-            item.setForeground(1, _COLOR_MUTED)
+            item.setForeground(0, QColor(self._theme.disabled))
+            item.setForeground(1, QColor(self._theme.disabled))
             tip = str(tr("patrol_controls.job_unconfigured_tip"))
         item.setToolTip(0, tip)
         item.setToolTip(1, tip)
@@ -320,9 +307,15 @@ class PatrolJobPicker(QWidget):
             if visible:
                 row_count += 1
             indent = self.tree.indentation() if parent is not None else 0
-            max_name = max(max_name, fm.horizontalAdvance(item.text(0)) + indent + 38)
-            max_status = max(max_status, fm.horizontalAdvance(item.text(1)) + 20)
-        width = max(self.button.width(), min(480, max_name + max_status + 24))
+            # Explicit item fonts and the themed tree can have different metrics.
+            name_width = max(fm.horizontalAdvance(item.text(0)),
+                             QtGui.QFontMetrics(item.font(0)).horizontalAdvance(item.text(0)))
+            status_width = max(fm.horizontalAdvance(item.text(1)),
+                               QtGui.QFontMetrics(item.font(1)).horizontalAdvance(item.text(1)))
+            max_name = max(max_name, name_width + indent + 38)
+            max_status = max(max_status, status_width + 20)
+        self.tree.setColumnWidth(1, max_status)
+        width = max(280, self.button.width(), min(480, max_name + max_status + 24))
         row_h = max(self._row_height(), self.tree.sizeHintForRow(0))
         height = max(140, max(row_count, 1) * row_h + 14)
         return width, height
@@ -348,7 +341,7 @@ class PatrolJobPicker(QWidget):
     def show_popup(self) -> None:
         if not self.button.isEnabled() or not self._jobs:
             return
-        self.tree.resizeColumnToContents(1)
+        self.tree.ensurePolished()
         self._position_popup()
         if self._current_job in self._items:
             item = self._items[self._current_job]
@@ -397,7 +390,8 @@ class PatrolJobPicker(QWidget):
     def retranslate_ui(self) -> None:
         for job_id, item in self._items.items():
             self._apply_item_text(item, job_id, self._jobs.get(job_id))
-        self.tree.resizeColumnToContents(1)
+        if self.popup.isVisible():
+            self._position_popup()
         self._update_button()
 
     def hideEvent(self, event) -> None:  # noqa: N802

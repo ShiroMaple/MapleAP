@@ -1313,6 +1313,20 @@ patrol_panel:
     magician: "Magician"
     assassin: "Assassin"
 
+appearance:
+  menu: "Appearance"
+  system: "Use system setting"
+  light: "Maple · Light"
+  dark: "Moon · Dark"
+  standard: "Default skin"
+  pixel: "Pixel Journal"
+  use_light: "Switch to light"
+  use_dark: "Switch to dark"
+  compact: "Edge assistant"
+  expand: "Back to dashboard"
+  unsaved: "Appearance changed but could not be saved"
+  preview_off: "Preview is off"
+
 patrol_ui:
   cn_title: "CN Single Platform"
   cn_auto: "Auto-detect job"
@@ -1464,6 +1478,7 @@ patrol_ui:
   cn_rsn_invalid_frame: "Invalid frame size or format"
   cn_rsn_invalid_action: "Unsupported action"
   cn_rsn_input_error: "Input failed; stopped"
+  cn_rsn_hold_expired: "Stopped after a key hold timed out (hold_expired)"
   cn_rsn_guard_error: "Safety guard failed; stopped"
   cn_rsn_closed: "Actuator closed"
   cn_rsn_paused: "Paused"

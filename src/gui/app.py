@@ -59,9 +59,13 @@ class Desktop(QtCore.QObject):
         old, self.window = self.window, new
         self.patrol = patrol
         if old:
-            new.resize(old.size())
-            new.move(old.pos())
+            new.restoreGeometry(old.appearance.save_geometry())
+            new.appearance.inherit(old.appearance.state)
+        if not new.isMaximized():
+            available = new.screen().availableGeometry()
+            new.resize(min(new.width(), available.width() - 20), min(new.height(), available.height() - 48))
         new.show()
+        new.appearance.restore_layout()
         if old:
             old.close()
             old.deleteLater()

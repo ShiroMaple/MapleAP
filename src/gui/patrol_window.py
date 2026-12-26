@@ -14,7 +14,9 @@ import yaml
 from src.core.config import config
 from src.core.context import context
 from src.core.i18n import i18n, tr
+from src.gui.patrol_appearance import AppearanceBar, ConsoleSurface
 from src.gui.patrol_dashboard import PatrolDashboard
+from src.gui.patrol_theme import tone
 from src.gui.patrol_entry import DesktopEntry, Target
 from src.gui.patrol_switch import ModeSwitch
 from src.gui.hotkey_button import HotkeyButton
@@ -31,9 +33,9 @@ from src.gui.patrol_transport import PatrolTransport
 from src.gui.patrol_tools import DesktopTools
 from src.gui.qt_compat import (
     QApplication, QComboBox, QHBoxLayout, QImage, QLabel, QMainWindow, QMessageBox, QPixmap,
-    QPushButton, QTimer, QVBoxLayout, QWidget, Qt, QtCore, QtGui, Signal,
+    QPushButton, QTimer, QVBoxLayout, QWidget, Qt, QtCore, QtGui, QtWidgets, Signal,
 )
-from src.gui.theme import make_ui_font
+from src.gui.theme import make_ui_font, translate_qt_dialogs
 from src.version import __version__
 from tools.patrol_annotation import AnnotationArgs, parse_args as parse_annotation
 
@@ -203,18 +205,40 @@ class PatrolWindow(QMainWindow, DesktopTools):
         self.timer.start(150)
 
     def _build(self):
-        body = QWidget()
+        self.setObjectName("patrolRoot")
+        body = ConsoleSurface()
+        body.setObjectName("patrolShell")
         self.setCentralWidget(body)
         layout = QVBoxLayout(body)
-        layout.setContentsMargins(14, 12, 14, 12)
-        layout.setSpacing(10)
-        bar = QHBoxLayout()
-        layout.addLayout(bar)
-        brand = QLabel("MapleAP")
-        brand.setFont(make_ui_font(pixel_size=19, bold=True))
-        bar.addWidget(brand)
-        self.build_tools(bar)
-        bar.addStretch()
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+
+        header = QtWidgets.QFrame()
+        header.setObjectName("header")
+        bar = QHBoxLayout(header)
+        bar.setContentsMargins(17, 11, 15, 11)
+        bar.setSpacing(8)
+        self.brand_icon = QLabel()
+        policy = QtWidgets.QSizePolicy.Policy
+        self.brand_icon.setSizePolicy(policy.Fixed, policy.Fixed)
+        self.brand = QLabel()
+        self.brand.setObjectName("brandName")
+        self.brand.setSizePolicy(policy.Expanding, policy.Preferred)
+        bar.addWidget(self.brand_icon)
+        bar.addWidget(self.brand)
+        self.tool_group = QWidget()
+        controls = QHBoxLayout(self.tool_group)
+        controls.setContentsMargins(14, 0, 2, 0)
+        controls.setSpacing(9)
+        self.build_tools(controls)
+        self.tools.setProperty("menuButton", True)
+        bar.addWidget(self.tool_group, 1)
+        self.header_divider = QtWidgets.QFrame()
+        self.header_divider.setObjectName("headerDivider")
+        self.header_divider.setFixedSize(1, 23)
+        bar.addWidget(self.header_divider)
+        layout.addWidget(header)
+
         self.mode_switch = ModeSwitch(self)
         self.run, self.manual = self.mode_switch.auto, self.mode_switch.manual
         self.run.clicked.connect(lambda: self._choose_mode("auto"))
@@ -223,27 +247,46 @@ class PatrolWindow(QMainWindow, DesktopTools):
         self.capture.clicked.connect(self._toggle_preview)
         self.cancel_editor.clicked.connect(self._cancel_editor)
         self.takeover.clicked.connect(self._takeover)
+        self.capture.setObjectName("previewButton")
         self.takeover.setObjectName("takeover")
         for widget in (self.capture, self.cancel_editor, self.mode_switch, self.takeover):
             if widget is not self.mode_switch:
                 widget.setMinimumHeight(34)
             widget.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            bar.addWidget(widget)
-        bar.addSpacing(8)
         self.language = QComboBox()
         for code, name in i18n.SUPPORTED_LANGUAGES.items():
             self.language.addItem(name, code)
         self.language.setCurrentIndex(self.language.findData(i18n.current_language))
         self.language.activated.connect(self._language)
-        bar.addWidget(self.language)
+        controls.addWidget(self.language)
         for combo in (self.language, self.profile_box):
             combo.setMinimumHeight(32)
         self.dashboard = PatrolDashboard(self)
         self.dashboard.folder.clicked.connect(self._open_output)
-        layout.addWidget(self.dashboard, 1)
+        # Keep the stop controls reachable even with large display scaling.
+        self.scroll = QtWidgets.QScrollArea()
+        self.scroll.setObjectName("patrolWorkspace")
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
+        self.scroll.setMinimumSize(300, 240)
+        self.scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.scroll.viewport().setAutoFillBackground(False)
+        page = QWidget()
+        self.scroll.setWidget(page)
+        page.setAutoFillBackground(False)
+        workspace = QVBoxLayout(page)
+        workspace.setContentsMargins(15, 9, 15, 12)
+        workspace.setSpacing(10)
+        layout.addWidget(self.scroll, 1)
+        workspace.addWidget(self.dashboard, 1)
+        self.settings_area = QWidget()
+        self.settings_area.setObjectName("settingsArea")
+        settings = QVBoxLayout(self.settings_area)
+        settings.setContentsMargins(0, 0, 0, 0)
+        settings.setSpacing(0)
+        workspace.addWidget(self.settings_area)
         self.panel = PatrolPanel(self.profile, self)
         self.dashboard.authority_row.addWidget(self.panel.run_mode_box)
-        self.dashboard.authority_row.addStretch(1)
         self.panel.spin_seconds.valueChanged.connect(self._tick)
         timer_box = getattr(self.panel, "cb_timer", None)
         if timer_box is not None:
@@ -255,16 +298,40 @@ class PatrolWindow(QMainWindow, DesktopTools):
             atlas_signal.connect(self._on_atlas_changed)
         self.panel.job_tabs.currentChanged.connect(self._clear_annotation_note)
         self.panel.env_tabs.currentChanged.connect(self._clear_annotation_note)
-        layout.addWidget(self.panel)
-        self.build_hud(layout)
-        self.setStyleSheet("""
-            QMainWindow { background: #101319; }
-            QPushButton { background-color: #242a35; color: #e8edf6; border: 1px solid #364151;
-              font-size: 13px; border-radius: 6px; padding: 4px 14px; }
-            QPushButton:hover { background-color: #303b4c; }
-            QPushButton#takeover { color: #ffa7a7; border-color: #80444b; }
-            QPushButton:disabled, QPushButton#takeover:disabled { color: #8290a1; border-color: #2e3744; }
-        """)
+        settings.addWidget(self.panel)
+        self.build_hud(settings)
+        commands = QtWidgets.QFrame()
+        commands.setObjectName("commands")
+        self.commands = QtWidgets.QGridLayout(commands)
+        self.commands.setContentsMargins(16, 10, 16, 10)
+        self.commands.setHorizontalSpacing(10)
+        self.commands.setVerticalSpacing(8)
+        self.command_context = QLabel()
+        self.command_context.setObjectName("commandContext")
+        self.set_compact_commands(False)
+        layout.addWidget(commands)
+        for button in self.findChildren(HotkeyButton):
+            button.setProperty("patrolKey", True)
+            button.setStyleSheet("")
+        self.appearance = AppearanceBar(self, remember=self._remember)
+        self.appearance.setSizePolicy(policy.Maximum, policy.Preferred)
+        bar.addWidget(self.appearance)
+
+    def set_compact_commands(self, compact):
+        """Move the original command widgets without changing their actions or locks."""
+        grid = self.commands
+        for button in (self.capture, self.cancel_editor, self.command_context, self.mode_controls, self.takeover):
+            grid.removeWidget(button)
+        grid.setColumnStretch(2, 0 if compact else 1)
+        if compact:
+            grid.addWidget(self.mode_controls, 0, 0, 1, 2)
+            grid.addWidget(self.capture, 1, 0)
+            grid.addWidget(self.cancel_editor, 1, 0)
+            grid.addWidget(self.takeover, 1, 1)
+        else:
+            for col, control in enumerate((self.capture, self.cancel_editor, self.command_context,
+                                           self.mode_controls, self.takeover)):
+                grid.addWidget(control, 0, col)
 
     def _is_protected_pause(self) -> bool:
         return (
@@ -341,7 +408,9 @@ class PatrolWindow(QMainWindow, DesktopTools):
         self.reset_selectors()
 
     def _translate(self):
+        translate_qt_dialogs(i18n.current_language)
         self.translate_tools()
+        self.appearance.translate()
         if self._cn:
             self.classic.translate()
         self.setWindowTitle(f"{label('title')}   ·   V{__version__}")
@@ -404,7 +473,7 @@ class PatrolWindow(QMainWindow, DesktopTools):
             status = "" if identity.matched else label("identity_unverified")
             d.identity.setText("   ·   ".join(filter(None, (status, identity.job_text, identity.name))))
         else:
-            d.identity.setText(label("identity_pending" if self._available else "uncalibrated"))
+            d.identity.setText(label("identity_pending" if self._available or self._cn else "uncalibrated"))
         d.identity.setToolTip(d.identity.text())
         d.folder.setEnabled(self.output is not None and self.output.is_dir())
         d.folder.setToolTip(str(self.output or ""))
@@ -414,20 +483,21 @@ class PatrolWindow(QMainWindow, DesktopTools):
         d.tabs.setTabText(0, label("last_frame" if frozen else "live"))
         if annotating:
             d.caption.setText(label("annotation_read"))
-            d.caption.setStyleSheet("")
         elif in_manual:
             d.caption.setText(label("manual_mode") + "  ·  " + label("execute" if live else "read"))
-            d.caption.setStyleSheet("color: #fbbf24" if live else "color: #7dd3fc")
         else:
             d.caption.setText(label("decision") + "  ·  " + label("execute" if live else "read"))
-            d.caption.setStyleSheet("color: #fbbf24" if live else "")
-        tone = "#fda4af" if self._locked or self.state == "failed" else (
-            "#38bdf8" if self.state == "manual_active" else (
-                "#fcd38b" if self.state in ("paused", "stopping", "annotation_stopping", "manual_waiting", "manual_starting")
-                else "#67e8f9"
-            )
-        )
-        d.decision.setStyleSheet(f"color: {tone}")
+        if not self._cn:
+            tone(d.caption, "warn" if live and not annotating else "normal")
+            tone(d.note, "warn" if self._locked or live or self._asset_error else "read")
+        decision_role = "normal"
+        if self._locked or self.state == "failed":
+            decision_role = "error"
+        elif self.state == "manual_active":
+            decision_role = "info"
+        elif self.state in ("paused", "stopping", "annotation_stopping", "manual_waiting", "manual_starting"):
+            decision_role = "warn"
+        tone(d.decision, decision_role)
 
         if in_manual:
             d.feedback_title.setText(label("manual_feedback" if live else "manual_feedback_mock"))
@@ -1612,6 +1682,7 @@ class PatrolWindow(QMainWindow, DesktopTools):
 
     def _paint_preview(self):
         box = self.dashboard.preview
+        box.idle = not (self._monitor or self.transport.busy or self._annotation)
         if self._picture is None:
             if not self._available:
                 box.setText(label("inspect_hint" if self._cn else "no_jobs"))
@@ -1620,8 +1691,7 @@ class PatrolWindow(QMainWindow, DesktopTools):
             else:
                 box.setText(label("await_frame" if self._monitor or self.transport.busy else "preview_hint"))
         else:
-            box.setPixmap(self._picture.scaled(box.size(), Qt.AspectRatioMode.KeepAspectRatio,
-                                               Qt.TransformationMode.SmoothTransformation))
+            box.set_frame(self._picture)
 
     def _clock_display(self) -> str:
         timer_box = getattr(self.panel, "cb_timer", None)
@@ -1639,8 +1709,9 @@ class PatrolWindow(QMainWindow, DesktopTools):
         return clock_text(self._remaining - elapsed)
 
     def _tick(self):
-        self.dashboard.clock.setText("" if self._cn else self._clock_display())
-        if self._cn:
+        if not self._cn:
+            self.dashboard.clock.setText(self._clock_display())
+        else:
             self.hud_fields["offline_save"].setEnabled(self._picture is not None)
         if self.source:
             frame, seq = context.latest_frame, context.latest_frame_seq
@@ -1661,11 +1732,6 @@ class PatrolWindow(QMainWindow, DesktopTools):
                 img = QImage(frame.data, w, h, frame.strides[0], QImage.Format.Format_BGR888)
                 self._picture = QPixmap.fromImage(img)
                 self._paint_preview()
-
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        if hasattr(self, "dashboard"):
-            self._paint_preview()
 
     def closeEvent(self, event):
         self._closing = True

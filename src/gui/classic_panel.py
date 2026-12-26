@@ -14,6 +14,8 @@ from src.core.config import config
 from src.core.i18n import tr
 from src.core.keys import normalize_binding_key
 from src.core.paths import get_runtime_root
+from src.gui.patrol_form import PatrolForm
+from src.gui.patrol_theme import tone
 from src.gui.hotkey_button import HotkeyButton, format_hotkey_badge
 from src.gui.qt_compat import Qt, QtCore, QtWidgets as W
 from src.gui.theme import MIN_UI_FONT_PX, make_ui_font
@@ -96,6 +98,7 @@ _REASON_KEYS = (
     "invalid_action",
     "input_error",
     "guard_error",
+    "hold_expired",
     "closed",
     "paused",
     "patrol_disabled",
@@ -257,7 +260,7 @@ def _set_separator() -> W.QFrame:
     sep.setFrameShape(W.QFrame.Shape.VLine)
     sep.setFixedWidth(1)
     sep.setFixedHeight(20)
-    sep.setStyleSheet("background:#2b3a4d; border:none;")
+    sep.setObjectName("settingsDivider")
     return sep
 
 
@@ -294,25 +297,10 @@ class ClassicPanel(W.QFrame):
         self.message = ""
         self.row: dict[str, Any] | None = None
         self.mode = ""
+        self.stop_reason = ""
 
         self.setObjectName("cnPatrol")
         px = MIN_UI_FONT_PX
-        self.setStyleSheet(
-            f"QFrame#cnPatrol {{background:#141d28; border:1px solid #304057; border-radius:7px;}}"
-            f"QFrame#cnPatrol QLabel {{color:#cbd5e1; font-size:{px}px;}}"
-            f"QFrame#cnPatrol QCheckBox {{color:#dbe7f5; font-size:{px}px; spacing:5px;}}"
-            f"QFrame#cnPatrol QComboBox, QFrame#cnPatrol QSpinBox {{"
-            f"background:#101722; color:#e6eef8; border:1px solid #334358; border-radius:4px; "
-            f"font-size:{px}px; padding:2px 6px;}}"
-            f"QFrame#cnPatrol QComboBox:disabled, QFrame#cnPatrol QSpinBox:disabled {{"
-            f"color:#6f7f94; background:#141b25; border-color:#263242;}}"
-            f"QFrame#cnPatrol QPushButton#durPreset {{background:#1b2533; color:#cbd5e1; "
-            f"border:1px solid #314155; border-radius:4px; font-size:{px}px; padding:2px 8px;}}"
-            f"QFrame#cnPatrol QPushButton#durPreset:hover {{border-color:#5fa8d3; color:#f1f5f9;}}"
-            f"QFrame#cnPatrol QPushButton#durPreset:disabled {{color:#64748b; border-color:#253040;}}"
-            f"QPushButton#executeClassic:enabled {{background:#2dd4bf; color:#09242a; "
-            f"font-size:13px; font-weight:600;}}"
-        )
         self.setFont(make_ui_font(pixel_size=px))
         self._build_ui()
         self._connect_signals()
@@ -322,15 +310,9 @@ class ClassicPanel(W.QFrame):
         self._sync_control_states()
 
     def _build_ui(self) -> None:
-        box = W.QVBoxLayout(self)
-        box.setContentsMargins(14, 9, 14, 9)
-        box.setSpacing(7)
-
-        # Row 1: identity check + mutually exclusive combat mode & attack parameters.
-        row1 = W.QHBoxLayout()
-        row1.setSpacing(7)
+        self.form = PatrolForm(self)
         self.who = W.QLabel()
-        self.who.setStyleSheet("color:#7dd3fc; font-size:14px; font-weight:600;")
+        self.who.setObjectName("classicWho")
         self.job = W.QComboBox()
         self.job.setMinimumHeight(28)
         self.job.setMinimumWidth(155)
@@ -365,27 +347,9 @@ class ClassicPanel(W.QFrame):
         self.include_candidates.setChecked(False)
         self.include_candidates.setFocusPolicy(Qt.FocusPolicy.NoFocus)
 
-        for w in (self.who, self.job):
-            row1.addWidget(w)
-        row1.addWidget(_set_separator())
-        for w in (
-            self.mode_label,
-            self.combat_mode,
-            self.attack_label,
-            self.attack_key,
-            self.range_label,
-            self.range_spin,
-            self.include_candidates,
-        ):
-            row1.addWidget(w)
-        row1.addStretch(1)
-        box.addLayout(row1)
-
-        # Row 2: independent HP/MP supply controls (both default OFF) + inline safety hint.
-        row2 = W.QHBoxLayout()
-        row2.setSpacing(7)
+        # Keep the client's supply bindings separate from MSCW's thresholds.
         self.supply_label = W.QLabel()
-        self.supply_label.setStyleSheet(f"color:#93c5fd; font-size:{MIN_UI_FONT_PX}px; font-weight:600;")
+        self.supply_label.setObjectName("classicSupply")
 
         self.hp_enabled = W.QCheckBox()
         self.hp_enabled.setObjectName("classicHpEnabled")
@@ -423,18 +387,6 @@ class ClassicPanel(W.QFrame):
         self.supply_hint.setObjectName("classicSupplyHint")
         self.supply_hint.setWordWrap(True)
 
-        for w in (self.supply_label, self.hp_enabled, self.hp_key, self.hp_pct_label, self.hp_pct):
-            row2.addWidget(w)
-        row2.addWidget(_set_separator())
-        for w in (self.mp_enabled, self.mp_key, self.mp_pct_label, self.mp_pct):
-            row2.addWidget(w)
-        row2.addSpacing(8)
-        row2.addWidget(self.supply_hint, 1)
-        box.addLayout(row2)
-
-        # Row 3: duration (0 = unlimited), quick presets, record, and action buttons.
-        row3 = W.QHBoxLayout()
-        row3.setSpacing(7)
         self.duration_label = W.QLabel()
         self.seconds = W.QSpinBox()
         self.seconds.setObjectName("classicSeconds")
@@ -465,25 +417,53 @@ class ClassicPanel(W.QFrame):
             btn.setMinimumHeight(30)
             btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
 
-        for w in (
-            self.duration_label,
-            self.seconds,
-            self.btn_dur_unlimited,
-            self.btn_dur_5m,
-            self.btn_dur_30m,
-            self.record,
-        ):
-            row3.addWidget(w)
-        row3.addStretch(1)
-        for btn in (self.edit, self.dry, self.run):
-            row3.addWidget(btn)
-        box.addLayout(row3)
+        # Fill the same four areas as the MSCW controls. Only capabilities differ.
+        top, common = self.form.top, self.form.common
+        for widget in (self.supply_label, self.hp_enabled, self.hp_key, self.hp_pct_label,
+                       self.hp_pct, _set_separator(), self.mp_enabled, self.mp_key,
+                       self.mp_pct_label, self.mp_pct, _set_separator(), self.duration_label,
+                       self.seconds, _set_separator(), self.record):
+            top.addWidget(widget)
+        top.addStretch(1)
+        for widget in (self.include_candidates, _set_separator(), self.btn_dur_unlimited,
+                       self.btn_dur_5m, self.btn_dur_30m, _set_separator()):
+            common.addWidget(widget)
+        common.addWidget(self.supply_hint, 1)
 
-        # Row 4: concise status and safety line.
+        for fields in ((self.who, self.job, self.mode_label, self.combat_mode),
+                       (self.attack_label, self.attack_key, self.range_label, self.range_spin)):
+            row = W.QHBoxLayout()
+            row.setSpacing(7)
+            for widget in fields:
+                row.addWidget(widget)
+            row.addStretch(1)
+            self.form.job.addLayout(row)
+        self.verify = W.QLabel()
+        self.verify.setProperty("role", "muted")
+        self.verify.setWordWrap(True)
+        self.form.job.addWidget(self.verify)
+        self.form.job.addStretch(1)
+        page = W.QWidget()
+        route = W.QVBoxLayout(page)
+        route.setContentsMargins(10, 6, 10, 6)
+        route.addWidget(self.edit, 0, Qt.AlignmentFlag.AlignLeft)
         self.status = W.QLabel()
+        self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setWordWrap(True)
-        self.status.setStyleSheet(f"color:#bdc9d9; font-size:{MIN_UI_FONT_PX}px;")
-        box.addWidget(self.status)
+        self.status.setObjectName("classicStatus")
+        route.addWidget(self.status)
+        route.addStretch(1)
+        self.form.routes.addTab(page, "")
+
+        # The console moves this group to its shared footer. Keep its lock explicit.
+        self.commands = W.QFrame(self)
+        self.commands.setObjectName("classicCommands")
+        actions = W.QHBoxLayout(self.commands)
+        actions.setContentsMargins(0, 0, 0, 0)
+        actions.setSpacing(7)
+        actions.addWidget(self.dry)
+        actions.addWidget(self.run)
+        self.form.addWidget(self.commands)
 
     def _connect_signals(self) -> None:
         self.combat_mode.currentIndexChanged.connect(self._on_option_changed)
@@ -544,7 +524,7 @@ class ClassicPanel(W.QFrame):
         warning = self._supply_warning_text()
         if warning:
             self.supply_hint.setText(warning)
-            self.supply_hint.setStyleSheet(f"color:#fbbf24; font-size:{MIN_UI_FONT_PX}px;")
+            tone(self.supply_hint, "warn")
         else:
             info = (
                 _label("cn_supply_hint", stop=f"{self._hp_stop_pct:g}")
@@ -552,7 +532,7 @@ class ClassicPanel(W.QFrame):
                 else _label("cn_supply_hint_generic")
             )
             self.supply_hint.setText(info)
-            self.supply_hint.setStyleSheet(f"color:#94a3b8; font-size:{MIN_UI_FONT_PX}px;")
+            tone(self.supply_hint, "muted")
 
         self.record.setToolTip(
             _label("cn_rec_tip_unlimited")
@@ -666,7 +646,9 @@ class ClassicPanel(W.QFrame):
         return True
 
     def translate(self) -> None:
-        self.who.setText(_label("cn_title"))
+        self.who.setText(tr("patrol_controls.job_picker_label"))
+        self.form.routes.setTabText(0, tr("patrol_panel.env_same"))
+        self.verify.setText(_label("cn_verify"))
         self.job.setItemText(0, _label("cn_auto"))
         self.job.setToolTip(_label("cn_verify"))
 
@@ -725,6 +707,7 @@ class ClassicPanel(W.QFrame):
         h = self.host
         busy = h.transport.busy or h._scan_mode or h._deferred_args or h._locked or h._closing
         self.setEnabled(not busy)
+        self.commands.setEnabled(not busy)
         h.tools.setEnabled(not busy)
         h.draft_button.setEnabled(h.draft_button.isEnabled() and not busy)
         h.hud_fields["offline_open"].setEnabled(not (busy or h._monitor))
@@ -753,10 +736,20 @@ class ClassicPanel(W.QFrame):
         else:
             hint = _label("cn_win")
         self.status.setText(self.message or hint)
+        self.status.setToolTip(self.status.text())
 
         note = _label("cn_safe") if native else _label("hud_read")
+        live = h.transport.busy and self.mode == "execute"
+        ended = not busy and bool(self.message) and h.state in ("ended", "failed")
+        warning = ended and (h.state == "failed" or self.stop_reason == "hold_expired")
+        # Live packets already include the elapsed time in the caption.
+        h.dashboard.clock.setVisible(not (h.transport.busy and self.row))
+        tone(h.dashboard.caption, "warn" if live else "normal")
         if h._locked:
             note = _label("manual")
+        elif ended:
+            note = self.message
+        tone(h.dashboard.note, "warn" if h._locked or live or warning else "read")
         h.dashboard.note.setText(note)
         h.dashboard.note.setToolTip(note)
 
@@ -956,7 +949,7 @@ class ClassicPanel(W.QFrame):
             return
         if h._manager:
             return
-        self.mode, self.row = mode, None
+        self.mode, self.row, self.stop_reason = mode, None, ""
         if h._offline:
             if mode == "edit" and h._offline_path:
                 self.launch(["--classic-patrol", "--edit", "--image", h._offline_path])
@@ -1045,6 +1038,7 @@ class ClassicPanel(W.QFrame):
             return
         elif kind == "final":
             stop = packet.get("stop", "")
+            self.stop_reason = stop
             self.message = _reason_text(stop)
             if stop == "saved":
                 self.message += "  ·  " + _label("cn_inner_range", left=packet["left"], right=packet["right"])

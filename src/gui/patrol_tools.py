@@ -36,7 +36,8 @@ class DesktopTools:
         self.layout_box = W.QComboBox()
         self.layout_box.addItem("Classic", "mscw_classic")
         self.layout_box.addItem("Modern", "mscw_modern")
-        self.layout_box.setVisible(not self._cn)
+        if self._cn:
+            self.layout_box.hide()
         self.reset_selectors()
         self.profile_box.activated.connect(self._switch)
         self.layout_box.activated.connect(self._switch_layout)
@@ -55,7 +56,9 @@ class DesktopTools:
             action.triggered.connect(handler)
             self.actions_menu[name] = action
         self.menu.aboutToShow.connect(self._menu_state)
-        for btn in (self.profile_box, self.layout_box, self.templates, self.tools):
+        for btn in (self.templates, self.tools, self.profile_box, self.layout_box):
+            if btn is self.profile_box:
+                bar.addStretch(1)
             btn.setMinimumHeight(34)
             bar.addWidget(btn)
 
@@ -166,7 +169,7 @@ class DesktopTools:
 
     def save_settings(self):
         if self._remember:
-            QtCore.QSettings().setValue("patrol/geometry", self.saveGeometry())
+            QtCore.QSettings().setValue("patrol/geometry", self.appearance.save_geometry())
         if self._prefs and not self._prefs.flush():
             self._log("\n".join(self._prefs.last_warnings))
 
@@ -279,37 +282,27 @@ class DesktopTools:
         except (OSError, ValueError) as exc:
             W.QMessageBox.warning(self, label("draft"), str(exc))
 
-    def build_hud(self, layout):
+    def build_hud(self, settings):
         self.hud_fields = {}
+        self.mode_controls = self.mode_switch
         if not self._cn:
             return
-        self.panel.hide()
-        self.dashboard.folder.hide()
-        self.mode_switch.hide()
-        self.takeover.show()
-        self.dashboard.identity.hide()
-        self.dashboard.clock.hide()
-        self.panel.run_mode_box.hide()
-        card = W.QFrame()
-        card.setObjectName("classicReadout")
-        card.setStyleSheet("QFrame#classicReadout {background:#171d26; border:1px solid #2d3d50; border-radius:7px;}")
-        grid = W.QGridLayout(card)
-        grid.setContentsMargins(18, 14, 18, 14)
-        grid.setHorizontalSpacing(22)
-        for i, key in enumerate(("offline_open", "offline_save", "checks")):
-            value = W.QPushButton()
-            value.clicked.connect((self.open_image, self.save_frame, self.show_checks)[i])
-            value.setMinimumHeight(34)
-            grid.addWidget(value, 0, i)
-            self.hud_fields[key] = value
-        self.draft_button = W.QPushButton()
-        self.draft_button.clicked.connect(self.edit_draft)
-        self.draft_button.setMinimumHeight(34)
-        grid.addWidget(self.draft_button, 0, 3)
-        layout.addWidget(card)
         from src.gui.classic_panel import ClassicPanel
+
+        # The same Tools actions remain available for every client.
+        self.hud_fields = {key: self.actions_menu[key] for key in ("offline_open", "offline_save", "checks")}
+        self.draft_button = self.actions_menu["draft"]
+        self.panel.hide()
+        self.panel.run_mode_box.hide()
+        self.mode_switch.hide()
         self.classic = ClassicPanel(self)
-        layout.addWidget(self.classic)
+        self.mode_controls = self.classic.commands
+        self.classic.seconds.valueChanged.connect(self._refresh_classic_time)
+        settings.addWidget(self.classic)
+
+    def _refresh_classic_time(self):
+        self.dashboard.clock.setText(self.classic.seconds.text() if self.classic.seconds.value()
+                                     else label("unlimited"))
 
     def sync_hud(self):
         d, who = self.dashboard, self._identity
@@ -322,7 +315,7 @@ class DesktopTools:
             return
         hud = getattr(who, "hud", None) or {}
         d.caption.setText(label("hud_read"))
-        d.clock.clear()
+        self._refresh_classic_time()
         d.detail.setText(self._read_error or label("no_jobs"))
         if who:
             d.decision.setText(who.name or label("identity_missing"))
@@ -343,7 +336,7 @@ class DesktopTools:
             if hud.get(key + "_max") and hud.get(key + "_now") is not None:
                 gauge.setFormat(f"{key.upper()}   {hud[key + '_now']} / {hud[key + '_max']}")
         self.draft_button.setText(label("draft"))
-        self.draft_button.setEnabled(bool(who and who.job and who.name))
+        self.draft_button.setEnabled(bool(who and who.job and who.name and not who.matched))
         for key, button in self.hud_fields.items():
             button.setText(label(key))
         self.hud_fields["offline_open"].setEnabled(not self._monitor)

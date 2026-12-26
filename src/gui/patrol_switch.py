@@ -1,6 +1,7 @@
 """Two accessible click targets on one sliding mode switch."""
 from src.gui.qt_compat import Qt, QtCore, QtWidgets
 from src.gui.theme import make_ui_font
+from src.gui.patrol_theme import tone
 
 
 class ModeSwitch(QtWidgets.QFrame):
@@ -9,6 +10,7 @@ class ModeSwitch(QtWidgets.QFrame):
         self.setObjectName("modeTrack")
         self.setFixedHeight(38)
         self.thumb = QtWidgets.QFrame(self)
+        self.thumb.setObjectName("modeThumb")
         self.thumb.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.thumb.hide()
         self.slide = QtCore.QPropertyAnimation(self.thumb, b"geometry", self)
@@ -24,7 +26,7 @@ class ModeSwitch(QtWidgets.QFrame):
         self.auto.setObjectName("modeAuto")
         self.manual.setObjectName("modeManual")
         for button in (self.auto, self.manual):
-            button.setMinimumWidth(96)
+            button.setMinimumWidth(105)
             button.setFixedHeight(32)
             button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             button.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -35,18 +37,6 @@ class ModeSwitch(QtWidgets.QFrame):
         self.key.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.key.setMinimumWidth(34)
         row.addWidget(self.key)
-        self.setStyleSheet("""
-            QFrame#modeTrack { background:#111923; border:1px solid #344456; border-radius:18px; }
-            QFrame#modeTrack QLabel { color:#91a5bb; padding:0 5px; font-size:12px; }
-            QPushButton#modeAuto, QPushButton#modeManual {
-                background:transparent; border:none; padding:0 9px; color:#cbd5e1; font-size:13px;
-            }
-            QPushButton#modeAuto:hover, QPushButton#modeManual:hover { color:white; }
-            QPushButton#modeAuto:disabled, QPushButton#modeManual:disabled { color:#788898; }
-            QPushButton#modeAuto[overThumb=true], QPushButton#modeManual[overThumb=true] {
-                color:#072028; font-weight:bold;
-            }
-        """)
 
     def _update_contrast(self, rect):
         # Keep both labels readable while the highlight is moving between them.
@@ -70,8 +60,7 @@ class ModeSwitch(QtWidgets.QFrame):
             self.thumb.hide()
             self._update_contrast(QtCore.QRect())
             return
-        color = "#2dd4bf" if active is self.auto else "#7dd3fc"
-        self.thumb.setStyleSheet(f"background:{color}; border:none; border-radius:15px;")
+        tone(self.thumb, mode)
         self.thumb.show()
         self.thumb.lower()
         if old and self.isVisible():

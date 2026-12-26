@@ -1313,6 +1313,20 @@ patrol_panel:
     magician: "法师"
     assassin: "飞侠"
 
+appearance:
+  menu: "外观"
+  system: "跟随系统"
+  light: "枫林 · 浅色"
+  dark: "月影 · 深色"
+  standard: "默认皮肤"
+  pixel: "像素手册"
+  use_light: "切换到浅色"
+  use_dark: "切换到深色"
+  compact: "贴边助手"
+  expand: "返回工作台"
+  unsaved: "外观已切换，暂时无法保存到本机"
+  preview_off: "尚未开启预览"
+
 patrol_ui:
   cn_title: "国服单平台"
   cn_auto: "自动识别职业"
@@ -1464,6 +1478,7 @@ patrol_ui:
   cn_rsn_invalid_frame: "画面尺寸或格式异常"
   cn_rsn_invalid_action: "收到不支持的动作指令"
   cn_rsn_input_error: "按键执行异常，已停止"
+  cn_rsn_hold_expired: "按键保持超时，已停机 (hold_expired)"
   cn_rsn_guard_error: "安全检查异常，已停止"
   cn_rsn_closed: "执行器已关闭"
   cn_rsn_paused: "已暂停"
@@ -1517,7 +1532,7 @@ patrol_ui:
   global_stop: "已全局停机"
   auto_mode: "自动模式"
   takeover: "全局停机"
-  identity_pending: "开启预览或启动时识别职业与角色"
+  identity_pending: "预览或启动时识别角色与职业"
   uncalibrated: "此配置尚未校准"
   no_jobs: "暂无已校准的巡航职业"
   no_profile_assets: "可以切换客户端配置。当前配置不会加载其他版本的模板或发键。"

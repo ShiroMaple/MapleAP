@@ -1311,6 +1311,20 @@ patrol_panel:
     magician: "法師"
     assassin: "飛俠"
 
+appearance:
+  menu: "外觀"
+  system: "跟隨系統"
+  light: "楓林 · 淺色"
+  dark: "月影 · 深色"
+  standard: "預設外觀"
+  pixel: "像素手冊"
+  use_light: "切換到淺色"
+  use_dark: "切換到深色"
+  compact: "貼邊助手"
+  expand: "返回工作臺"
+  unsaved: "外觀已切換，暫時無法儲存至本機"
+  preview_off: "尚未開啟預覽"
+
 patrol_ui:
   cn_title: "國服單平台"
   cn_auto: "自動辨識職業"
@@ -1462,6 +1476,7 @@ patrol_ui:
   cn_rsn_invalid_frame: "畫面尺寸或格式異常"
   cn_rsn_invalid_action: "收到不支援的動作指令"
   cn_rsn_input_error: "按鍵執行異常，已停止"
+  cn_rsn_hold_expired: "按鍵保持逾時，已停機 (hold_expired)"
   cn_rsn_guard_error: "安全檢查異常，已停止"
   cn_rsn_closed: "執行器已關閉"
   cn_rsn_paused: "已暫停"
@@ -1515,7 +1530,7 @@ patrol_ui:
   global_stop: "已全域停機"
   auto_mode: "自動模式"
   takeover: "全域停機"
-  identity_pending: "開啟預覽或啟動時辨識職業與角色"
+  identity_pending: "預覽或啟動時辨識角色與職業"
   uncalibrated: "此設定尚未校準"
   no_jobs: "尚無已校準的巡航職業"
   no_profile_assets: "可以切換客戶端設定。目前不會載入其他版本的範本或傳送按鍵。"

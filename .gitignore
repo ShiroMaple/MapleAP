@@ -69,5 +69,6 @@ tests/fixtures/recordings_assassin/
 config/local_templates/
 config/patrol_preferences.json
 config/classic_preferences.json
+config/appearance.json
 config/characters/
 screenshots/

@@ -26,6 +26,11 @@ DESKTOP_RESOURCES = (
     "tools/paired_editor.html",
     "tools/patrol_bounds.html",
     "resources/icons/MSAP.ico",
+    *(f"resources/ui/{name}.png" for name in (
+        "logo", "autumn", "moon", "meadow", "sakura", "check-light", "check-dark",
+        "up-ink", "up-pale", "down-ink", "down-pale",
+        "pixel-leaf", "pixel-box", "pixel-map", "pixel-diary", "pixel-potion", "pixel-spark", "pixel-pet",
+    )),
     "resources/i18n/en_US.yaml",
     "resources/i18n/zh_CN.yaml",
     "resources/i18n/zh_TW.yaml",

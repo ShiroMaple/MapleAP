@@ -6,6 +6,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from src.gui.patrol_theme import MOON, Theme, tone
 from src.gui.qt_compat import Qt, QtCore as C, QtGui as G, QtWidgets as W
 from src.gui.template_canvas import FrameCanvas, SpritePreview, pixmap
 from src.gui.template_labels import text
@@ -78,6 +79,7 @@ class TemplateManagerWindow(W.QMainWindow):
         self.setFont(make_ui_font())
         self.resize(1160, 800)
         self._build(profile)
+        self.apply_theme(getattr(getattr(parent, "appearance", None), "theme", MOON))
         self.refresh_sources()
         self.reload_library()
 
@@ -100,6 +102,7 @@ class TemplateManagerWindow(W.QMainWindow):
         layout = W.QVBoxLayout(root)
         layout.setContentsMargins(14, 12, 14, 10)
         heading = _caption(text("title"))
+        heading.setObjectName("managerTitle")
         heading.setFont(make_ui_font(pixel_size=20, bold=True))
         self.versions = _combo(_PROFILES)
         self.versions.setCurrentIndex(self.versions.findData(profile))
@@ -123,20 +126,28 @@ class TemplateManagerWindow(W.QMainWindow):
         layout.addWidget(self.notice)
         self.versions.currentIndexChanged.connect(self._switch)
         self.categories.currentIndexChanged.connect(self._switch)
-        palette = self.palette()
-        palette.setColor(G.QPalette.ColorRole.PlaceholderText, G.QColor("#9eafc1"))
-        for line in self.findChildren(W.QLineEdit):
-            line.setPalette(palette)
-        self.setStyleSheet("""
-            QFrame#library, QFrame#editor {background: #1e2632; border-radius: 8px;}
-            QListWidget {border: 1px solid #364250; background: #141922; border-radius: 5px;}
-            QListWidget::item {padding: 5px 4px; border-bottom: 1px solid #242f3e;}
-            QListWidget::item:selected {background: #204d68; color: #f5faff;}
-            QPushButton {padding: 5px 9px; border: 1px solid #47576b; border-radius: 5px;}
-            QPushButton:hover {background: #324661;}
-            QPushButton:disabled {color: #778598; border-color: #39404c;}
-            QPushButton#save:enabled {background: #137968; border-color: #189986; color: white;}
-            QLineEdit, QComboBox, QSpinBox {min-height: 25px;}
+        self.notice.setObjectName("managerNotice")
+
+    def apply_theme(self, theme: Theme):
+        self.setObjectName("templateManager")
+        self.setPalette(theme.palette())
+        self.setStyleSheet(f"""
+            QMainWindow#templateManager {{ background: {theme.desk}; color: {theme.text}; }}
+            QLabel#managerTitle {{ font-size: 20px; font-weight: bold; color: {theme.text}; }}
+            QFrame#library, QFrame#editor {{ background: {theme.panel}; border-radius: 9px;
+                                            border: 1px solid {theme.line}; }}
+            QListWidget {{ border: 1px solid {theme.line}; background: {theme.panel};
+                           color: {theme.text}; border-radius: 6px; }}
+            QListWidget::item {{ padding: 5px 4px; border-bottom: 1px solid {theme.line}; }}
+            QListWidget::item:selected {{ background: {theme.tint}; color: {theme.accent}; }}
+            QPushButton {{ padding: 5px 9px; border: 1px solid {theme.rim}; border-radius: 6px; }}
+            QPushButton:hover {{ background: {theme.tint}; color: {theme.accent}; }}
+            QPushButton:disabled {{ color: {theme.disabled}; border-color: {theme.line}; }}
+            QPushButton#save:enabled {{ background: {theme.solid}; border-color: {theme.accent};
+                                        color: {theme.on_solid}; }}
+            QLineEdit, QComboBox, QSpinBox {{ min-height: 25px; }}
+            QLabel#managerNotice {{ color: {theme.good}; }}
+            QLabel#managerNotice[tone=warn] {{ color: {theme.warn}; }}
         """)
 
     def _library_panel(self, side):
@@ -248,7 +259,7 @@ class TemplateManagerWindow(W.QMainWindow):
             message, error = self.library_error, True
         self.notice.setText(message)
         self.notice.setToolTip(message)
-        self.notice.setStyleSheet("color: #ffba87;" if error else "color: #8de5cf;")
+        tone(self.notice, "warn" if error else "good")
 
     def _switch(self):
         self.crop = None
@@ -343,7 +354,9 @@ class TemplateManagerWindow(W.QMainWindow):
             try:
                 self.pose_preview.reset(self._read_pose(pose))
             except _ERRORS as exc:
-                self._message(str(exc), True)
+                # OSError.__str__ quotes Windows paths. Present a directly copyable filename.
+                detail = f"{exc.strerror} · {exc.filename}" if isinstance(exc, OSError) and exc.filename else str(exc)
+                self._message(detail, True)
         self._controls()
 
     def _state_controls(self):

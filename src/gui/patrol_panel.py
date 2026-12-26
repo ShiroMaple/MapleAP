@@ -23,7 +23,9 @@ from src.decision.runtime_bindings import (
     profile_hotkeys,
 )
 from src.gui.hotkey_button import HotkeyButton, format_hotkey_badge
+from src.gui.patrol_form import PatrolForm
 from src.gui.patrol_job_picker import PatrolJobPicker
+from src.gui.patrol_theme import MOON, authority_style, console_style
 from src.gui.patrol_options import (
     ENV_MODES,
     RECORD_MODES,
@@ -48,7 +50,6 @@ from src.gui.qt_compat import (
     QPushButton,
     QRadioButton,
     QSpinBox,
-    QTabWidget,
     QVBoxLayout,
     QWidget,
     Qt,
@@ -131,7 +132,7 @@ def _make_divider() -> QFrame:
     line.setFrameShape(QFrame.Shape.VLine)
     line.setFixedWidth(1)
     line.setFixedHeight(18)
-    line.setStyleSheet("background-color: #303744; border: none;")
+    line.setObjectName("settingsDivider")
     return line
 
 
@@ -140,11 +141,7 @@ def _make_reset_button() -> QPushButton:
     btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
     btn.setFixedSize(22, 24)
     btn.setFont(make_ui_font(pixel_size=MIN_UI_FONT_PX))
-    btn.setStyleSheet(
-        f"QPushButton {{ padding: 0px; min-height: 22px; font-size: {MIN_UI_FONT_PX}px; "
-        f"background-color: #202530; color: #93c5fd; border: 1px solid #374151; border-radius: 4px; }}"
-        f"QPushButton:hover:!disabled {{ background-color: #2c3444; border-color: #60a5fa; }}"
-    )
+    btn.setObjectName("resetKey")
     btn.setVisible(False)
     return btn
 
@@ -299,9 +296,13 @@ class PatrolPanel(QFrame):
         self.setObjectName("PatrolPanel")
         self.setFrameShape(QFrame.Shape.StyledPanel)
         self.setFont(make_ui_font(pixel_size=MIN_UI_FONT_PX))
-        self.setStyleSheet(self._stylesheet())
 
         self._build_ui()
+        if parent is None:
+            # A standalone panel has no desktop to supply control metrics or a palette.
+            self.setPalette(MOON.palette())
+            self.setStyleSheet(console_style(MOON))
+            self.job_picker.apply_theme(MOON)
         self._apply_initial_defaults()
         self._sync_supply_for_active_job()
         self._sync_mode_constraints()
@@ -322,81 +323,10 @@ class PatrolPanel(QFrame):
         self._lang_handler = _on_lang
         event_bus.subscribe(LanguageChangedEvent, self._lang_handler)
 
-    @staticmethod
-    def _run_mode_box_style() -> str:
-        px = MIN_UI_FONT_PX
-        return (
-            f"QFrame#runModeBox {{ background-color: #141820; border: 1px solid #2f3b4d; border-radius: 4px; }}"
-            f"QFrame#runModeBox[executeArmed='true'] {{ background-color: #2a2112; border: 1px solid #b45309; }}"
-            f"QRadioButton {{ color: #cbd5e1; font-size: {px}px; spacing: 4px; }}"
-            f"QRadioButton:disabled {{ color: #6b7280; }}"
-            f"QRadioButton#radioReadOnly:checked {{ color: #93c5fd; font-weight: bold; }}"
-            f"QRadioButton#radioExecute:checked {{ color: #fbbf24; font-weight: bold; }}"
-            "QRadioButton::indicator { width: 12px; height: 12px; border-radius: 7px; border: 1px solid #748399; }"
-            "QRadioButton#radioReadOnly::indicator:checked { background: #93c5fd; border-color: #93c5fd; }"
-            "QRadioButton#radioExecute::indicator:checked { background: #fbbf24; border-color: #fbbf24; }"
-        )
-
-    @staticmethod
-    def _stylesheet() -> str:
-        px = MIN_UI_FONT_PX
-        return (
-            f"QFrame#PatrolPanel {{ background-color: #171a20; border: 1px solid #2b303a; border-radius: 6px; }}"
-            f"QFrame#patrolTopBar, QFrame#patrolCommonBar {{ background-color: #1d2129; border: 1px solid #2b303a; border-radius: 5px; }}"
-            f"QFrame#patrolJobCard {{ background-color: #12151b; border: 1px solid #2b303a; border-radius: 5px; }}"
-            f"QLabel {{ color: #d1d5db; font-size: {px}px; }}"
-            f"QLabel[role='muted'] {{ color: #9ca3af; font-size: {px}px; }}"
-            f"QLabel[role='accent'] {{ color: #93c5fd; font-size: {px}px; font-weight: bold; }}"
-            f"QLabel[role='warn'] {{ color: #fbbf24; font-size: {px}px; }}"
-            f"QLabel[role='error'] {{ color: #f87171; font-size: {px}px; }}"
-            f"QLabel[role='badge_ok'] {{ color: #6ee7b7; background-color: #132a22; border: 1px solid #065f46; "
-            f"border-radius: 3px; padding: 1px 6px; font-size: {px}px; }}"
-            f"QLabel[role='badge_warn'] {{ color: #fde68a; background-color: #2c2210; border: 1px solid #92400e; "
-            f"border-radius: 3px; padding: 1px 6px; font-size: {px}px; }}"
-            f"QLabel[role='badge_err'] {{ color: #fca5a5; background-color: #2d1619; border: 1px solid #991b1b; "
-            f"border-radius: 3px; padding: 1px 6px; font-size: {px}px; }}"
-            f"QCheckBox {{ color: #e2e8f0; font-size: {px}px; spacing: 5px; }}"
-            "QCheckBox::indicator { width: 14px; height: 14px; border: 1px solid #66768d; border-radius: 3px; background: #151b25; }"
-            "QCheckBox::indicator:checked { background: #57cdbb; border: 3px solid #214944; width: 10px; height: 10px; }"
-            "QCheckBox::indicator:unchecked:disabled { border-color: #3c4657; }"
-            "QCheckBox:disabled { color: #8994a6; }"
-            f"QSpinBox, QDoubleSpinBox, QComboBox, QLineEdit {{ "
-            f"background-color: #111318; color: #f1f5f9; border: 1px solid #374151; "
-            f"border-radius: 4px; padding: 1px 6px; font-size: {px}px; min-height: 24px; }}"
-            f"QSpinBox:disabled, QDoubleSpinBox:disabled, QComboBox:disabled, QLineEdit:disabled {{ "
-            f"color: #a2adbe; background-color: #161920; border-color: #272c36; }}"
-            f"QPushButton {{ background-color: #252a34; color: #e2e8f0; border: 1px solid #374151; "
-            f"border-radius: 4px; padding: 1px 8px; font-size: {px}px; min-height: 24px; }}"
-            f"QPushButton:hover {{ background-color: #303745; }}"
-            f"QPushButton:disabled {{ color: #6b7280; background-color: #181c23; border-color: #272c36; }}"
-            f"QTabWidget::pane {{ background-color: #12151b; border: 1px solid #2b303a; border-radius: 4px; top: -1px; }}"
-            f"QTabBar::tab {{ background-color: #1c2028; color: #9ca3af; border: 1px solid #2b303a; "
-            f"border-bottom: none; border-top-left-radius: 4px; border-top-right-radius: 4px; "
-            f"padding: 4px 10px; margin-right: 2px; font-size: {px}px; min-height: 20px; }}"
-            f"QTabBar::tab:selected {{ background-color: #12151b; color: #f3f4f6; border-top: 2px solid #60a5fa; "
-            f"font-weight: bold; }}"
-            f"QTabBar::tab:hover:!selected:!disabled {{ background-color: #242934; color: #e5e7eb; }}"
-            f"QTabBar::tab:disabled {{ color: #4b5563; background-color: #15181e; border-color: #22262e; }}"
-            "QTabBar::tab:selected:disabled { color: #e3eaf6; background-color: #171d26; border-top: 2px solid #649fe6; }"
-        )
-
-    def closeEvent(self, event) -> None:
-        self.job_picker.hide_popup()
-        event_bus.unsubscribe(LanguageChangedEvent, self._lang_handler)
-        super().closeEvent(event)
-
     def _build_ui(self) -> None:
         base_font = make_ui_font(pixel_size=MIN_UI_FONT_PX)
-        root = QVBoxLayout(self)
-        root.setContentsMargins(8, 5, 8, 5)
-        root.setSpacing(5)
-
-        # 1. Persistent supply, timer, recording, and run-mode bar (run_mode_box is self-styled for reparenting)
-        self.top_bar = QFrame(self)
-        self.top_bar.setObjectName("patrolTopBar")
-        top = QHBoxLayout(self.top_bar)
-        top.setContentsMargins(10, 3, 10, 3)
-        top.setSpacing(7)
+        self.form = PatrolForm(self)
+        self.top_bar, top = self.form.top_bar, self.form.top
 
         self.lbl_hp = QLabel()
         self.spin_hp = QDoubleSpinBox()
@@ -443,10 +373,11 @@ class PatrolPanel(QFrame):
         self.run_mode_box.setObjectName("runModeBox")
         self.run_mode_box.setProperty("executeArmed", False)
         self.run_mode_box.setFont(base_font)
-        self.run_mode_box.setStyleSheet(self._run_mode_box_style())
+        self.run_mode_box.setStyleSheet(authority_style(MOON))
         run_layout = QHBoxLayout(self.run_mode_box)
-        run_layout.setContentsMargins(8, 2, 8, 2)
-        run_layout.setSpacing(10)
+        run_layout.setContentsMargins(3, 3, 3, 3)
+        run_layout.setSpacing(4)
+        self.run_mode_box.setMinimumHeight(36)
 
         self.radio_read_only = QRadioButton()
         self.radio_read_only.setObjectName("radioReadOnly")
@@ -462,8 +393,8 @@ class PatrolPanel(QFrame):
         self.radio_read_only.setChecked(True)
         self.radio_read_only.toggled.connect(self._on_run_mode_changed)
         self.radio_execute.toggled.connect(self._on_run_mode_changed)
-        run_layout.addWidget(self.radio_read_only)
-        run_layout.addWidget(self.radio_execute)
+        run_layout.addWidget(self.radio_read_only, 1)
+        run_layout.addWidget(self.radio_execute, 1)
 
         top.addWidget(self.lbl_hp)
         top.addWidget(self.spin_hp)
@@ -481,14 +412,8 @@ class PatrolPanel(QFrame):
         top.addWidget(self.lbl_disk)
         top.addStretch(1)
         top.addWidget(self.run_mode_box)
-        root.addWidget(self.top_bar)
 
-        # 2. Persistent shared patrol behavior + auto pet feed bar
-        self.common_bar = QFrame(self)
-        self.common_bar.setObjectName("patrolCommonBar")
-        common = QHBoxLayout(self.common_bar)
-        common.setContentsMargins(10, 3, 10, 3)
-        common.setSpacing(8)
+        self.common_bar, common = self.form.common_bar, self.form.common
 
         self.cb_candidates = QCheckBox()
         self.cb_candidates.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -531,18 +456,8 @@ class PatrolPanel(QFrame):
         common.addWidget(self.btn_pet_food_reset)
         common.addWidget(self.lbl_pet_food_note)
         common.addStretch(1)
-        root.addWidget(self.common_bar)
 
-        # 3. Left job tree picker + stacked job page | Right 4-mode environment tabs
-        body = QHBoxLayout()
-        body.setContentsMargins(0, 0, 0, 0)
-        body.setSpacing(8)
-
-        self.job_card = QFrame(self)
-        self.job_card.setObjectName("patrolJobCard")
-        job_card_layout = QVBoxLayout(self.job_card)
-        job_card_layout.setContentsMargins(10, 6, 10, 6)
-        job_card_layout.setSpacing(4)
+        self.job_card, job_card_layout = self.form.job_card, self.form.job
 
         job_head = QHBoxLayout()
         job_head.setContentsMargins(0, 0, 0, 0)
@@ -581,18 +496,13 @@ class PatrolPanel(QFrame):
             self.job_tabs.addWidget(empty_page)
         self.job_tabs.currentChanged.connect(self._on_job_tab_changed)
         job_card_layout.addWidget(self.job_tabs, 1)
-        body.addWidget(self.job_card, 12)
 
-        self.env_tabs = QTabWidget(self)
-        self.env_tabs.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.env_tabs = self.form.routes
         for mode in ENV_MODES:
             widgets = self._build_env_page(mode)
             self._env_widgets[mode] = widgets
             self.env_tabs.addTab(widgets.page, mode)
         self.env_tabs.currentChanged.connect(self._on_env_tab_changed)
-        body.addWidget(self.env_tabs, 9)
-
-        root.addLayout(body, 1)
 
     def _build_job_page(self, job: JobSpec) -> _JobPageWidgets:
         base_font = make_ui_font(pixel_size=MIN_UI_FONT_PX)

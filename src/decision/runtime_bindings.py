@@ -11,7 +11,7 @@ import yaml
 
 from src.core.config import config
 from src.core.keys import VALID_KEYS, _conflict_key, normalize_binding_key
-from src.decision.loadout import avatar_dir
+from src.decision.loadout import avatar_dir, profile_templates
 
 BINDING_FIELDS: tuple[str, ...] = (
     "attack_binding",
@@ -123,13 +123,12 @@ def _collect_fixed_reserved(
 
 
 def pet_template(profile_name: str, character: str, settings: Mapping[str, Any]) -> Path:
-    root = avatar_dir(profile_name, character)
     if "template" not in settings:
-        return root / "hungry.png"
+        return avatar_dir(profile_name, character) / "hungry.png"
     name = settings["template"]
     if not isinstance(name, str) or Path(name).name != name or not name.endswith(".png"):
         raise ValueError("Invalid pet template")
-    return root.parent.parent / "pets" / name
+    return profile_templates(profile_name) / "pets" / name
 
 
 def desktop_pet(profile: Mapping[str, Any]) -> dict:

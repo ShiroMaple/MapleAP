@@ -133,6 +133,14 @@ class PatrolPreview(QtWidgets.QLabel):
         self.frame_badge = ""
         self.radius = 12
 
+    # QTabWidget consults page hints even when the label uses Ignored.
+    # A scaled pixmap must never increase the workspace height on the next frame.
+    def sizeHint(self):
+        return QtCore.QSize(0, 0)
+
+    def minimumSizeHint(self):
+        return QtCore.QSize(0, 0)
+
     def setText(self, text):
         self._frame = None
         super().setText(text)

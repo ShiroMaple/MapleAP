@@ -29,6 +29,8 @@ def settings(profile):
     if "loadout" in profile:
         avatar = profile["loadout"]["character"]
         cfg["character"] = avatar["character"]
+        if avatar.get("sample_revision"):
+            cfg["sample_revision"] = avatar["sample_revision"]
         cfg["pose"]["region"] = avatar["pose_region"]
         cfg["pose"]["front_fraction"] = avatar.get("pose_front_fraction")
         cfg["pose"]["face_crop"] = avatar.get("face_crop")
@@ -55,8 +57,15 @@ def drop_templates(cfg):
 def template(cfg, name):
     path = asset_path("assets/templates/profiles", project_root=ROOT)/cfg["profile"]/"v09"/name
     if "character" in cfg and (name == cfg["plate"] or name in cfg["pose"]["templates"].values()):
-        from src.decision.loadout import avatar_dir
-        path = avatar_dir(cfg["profile"], cfg["character"]) / name
+        if "sample_revision" in cfg:
+            # One worker must keep a single outfit, even after another
+            # window has saved a new one for the same character.
+            from src.core.player_samples import read_portrait
+            portrait = read_portrait(cfg["profile"], cfg["character"], cfg["sample_revision"])
+            path = portrait.path(Path(name).stem)
+        else:
+            from src.decision.loadout import avatar_dir
+            path = avatar_dir(cfg["profile"], cfg["character"]) / name
     image = read_image(path, cv2.IMREAD_GRAYSCALE) if path.is_file() else None
     if image is None or not image.std():
         raise ValueError(f"Missing or invalid profile sample: {path}")

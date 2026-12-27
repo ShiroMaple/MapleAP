@@ -383,12 +383,17 @@ class RecoveringPlate:
                 point, confidence = hit
                 if prior_head and hypot(point[0]-self._anchor[0], point[1]-self._anchor[1]) <= self.settings.confirm_step_px:
                     self.plate.center = self._anchor = point
-                    self.head_only = True
-                    return point, confidence
-                result = self._confirm("head", point, confidence, dx, dy)
+                    result = point, confidence
+                else:
+                    result = self._confirm("head", point, confidence, dx, dy)
                 self.head_only = result[0] is not None
                 if self.head_only:
                     self._anchor = point
+                    if self.head[0].get("anchor_only"):
+                        # A short user capture can guide the next glyph
+                        # search. It cannot authorize an action, clear the
+                        # loss timeout, or substitute for a verified plate.
+                        return None, result[1]
                 return result
         self._reset_candidate()
         return None, round(float(max(float(score), fscore, pscore)), 3)

@@ -11,6 +11,7 @@ import cv2
 import numpy as np
 
 from src.core.image_io import read_image
+from src.core.player_samples import available_portraits
 from src.decision.loadout import avatar_dir
 
 logger = logging.getLogger("MSAP.Identity")
@@ -24,6 +25,7 @@ class PlayerIdentity:
     character: str = ""
     score: float = 0.0
     hud: dict | None = None
+    poses_ready: bool = True
 
     @property
     def matched(self):
@@ -77,6 +79,18 @@ def _plate_score(ink: np.ndarray, plate: np.ndarray | None) -> tuple[float, floa
     return float(score), coverage
 
 
+def _name_glyphs(name_line, cfg):
+    # A cursor to the right of the name is not a character. Keep consecutive
+    # glyphs, including narrow ones, so name prefixes cannot match longer IDs.
+    cols = np.flatnonzero((name_line >= cfg["glyph_min"]).any(axis=0))
+    gaps = np.flatnonzero(np.diff(cols) > cfg["max_glyph_gap"] + 1)
+    if gaps.size:
+        name_line = name_line.copy()
+        name_line[:, cols[gaps[0]] + 1:] = 0
+    ink = np.uint8(name_line >= cfg["glyph_min"]) * 255
+    return name_line, ink
+
+
 def identify_player(frame, profile: dict, characters, *, read_line=_read_line) -> PlayerIdentity | None:
     """OCR supplies the display name. Only same-profile glyphs can select a loadout.
 
@@ -98,23 +112,18 @@ def identify_player(frame, profile: dict, characters, *, read_line=_read_line) -
         return None
     gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
     job_line, name_line = (_line(gray, cfg[k]) for k in ("job_box", "name_box"))
-    # A cursor to the right of the name is not a character. Keep consecutive
-    # glyphs, including narrow ones, so name prefixes cannot match longer IDs.
-    cols = np.flatnonzero((name_line >= cfg["glyph_min"]).any(axis=0))
-    gaps = np.flatnonzero(np.diff(cols) > cfg["max_glyph_gap"] + 1)
-    if gaps.size:
-        name_line = name_line.copy()
-        name_line[:, cols[gaps[0]] + 1:] = 0
-    ink = np.uint8(name_line >= cfg["glyph_min"]) * 255
+    name_line, ink = _name_glyphs(name_line, cfg)
     if not ink.any():
         return None
+    characters = tuple(characters)
     scores = []
+    bundled = {}
     for job, character in characters:
         plate = _template(avatar_dir(profile["profile_name"], character) / "plate.png")
         score, coverage = _plate_score(ink, plate)
         if coverage >= cfg["min_coverage"]:
             scores.append((score, job, character))
-    scores.sort(reverse=True)
+            bundled[character] = plate
     job_text = name = ""
     try:
         job_text, name = read_line(job_line, cfg), read_line(name_line, cfg)
@@ -126,8 +135,39 @@ def identify_player(frame, profile: dict, characters, *, read_line=_read_line) -
     seen_job = next((k for k, v in labels.items() if v.casefold() == job_text.casefold()), "")
     if not re.fullmatch(r"[\w]+", name):
         name = ""
+    # A local nameplate must earn the same glyph score and coverage as a
+    # bundled one. A draft, a matching OCR string or a job alone cannot bind.
+    local = {}
+    try:
+        for entry in available_portraits(profile, {job for job, _ in characters}):
+            identity = entry.album
+            plate = _template(entry.path("plate"))
+            score, coverage = _plate_score(ink, plate)
+            if coverage < cfg["min_coverage"]:
+                continue
+            if score < cfg["min_score"]:
+                scores.append((score, identity.job, identity.character))
+                continue
+            if seen_job != identity.job or (name and name.casefold() != identity.name.casefold()):
+                return PlayerIdentity(job_text, name, seen_job, score=score)
+            # A new outfit may replace exactly one preset for the same
+            # glyphs. Similar names or multiple candidates stay ambiguous.
+            same = [row for row in scores if row[1] == identity.job and row[2] in bundled
+                    and np.array_equal(_line(bundled[row[2]], cv2.boundingRect(bundled[row[2]])),
+                                       _line(plate, cv2.boundingRect(plate)))]
+            if len(same) == 1:
+                scores.remove(same[0])
+            local[identity.character] = entry
+            scores.append((score, identity.job, identity.character))
+    except (OSError, ValueError):
+        logger.warning("Invalid local character samples", exc_info=True)
+        return PlayerIdentity(job_text, name, seen_job)
+    scores.sort(reverse=True)
     score, job, character = scores[0] if scores else (0., "", "")
     if (score < cfg["min_score"] or (len(scores) > 1 and score - scores[1][0] < cfg["min_margin"])
             or (seen_job and job != seen_job)):
         return PlayerIdentity(job_text, name, seen_job, score=score)
+    if character in local:
+        entry = local[character]
+        return PlayerIdentity(job_text, entry.album.name, job, character, score, poses_ready=entry.complete)
     return PlayerIdentity(job_text or labels.get(job, job), name, job, character, score)

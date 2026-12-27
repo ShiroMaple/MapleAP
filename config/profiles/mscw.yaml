@@ -86,6 +86,26 @@ vision:
     min_score: 0.91
     min_margin: 0.09
     min_coverage: 0.94
+    # MSCW only. Compare the two native name renderings before learning any pose.
+    local_calibration:
+      jobs: [assassin, magician]
+      plate_padding: [3, 3, 3, 2]
+      min_ink: 36
+      preview_box: [-58, -100, 58, 14]
+      search_box: [-34, -86, 34, -22]
+      # Crops relative to the in-world nameplate centre. Sample stationary,
+      # visible characters, without skill effects or the pet above the head.
+      # The observed standing head crest is relative to a personal pose.
+      # A unique hit can recenter the nameplate search, never grant control.
+      head_anchor:
+        jobs: [assassin]
+        crop: [5, 0, 41, 15]
+        score: 0.92
+        margin: 0.10
+      pose_boxes:
+        left: [-23, -72, 23, -24]
+        right: [-23, -72, 23, -24]
+        back: [-14, -72, 14, -36]
     ocr_scale: 4
     ocr_confidence: 0.85
     job_labels:

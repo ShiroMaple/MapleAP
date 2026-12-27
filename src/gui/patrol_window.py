@@ -14,6 +14,7 @@ import yaml
 from src.core.config import config
 from src.core.context import context
 from src.core.i18n import i18n, tr
+from src.core.player_samples import local_id
 from src.gui.patrol_appearance import AppearanceBar, ConsoleSurface
 from src.gui.patrol_dashboard import PatrolDashboard
 from src.gui.patrol_theme import tone
@@ -458,6 +459,7 @@ class PatrolWindow(QMainWindow, DesktopTools):
         self.profile_box.setEnabled(not panel_locked)
         self.layout_box.setEnabled(not panel_locked)
         self.templates.setEnabled(not panel_locked)
+        self.sample_player.setEnabled(not self._cn and not panel_locked and self._available)
 
         can_mode = not (self._locked or self._support_blocked or annotating or switching
                         or self._closing or self._confirming)
@@ -470,7 +472,8 @@ class PatrolWindow(QMainWindow, DesktopTools):
             # CN has no assist macros. Manual control only cancels or pauses an existing run.
             self.manual.setEnabled(self.classic.can_pause())
         else:
-            self.run.setEnabled(can_mode and self._available)
+            self.run.setEnabled(can_mode and self._available and not (self.plan and self._requires_poses()))
+            self.run.setToolTip(label("sample_manual_hint") if self._requires_poses() else "")
             self.manual.setEnabled(can_mode and self._available)
         self.run.setText(label("auto_mode"))
         self.manual.setText(label("cn_manual" if self._cn else "manual_start"))
@@ -498,6 +501,8 @@ class PatrolWindow(QMainWindow, DesktopTools):
         identity = self._identity
         if identity:
             status = "" if identity.matched else label("identity_unverified")
+            if self._offline and not self._cn:
+                status = label("offline_tag")
             d.identity.setText("   ·   ".join(filter(None, (status, identity.job_text, identity.name))))
         else:
             d.identity.setText(label("identity_pending" if self._available or self._cn else "uncalibrated"))
@@ -616,6 +621,15 @@ class PatrolWindow(QMainWindow, DesktopTools):
         elif not self._available:
             d.decision.setText(label("uncalibrated"))
             d.detail.setText(label("no_jobs"))
+        elif (self._sample_notice() and not busy and not self.plan and not self._locked
+              and not self._annotation_note and self.state in ("ready", "failed")
+              and (not self._problem or self._problem == self._sample_notice())):
+            if identity.job not in self.panel.preset_characters:
+                d.decision.setText(label("uncalibrated"))
+            else:
+                d.decision.setText(label("sample_manual" if identity.matched else "sample_pending"))
+            d.detail.setText(f"{identity.name}  ·  {identity.job_text}")
+            d.detail.setToolTip(d.detail.text())
         note = self._notice(live, busy, in_manual)
         d.note.setText(note)
         d.note.setToolTip(note)
@@ -627,6 +641,18 @@ class PatrolWindow(QMainWindow, DesktopTools):
         for gauge, name, val in ((d.hp, "HP", hp), (d.mp, "MP", mp)):
             gauge.setValue(round(val) if val is not None else 0)
             gauge.setFormat(name + ("  —" if val is None else f"  {val:.0f}%"))
+
+    def _requires_poses(self):
+        who = self._identity
+        return bool(who and who.matched and not who.poses_ready)
+
+    def _sample_notice(self):
+        who = self._identity
+        if self._cn or self._offline or not who or not who.name or not who.job:
+            return ""
+        if not who.matched:
+            return label("sample_start_hint" if who.job in self.panel.preset_characters else "sample_unsupported")
+        return label("sample_manual_hint") if self._requires_poses() else ""
 
     def _notice(self, live, busy, in_manual=False):
         if not self._available:
@@ -651,6 +677,8 @@ class PatrolWindow(QMainWindow, DesktopTools):
             return label("paused_live" if self.plan.execute else "paused_tip")
         if self._entry and self._entry.key_error:
             return self._entry.key_error
+        if not busy and not self.plan and self._sample_notice():
+            return self._sample_notice()
         if live:
             return label("live_guard" if busy else "armed")
         return label("notice")
@@ -709,6 +737,11 @@ class PatrolWindow(QMainWindow, DesktopTools):
                     label("confirm_manual_macros_on" if plan.jump_macros else "confirm_manual_macros_off"),
                     notice,
                 ))
+            if local_id(plan.character):
+                from src.decision.loadout import resolve
+                keys = resolve(config.profile_data(plan.profile), plan.job, plan.character,
+                               attack_key=plan.trigger)["loadout"]["character"]["keybindings"]
+                body += "\n" + label("sample_support", **{k: str(v).upper() for k, v in keys.items()})
             answer = QMessageBox.question(self, title, body, buttons.Yes | buttons.No, buttons.No)
             return answer == buttons.Yes and stop_epoch == self._stop_epoch
         finally:
@@ -805,7 +838,7 @@ class PatrolWindow(QMainWindow, DesktopTools):
     def _initial_identity(self):
         # A single passive read is enough on opening an already running game.
         # If no client is visible, preview/start will retry on demand.
-        if (self.isVisible() and self._entry and not self._scan_mode and not self.plan
+        if (self.isVisible() and self._entry and not self._sampling and not self._scan_mode and not self.plan
                 and not self._closing and not self.transport.busy and not self._interlock_active()):
             self._preview_scanning = True
             self._entry.scan()
@@ -841,7 +874,7 @@ class PatrolWindow(QMainWindow, DesktopTools):
         self._choose_mode("manual" if self._active_mode == "auto" else "auto")
 
     def _choose_mode(self, mode):
-        if self._manager or not self._available or self._closing or self._locked or self._confirming:
+        if self._sampling or self._manager or not self._available or self._closing or self._locked or self._confirming:
             return
         if self._cn:
             if mode == "manual" and self.manual.isEnabled():
@@ -901,19 +934,24 @@ class PatrolWindow(QMainWindow, DesktopTools):
         self._sync()  # Release the scan's editing lock before selecting the verified job.
         if error or not identity or not identity.matched:
             if mode:
-                self._entry_failed(error or label("identity_unmatched" if identity else "identity_missing"))
+                hint = self._sample_notice()
+                self._entry_failed(error or hint or label("identity_unmatched" if identity else "identity_missing"))
             return
-        if not mode and previous and (previous.character, previous.job) == (identity.character, identity.job):
+        if (not mode and previous and (previous.character, previous.job, previous.poses_ready)
+                == (identity.character, identity.job, identity.poses_ready)):
             return
-        if not self.panel.select_job(identity.job):
-            self._entry_failed(label("identity_unmatched"))
-            return
-        if self.panel._active_job().character != identity.character:
+        if not self.panel.bind_character(identity, self._prefs):
             self._entry_failed(label("identity_unmatched"))
             return
         self._problem = ""
         self._log(label("identity_matched", job=identity.job_text, score=identity.score))
         self._sync()
+        if mode == "auto" and self._requires_poses():
+            self._target = None
+            self._log(label("sample_manual_hint"))
+            self.state = "ready"
+            self._sync()
+            return
         if mode:
             self._target = target
             if mode == "auto":
@@ -940,7 +978,7 @@ class PatrolWindow(QMainWindow, DesktopTools):
         self._sync()
 
     def _run(self):
-        if (self._locked or self._support_blocked or self._closing or self._confirming
+        if (self._requires_poses() or self._locked or self._support_blocked or self._closing or self._confirming
                 or self._annotation is not None or self._pending is not None
                 or self.state in ("stopping", "annotation_stopping")):
             return
@@ -1788,7 +1826,7 @@ class PatrolWindow(QMainWindow, DesktopTools):
                     self._paint_preview()
             elif seq != self._seq:
                 self._seq = seq
-                if (self._entry and not self.plan and not self._scan_mode and not self._preview_scanning
+                if (self._entry and not self._sampling and not self.plan and not self._scan_mode and not self._preview_scanning
                         and not self._locked and monotonic() >= self._preview_scan_due):
                     self._preview_scanning = True
                     self._entry.scan(frame)

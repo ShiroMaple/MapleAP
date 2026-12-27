@@ -217,6 +217,8 @@ class AppearanceBar(W.QWidget):
             34 if t.pixel else 28, 34 if t.pixel else 28, Qt.AspectRatioMode.KeepAspectRatio,
             Qt.TransformationMode.FastTransformation if t.pixel else Qt.TransformationMode.SmoothTransformation))
         host.templates.setIcon(QtGui.QIcon(ui_image("pixel-box")) if t.pixel else symbol("layers", t.accent))
+        host.sample_player.setIcon(symbol("camera", t.accent))
+        host.sample_player.setIconSize(QtCore.QSize(18, 18))
         host.templates.setIconSize(QtCore.QSize(24, 24) if t.pixel else QtCore.QSize(17, 17))
         host.takeover.setIcon(symbol("stop", t.danger))
         host.capture.setIcon(symbol("eye", t.on_solid))

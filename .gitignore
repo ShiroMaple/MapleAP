@@ -71,4 +71,5 @@ config/patrol_preferences.json
 config/classic_preferences.json
 config/appearance.json
 config/characters/
+config/local_characters/
 screenshots/

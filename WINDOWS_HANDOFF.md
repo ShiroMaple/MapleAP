@@ -1,4 +1,6 @@
-# MapleAP V0.19.1 · Windows 构建与交接
+# MapleAP V0.19.2 · Windows 构建与交接
+
+V0.19.2 加入 MSCW 人物形象采集和预览布局修复。个人记录保存在可写目录 `config/local_characters/`，发布包不能带入该目录、截图、用户设置或日志。在旧版本旁新建解压目录，先检查干净包，再按需复制个人记录。
 
 Windows 分支 `codex/windows-v0191` 从界面版 UI1 的 `d28079e` 继续开发，已合入 `codex/cn-patrol-v0191` 的 `5228fb04a60a9146cb7078651dc796f8fa632a0b`。本地对应提交为 `9d3849a`，请勿重复应用。原始巡航协议和验收目标保留在 [Windows 巡航对接说明](WINDOWS_PATROL_V0191.md)。开发前阅读 [AGENTS.md](AGENTS.md) 和 [rules.md](rules.md)。
 
@@ -26,7 +28,7 @@ $py = ".\.venv\Scripts\python.exe"
 & $py tools/build_msap.py --verify-only
 ```
 
-发布 `release/MapleAP-v0.19.1-Windows-x64.zip` 即可。解压到新目录后，双击 `Open-Classic-CN.cmd` 打开国服控制台。保留旧版本和个人设置以便回退。
+发布 `release/MapleAP-v0.19.2-Windows-x64.zip` 即可。解压到新目录后，双击 `Open-Classic-CN.cmd` 打开国服控制台。保留旧版本和个人设置以便回退。
 
 - `tools/_windows_bundle.py` 从源码单独导出素材到临时目录，只收入已验证的程序、三份启动脚本、三份说明和素材清单列出的文件。完成逐项校验后才替换同版本 ZIP。不会遍历已安装的客户端目录或收集个人设置。
 - `--verify-only` 校验程序与 ZIP。维护单个程序时可追加 `--exe-only`。仅更新素材或文档时可用 `--bundle-only` 复用现有的同版本程序。
@@ -50,7 +52,7 @@ $env:QT_QPA_PLATFORM = "offscreen"
 & $py -m pytest -q tests/test_classic_session_v19.py tests/test_classic_panel_v19.py tests/test_classic_combat.py tests/test_image_io.py tests/test_i18n.py tests/test_gui.py
 & $py -m pytest -q tests/test_classic_hold_v191.py tests/test_classic_lease_replay.py tests/test_classic_console_v191.py tests/test_windows_bundle.py
 & $py -m pytest -q tests/test_patrol_appearance.py tests/test_patrol_window.py tests/test_patrol_transport.py tests/test_patrol_panel_redesign.py tests/test_msvc_runtime.py tests/test_windows_package.py
-$name = "MapleAP-v0.19.1-Windows-x64"
+$name = "MapleAP-v0.19.2-Windows-x64"
 $checkDir = Join-Path $env:TEMP ([guid]::NewGuid().ToString())
 Expand-Archive -LiteralPath ".\release\$name.zip" -DestinationPath $checkDir
 $portable = Join-Path $checkDir $name

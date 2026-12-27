@@ -1,8 +1,10 @@
 # 🍁 MSAP (MapleStoryAutoPilot)
 
-## V0.19.1 Windows 工作台与国服单平台巡航
+## V0.19.2 Windows 工作台与 MSCW 人物形象采集
 
-完整解压 `release/MapleAP-v0.19.1-Windows-x64.zip`，双击 `Open-Classic-CN.cmd`，程序与素材已经配套。国服默认只读。点击「自动模式」或按 F8 均遵循已选权限，执行前需要确认。运行中点「手动接管」或按 F8 结束本轮，F12 全局停机。见[使用与复测](V019_INTEGRATION.md)和[Windows 构建](WINDOWS_HANDOFF.md)。
+MSCW 用户请在解压目录双击 `Open-MSCW-Classic.cmd` 或 `Open-MSCW-Modern.cmd`。开启预览时画面会适应剩余空间。首次使用新角色或更换装扮后，请用顶部的「采集形象」核对脚下名牌和三张朝向。名牌核对后可手动接管。完整采集后再试自动模式。个人样本只存于本机，详细步骤见[使用说明](V019_INTEGRATION.md)。
+
+完整解压 `release/MapleAP-v0.19.2-Windows-x64.zip`，双击 `Open-Classic-CN.cmd`，程序与素材已经配套。国服默认只读。点击「自动模式」或按 F8 均遵循已选权限，执行前需要确认。运行中点「手动接管」或按 F8 结束本轮，F12 全局停机。见[使用与复测](V019_INTEGRATION.md)和[Windows 构建](WINDOWS_HANDOFF.md)。
 
 工作台默认跟随系统切换枫林与月影，在「外观」中可选择像素手册或贴边助手。国服会在旧方向指令到期时松键，拿到新画面后重新判断。详见[国服对接说明](WINDOWS_PATROL_V0191.md)。
 

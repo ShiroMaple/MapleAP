@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from math import isfinite
 from pathlib import Path
 from typing import Any
@@ -12,6 +12,7 @@ import weakref
 import yaml
 
 from src.core.config import config
+from src.core.player_samples import read_portrait
 from src.core.game_profiles import calibration_id
 from src.core.event_bus import event_bus
 from src.core.i18n import LanguageChangedEvent, tr
@@ -265,6 +266,7 @@ class PatrolPanel(QFrame):
             self.retranslate_ui()
             return
         self._spec: ProfilePatrolSpec = load_profile_spec(profile)
+        self.preset_characters = {j.job: j.character for j in self._spec.jobs if not j.error}
         self._predict_attacks = True
         self._one_shot = False
 
@@ -348,6 +350,7 @@ class PatrolPanel(QFrame):
         run_layout.setContentsMargins(3, 3, 3, 3)
         run_layout.setSpacing(4)
         self.run_mode_box.setMinimumHeight(36)
+        self.run_mode_box.setSizePolicy(QtWidgets.QSizePolicy.Policy.Preferred, QtWidgets.QSizePolicy.Policy.Fixed)
 
         self.radio_read_only = QRadioButton()
         self.radio_read_only.setObjectName("radioReadOnly")
@@ -773,6 +776,63 @@ class PatrolPanel(QFrame):
             return ""
         state = self._key_state[job.job]
         return state.pet_food_key or job.capabilities.pet_food_key
+
+    def _reset_job(self, job):
+        self._before_stationary.pop(job.job, None)
+        self._key_errors.pop(job.job, None)
+        meta = self._key_meta[job.job]
+        primary = meta.primary_opt
+        self._key_state[job.job] = _JobKeyState(
+            logical_key=primary.key if primary is not None else job.default_attack_key,
+            pet_food_enabled=bool(job.capabilities.has_pet_food and job.capabilities.pet_food_key),
+        )
+        self._supply_by_job[job.job] = (_DEFAULT_HP_PCT, _DEFAULT_MP_PCT)
+        self._by_job[job.job] = {
+            "stationary": {"loot": False, "return": False},
+            "same": {"platform_atlas": ""},
+            "paired": {},
+            "auto": {},
+        }
+        if job.job in self._job_widgets:
+            jw = self._job_widgets[job.job]
+            jw.spin_reach.setValue(job.default_reach_x)
+            for cb in jw.buff_checks.values():
+                cb.setChecked(True)
+
+    def bind_character(self, identity, preferences=None) -> bool:
+        """Keep the original job preset. Bind only a verified, same-profile character."""
+        if self._session_locked or not identity.matched or identity.job not in self.preset_characters:
+            return False
+        job = self._spec.find_job(identity.job)
+        if identity.character != self.preset_characters[identity.job]:
+            try:
+                portrait = read_portrait(calibration_id(self._profile), identity.character)
+                if ((portrait.album.job, portrait.album.name) != (identity.job, identity.name)
+                        or portrait.complete != identity.poses_ready):
+                    return False
+                for role in portrait.hashes:
+                    portrait.path(role)
+            except (OSError, ValueError):
+                return False
+        if job.character != identity.character:
+            if preferences and not preferences.flush():
+                return False
+            updated = replace(job, character=identity.character)
+            self._spec = replace(self._spec, jobs=tuple(
+                updated if j.job == job.job else j for j in self._spec.jobs))
+            # Reset exactly one character. Do not carry a previous avatar's
+            # triggers, supplies or saved map into the new identity.
+            prev_sync, self._syncing = self._syncing, True
+            try:
+                self._reset_job(updated)
+                if self._active_job() == updated:
+                    self._env_state = self._by_job[job.job]
+            finally:
+                self._syncing = prev_sync
+            if preferences:
+                preferences.restore()
+            self._on_job_tab_changed(self.job_tabs.currentIndex())
+        return self.select_job(identity.job)
 
     def select_job(self, job_id: str) -> bool:
         """Select a configured, unlocked job by ID; return True if switched or already active."""
@@ -1511,9 +1571,12 @@ class PatrolPanel(QFrame):
                 if active_job.calibration_status == "verified"
                 else ("badge_warn" if active_job.calibration_status == "provisional" else "badge_err")
             )
-            self._set_label_role(self.lbl_char, role)
             identity = self._display_identity
             name = identity.name if identity and identity.character == active_job.character else ""
+            if identity and identity.name and not identity.character and identity.job == active_job.job:
+                name = tr("patrol_ui.sample_pending")
+                role = "badge_warn"
+            self._set_label_role(self.lbl_char, role)
             self.lbl_char.setText(f"{tr('patrol_panel.character_label')} · {name or tr('patrol_controls.await_identity')}")
             self.lbl_char.setToolTip(active_job.character)
             self.lbl_stop_line.setText(
@@ -2348,24 +2411,7 @@ class PatrolPanel(QFrame):
                 self.env_tabs.setCurrentIndex(self._env_order.index("same"))
 
             for job in self._spec.jobs:
-                meta = self._key_meta[job.job]
-                primary = meta.primary_opt
-                self._key_state[job.job] = _JobKeyState(
-                    logical_key=primary.key if primary is not None else job.default_attack_key,
-                    pet_food_enabled=bool(job.capabilities.has_pet_food and job.capabilities.pet_food_key),
-                )
-                self._supply_by_job[job.job] = (_DEFAULT_HP_PCT, _DEFAULT_MP_PCT)
-                self._by_job[job.job] = {
-                    "stationary": {"loot": False, "return": False},
-                    "same": {"platform_atlas": ""},
-                    "paired": {},
-                    "auto": {},
-                }
-                if job.job in self._job_widgets:
-                    jw = self._job_widgets[job.job]
-                    jw.spin_reach.setValue(job.default_reach_x)
-                    for cb in jw.buff_checks.values():
-                        cb.setChecked(True)
+                self._reset_job(job)
 
             active_job = self._active_job()
             if active_job is not None and active_job.job in self._by_job:

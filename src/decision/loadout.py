@@ -7,6 +7,7 @@ import re
 import random
 
 from src.core.paths import asset_path
+from src.core.player_samples import local_id, read_portrait
 import cv2
 import yaml
 
@@ -38,8 +39,53 @@ def _read(path, name):
     return data
 
 
+def profile_templates(name):
+    return asset_path("assets/templates/profiles", project_root=ROOT) / _id(name)
+
+
 def avatar_dir(name, character):
-    return asset_path("assets/templates/profiles", project_root=ROOT) / _id(name) / "characters" / _id(character)
+    if local_id(character):
+        return read_portrait(_id(name), character).directory
+    return profile_templates(name) / "characters" / _id(character)
+
+
+def _personal_avatar(profile, character, job, defaults, base):
+    # Only the static, profile-authorized job preset can provide skill and
+    # binding data. Local manifests provide measured identity/pose pixels only.
+    name = profile["profile_name"]
+    portrait = read_portrait(name, character)
+    actual = portrait.album.job
+    calibration = profile.get("vision", {}).get("player_identity", {}).get("local_calibration", {})
+    if (actual not in calibration.get("jobs", ()) or (job is not None and job != actual)):
+        raise ValueError("Local character/job mismatch")
+    preset = _id(defaults["default_characters"].get(actual))
+    data = _read(base / "characters" / f"{preset}.yaml", name)
+    if data.get("character") != preset or data.get("job") != actual:
+        raise ValueError("Wrong character preset")
+    data.update(character=character, pose_region=calibration["search_box"],
+                poses_ready=portrait.complete, sample_revision=portrait.directory.name)
+    # Never use an old avatar's partial head, face or pose to authorize an action.
+    for key in ("head_recovery", "face_crop", "pose_front_fraction", "plate_side"):
+        data.pop(key, None)
+    head = calibration.get("head_anchor", {})
+    if portrait.complete and actual in head.get("jobs", ()):
+        # The personal crops and the preset have different origins. Derive
+        # this one from the recorded pose boxes in the same calibration.
+        boxes = calibration["pose_boxes"]
+        x, y, right, bottom = boxes["left"]
+        l, t, r, b = head["crop"]
+        if (boxes["left"] != boxes["right"] or not (0 <= l < r <= right-x and 0 <= t < b <= bottom-y)
+                or not (0 < head["score"] <= 1 and 0 < head["margin"] <= 1)):
+            raise ValueError("Invalid personal head search area")
+        data["head_recovery"] = dict(crop=head["crop"], origin=[x+l, y+t], score=head["score"],
+                                     margin=head["margin"], anchor_only=True)
+    if data.get("pet_food"):
+        shared = profile["vision"].get("pet_food", {}).get("template")
+        if shared:
+            data["pet_food"]["template"] = shared
+        else:
+            data.pop("pet_food")
+    return data, portrait
 
 
 def _number(value):
@@ -337,12 +383,17 @@ def resolve(profile, job=None, character=None, *, execute=False, attack_key=None
         character = defaults["default_characters"].get(job)
         if not character:
             raise ValueError(f"No default character for job {job}")
-    avatar = layout_avatar(profile, _read(base / "characters" / f"{_id(character)}.yaml", name))
+    portrait = None
+    if local_id(character):
+        data, portrait = _personal_avatar(profile, character, job, defaults, base)
+    else:
+        data = _read(base / "characters" / f"{_id(character)}.yaml", name)
+    avatar = layout_avatar(profile, data)
     job = _id(job if job is not None else avatar.get("job"))
     skill = _read(base / "jobs" / f"{job}.yaml", name)
     if avatar.get("character") != character or avatar.get("job") != job or skill.get("job") != job:
         raise ValueError(f"Character/job mismatch: {character} / {job}")
-    root = avatar_dir(name, character)
+    root = portrait.directory if portrait else avatar_dir(name, character)
     if any(item.get("status") not in ("verified", "provisional") for item in (avatar, skill)):
         raise ValueError(f"{job}/{character} 尚未校准，请填写 {base}/jobs/{job}.yaml、"
                          f"{base}/characters/{character}.yaml 及 {root} 中的名牌和朝向模板")
@@ -482,8 +533,9 @@ def resolve(profile, job=None, character=None, *, execute=False, attack_key=None
     if hide is not None:
         _validate_exit_hide_icon(result, name)
     hashes = {}
-    for role in ("plate", "left", "right", "back"):
-        path = root / f"{role}.png"
+    roles = ("plate", "left", "right", "back") if not portrait or portrait.complete else ("plate",)
+    for role in roles:
+        path = portrait.path(role) if portrait else root / f"{role}.png"
         img = read_image(path, cv2.IMREAD_GRAYSCALE) if path.is_file() else None
         if img is None or not img.std():
             raise ValueError(f"Missing or invalid character template: {path}")
@@ -497,6 +549,11 @@ def resolve(profile, job=None, character=None, *, execute=False, attack_key=None
             if (not isinstance(rect, list) or len(rect) != 4 or not all(type(x) is int for x in rect)
                     or rect[2]-rect[0] < w or rect[3]-rect[1] < h):
                 raise ValueError(f"Invalid {key} for {role}")
+        if portrait and role in ("left", "right") and "head_recovery" in avatar:
+            l, t, r, b = avatar["head_recovery"]["crop"]
+            if not img[t:b, l:r].std():
+                # A uniform cap gives no useful cue. Keep nameplate tracking.
+                avatar.pop("head_recovery")
         if role == "back" and (type(avatar.get("back_visible_rows")) is not int
                                or not 0 < avatar["back_visible_rows"] <= h):
             raise ValueError("Invalid back_visible_rows")

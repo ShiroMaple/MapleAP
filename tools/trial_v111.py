@@ -275,6 +275,8 @@ def run(args, *, variant=None, stationary_variant=None, integrated=False, observ
         profile = resolve(profile, args.job, args.character, execute=args.execute,
                           attack_key=getattr(args, "attack_key", None))
         loadout = profile["loadout"]
+        if not loadout["character"].get("poses_ready", True):
+            raise ValueError("自动巡航缺少人物朝向，请在控制台的「采集人物形象」中补齐左、右和背面。")
         if integrated:
             if not (args.check_loadout and loadout.get("mode_status") == "blocked"):
                 profile = apply_runtime_bindings(profile, **binding_overrides)

@@ -26,6 +26,7 @@ class DesktopTools:
         self._offline = False
         self._offline_path = None
         self._manager = None
+        self._sampling = False
         self._read_error = self._asset_error = ""
         self._asset_id = None
         self._prefs = None
@@ -43,20 +44,26 @@ class DesktopTools:
         self.layout_box.activated.connect(self._switch_layout)
         self.templates = W.QPushButton()
         self.templates.clicked.connect(self.open_manager)
+        self.sample_player = W.QPushButton()
+        self.sample_player.clicked.connect(self.open_samples)
+        self.sample_player.setVisible(not self._cn)
         self.tools = W.QPushButton()
         self.menu = W.QMenu(self.tools)
         self.tools.setMenu(self.menu)
         self.actions_menu = {}
         for name, handler in (("checks", self.show_checks), ("offline_open", self.open_image),
-                              ("offline_save", self.save_frame), ("draft", self.edit_draft),
+                              ("offline_save", self.save_frame), ("sample_player", self.open_samples),
+                              ("draft", self.edit_draft),
                               ("reset_ui", self.restore_settings)):
+            if name == "sample_player" and self._cn:
+                continue
             if name == "reset_ui":
                 self.menu.addSeparator()
             action = self.menu.addAction(label(name))
             action.triggered.connect(handler)
             self.actions_menu[name] = action
         self.menu.aboutToShow.connect(self._menu_state)
-        for btn in (self.templates, self.tools, self.profile_box, self.layout_box):
+        for btn in (self.templates, self.sample_player, self.tools, self.profile_box, self.layout_box):
             if btn is self.profile_box:
                 bar.addStretch(1)
             btn.setMinimumHeight(34)
@@ -72,6 +79,8 @@ class DesktopTools:
 
     def _menu_state(self):
         idle = self.profile_box.isEnabled()
+        if not self._cn:
+            self.actions_menu["sample_player"].setEnabled(self.sample_player.isEnabled())
         for key, enabled in (("offline_save", self._picture is not None),
                              ("offline_open", idle and not self._monitor),
                              ("draft", idle and bool(self._identity and self._identity.job
@@ -84,9 +93,53 @@ class DesktopTools:
         self.profile_box.setToolTip(label("client_game"))
         self.layout_box.setToolTip(label("layout_mode"))
         self.templates.setText(label("manager"))
+        self.sample_player.setText(label("sample_short"))
+        self.sample_player.setToolTip(label("sample_player"))
         self.tools.setText(label("tools"))
         for key, action in self.actions_menu.items():
             action.setText(label(key))
+
+    def _sample_frame(self):
+        """Read the original idle preview, never the resized widget or a worker overlay."""
+        if (self._picture_from_worker or self._locked or self._closing
+                or not (self._monitor or self._offline) or self._picture is None):
+            return None
+        import numpy as np
+        image = self._picture.toImage().convertToFormat(QImage.Format.Format_BGR888)
+        data = image.constBits()
+        if hasattr(data, "setsize"):
+            data.setsize(image.sizeInBytes())
+        pixels = np.frombuffer(data, dtype=np.uint8).reshape(image.height(), image.bytesPerLine())
+        return pixels[:, :image.width() * 3].reshape(image.height(), image.width(), 3).copy()
+
+    def open_samples(self):
+        if self._cn or not self.sample_player.isEnabled() or self._manager or self._sampling:
+            return
+        from src.gui.player_samples import PlayerSampleDialog
+        self._sampling = True
+        if self._entry:
+            self._entry.cancel()
+        self._preview_scanning = False
+        try:
+            dialog = PlayerSampleDialog(self, config.profile_data(self.profile),
+                                        self.panel.preset_characters, self._sample_frame, self.appearance.theme,
+                                        character=self._identity.character if self._identity else None)
+            saved = dialog.exec()
+            dialog.deleteLater()
+        finally:
+            self._sampling = False
+            self._preview_scan_due = 0.
+        if saved and not self._closing and not self._locked:
+            self._log(label("sample_saved"))
+            self._problem = self.reason = ""
+            self.state = "ready"
+            if not self._offline:
+                self._identity = self._target = None
+                self.panel.set_identity(None)
+            self._sync()
+            # Imported samples never grant permission. Only a new scan can bind.
+            if self._entry and not self._offline and not self._monitor:
+                self._initial_identity()
 
     def open_manager(self):
         if not self.profile_box.isEnabled():
@@ -210,6 +263,8 @@ class DesktopTools:
             self._entry.cancel()
         self._preview_scanning = False
         self._identity = identify_player(image, profile, ())
+        if not self._cn:
+            self.panel.set_identity(None)
         self._offline = True
         self._offline_path = str(Path(path).resolve())
         if self._cn:

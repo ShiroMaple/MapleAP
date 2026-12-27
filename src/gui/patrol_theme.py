@@ -135,6 +135,19 @@ def symbol(name: str, color: str) -> QtGui.QIcon:
         for y in (12, 16):
             painter.drawLine(2, y, 12, y + 5)
             painter.drawLine(12, y + 5, 22, y)
+    elif name == "camera":
+        path = QtGui.QPainterPath(QtCore.QPointF(4, 7))
+        for x, y in ((7, 7), (9, 4), (15, 4), (17, 7), (20, 7)):
+            path.lineTo(x, y)
+        path.quadTo(22, 7, 22, 9)
+        path.lineTo(22, 18)
+        path.quadTo(22, 20, 20, 20)
+        path.lineTo(4, 20)
+        path.quadTo(2, 20, 2, 18)
+        path.lineTo(2, 9)
+        path.quadTo(2, 7, 4, 7)
+        painter.drawPath(path)
+        painter.drawEllipse(8, 9, 8, 8)
     elif name == "history":
         painter.drawArc(3, 3, 18, 18, 185 * 16, 320 * 16)
         painter.drawLine(3, 4, 3, 9)

@@ -43,20 +43,7 @@ def test_strategy_reaches_policy_record_and_fingerprint(trial_cli, monkeypatch, 
         policies.append(getattr(loop.pipeline, "floor_strategy", None))
     monkeypatch.setattr(runner.SceneLoop, "run", record)
 
-    old = trial_cli("old", baseline=True)
-    auto = trial_cli("auto")
-    same = trial_cli("same", "--floor-strategy", "same")
-    assert old["seconds"] == 120 and auto["seconds"] == same["seconds"] == 180
-    assert policies == [None, "auto", "same"]
-    assert "floor_strategy" not in old and old["version"] == "0.13.2"
-    assert auto["version"] == trial_cli.version and auto["floor_strategy"] == "auto"
-    assert same["floor_strategy"] == "same"
-    assert (auto["job"], auto["character"], auto["skill"]) == ("magician", "shiftgolf", "Magic Claw")
-    assert "job" not in old and "character" not in old
-    for key in ("settings_sha256", "base_sha256"):
-        assert len({old[key], auto[key], same[key]}) == 3
-
-    # Use the same simulated capture loop with the real Assassin loadout.
+    # Both magician and assassin resolve patrol settings, so simulate the map for both.
     import numpy as np
     from src.decision import patrol_bounds as pb
     from tools import patrol_bounds_editor
@@ -69,6 +56,23 @@ def test_strategy_reaches_policy_record_and_fingerprint(trial_cli, monkeypatch, 
         return b
     editor = Mock(side_effect=edit)
     monkeypatch.setattr(patrol_bounds_editor, "edit_bounds", editor)
+
+    old = trial_cli("old", baseline=True)
+    auto = trial_cli("auto")
+    same = trial_cli("same", "--floor-strategy", "same")
+    assert old["seconds"] == 120 and auto["seconds"] == same["seconds"] == 180
+    assert policies == [None, "auto", "same"]
+    assert same["patrol_bounds"]["edited"] and editor.call_count == 1
+    assert "floor_strategy" not in old and old["version"] == "0.13.2"
+    assert auto["version"] == trial_cli.version and auto["floor_strategy"] == "auto"
+    assert same["floor_strategy"] == "same"
+    assert (auto["job"], auto["character"], auto["skill"]) == ("magician", "shiftgolf", "Magic Claw")
+    assert "job" not in old and "character" not in old
+    for key in ("settings_sha256", "base_sha256"):
+        assert len({old[key], auto[key], same[key]}) == 3
+
+    # The same map now has a magician mark. The assassin must still create its own.
+    editor.reset_mock()
     def check_binding(loop, frames):
         assert loop.pipeline.patrol_bounds.platform_left == 30.
         assert loop.pipeline.patrol_bounds.left == 42.5

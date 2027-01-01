@@ -363,8 +363,24 @@ def test_worker_rejects_execute_flag_before_capture_or_config():
 # ---- loadout, unsupported jobs, and read-only isolation ----
 
 def test_unsupported_job_and_missing_paired_capability_rejected(monkeypatch):
+    from src.decision import loadout as loadout_mod
+    real_resolve = loadout_mod.resolve
+
+    def _missing_capability(profile, job=None, character=None, *, execute=False, **kwargs):
+        assert execute is False
+        res = real_resolve(profile, job, character, execute=False, **kwargs)
+        skill = res["loadout"]["job"]
+        if job == "magician":
+            # Magicians inherit movement settings. Simulate an unsupported job after resolution.
+            assert skill["patrol_bounds"]["enabled"]
+            skill.pop("patrol_bounds")
+        else:
+            skill["patrol_bounds"].pop("paired_knot_score")
+        return res
+
     obs = _FakeObserver()
-    # Real magician job has no patrol_bounds configuration.
+    monkeypatch.setattr(loadout_mod, "resolve", _missing_capability)
+    monkeypatch.setattr(pa, "_capture_once", lambda *a, **kw: pytest.fail("Unexpected screen capture"))
     with pytest.raises(ValueError, match="未开放巡航范围标注"):
         pa.annotate(
             ["--profile", "mscw_classic", "--job", "magician", "--character", "shiftgolf", "--floor-strategy", "same"],
@@ -372,16 +388,6 @@ def test_unsupported_job_and_missing_paired_capability_rejected(monkeypatch):
         )
     assert obs.events == []
 
-    from src.decision import loadout as loadout_mod
-    real_resolve = loadout_mod.resolve
-
-    def _no_paired(profile, job=None, character=None, *, execute=False, **kwargs):
-        assert execute is False
-        res = real_resolve(profile, job, character, execute=False, **kwargs)
-        res["loadout"]["job"]["patrol_bounds"].pop("paired_knot_score", None)
-        return res
-
-    monkeypatch.setattr(loadout_mod, "resolve", _no_paired)
     with pytest.raises(ValueError, match="双层巡航"):
         pa.annotate(VALID_PAIRED_ARGS, observer=obs)
     assert obs.events == []

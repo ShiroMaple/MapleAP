@@ -112,6 +112,7 @@ def _integrated_terrain(minimap):
             self.position_fusion = MscwPosition(_profile(), False)
             self._player_evidence = Mock()
             self.floor_strategy = "same"
+            self.combat_mode = "target"
 
     return Integrated(), reader
 

@@ -131,6 +131,8 @@ def test_safe_stop_reasons_press_once_and_record(reason):
 
 
 def test_uses_real_macos_input_wrapper_with_ansi_main_keyboard_4(monkeypatch):
+    if sys.platform != "darwin":
+        monkeypatch.setitem(sys.modules, "Quartz", SimpleNamespace())
     from src.input import macos
 
     kb = Mock(spec=["press", "release"])
@@ -347,6 +349,11 @@ def test_key_up_guaranteed_when_interrupted_or_sleep_fails():
 
 @pytest.mark.parametrize("integrated", [False, True])
 def test_trial_v111_run_wires_exit_hide_for_assassin_only(monkeypatch, tmp_path, integrated):
+    # The mocked screen and keyboard below are both macOS adapters. Never let
+    # a Windows test host select its real capture or input implementation.
+    if sys.platform == "darwin":
+        import pynput.keyboard
+    monkeypatch.setattr("tools.patrol_platform.is_windows", lambda: False)
     monkeypatch.setattr(runner.config, "_config", deepcopy(runner.config._config))
     monkeypatch.setattr(runner.config, "user_path", runner.config.user_path)
 
@@ -455,6 +462,33 @@ def test_trial_v111_run_wires_exit_hide_for_assassin_only(monkeypatch, tmp_path,
     hide_spy.assert_not_called()
     assert kb.mock_calls == []
 
+    if integrated:
+        # Low HP must never fall through to the ordinary assassin exit.
+        def health_stop(loop, _frames):
+            loop.executor.halt("health")
+            loop.stop_timing = dict(status="health_low", frame=1, hp=10)
+            loop.incidents["incident"] = (dict(stop="health", frame=1, time=runner.monotonic()), cap.grab_frame())
+
+        from src.decision import health_exit
+        monkeypatch.setattr(runner.SceneLoop, "run", health_stop)
+        monkeypatch.setattr(runner, "ProfileWarningStrategy",
+                            lambda _: Mock(detect=Mock(return_value=(False, 0.0)), timeout=2.,
+                                           _pending=None, waiting=False))
+        monkeypatch.setattr(health_exit, "identify_player", lambda f, p, players: SimpleNamespace(
+            matched=True, job=players[0][0], character=players[0][1]))
+        monkeypatch.setattr(trial_v14.PriorityPlatform, "read_vitals", lambda *_: (10., 80.))
+        stopped = invoke("hp_stop", "--execute", "--job", "assassin", "--character", "assassin_main",
+                         "--attack-key", "jump+a", "--hp-stop-pct", "10")
+        assert stopped["health_exit"]["reason"] == "stop_only"
+        assert "exit_hide" not in stopped and not kb.mock_calls
+        town = invoke("hp_town", "--execute", "--hp-stop-pct", "10",
+                      "--hp-stop-action", "town", "--town-key", "9")
+        assert town["health_exit"]["action"] == "town"
+        assert town["health_exit"]["pressed"] and not town["health_exit"]["confirmed"]
+        assert [c[0] for c in kb.mock_calls] == ["press", "release"]
+        assert "exit_hide" not in town and hide_spy.call_count == 0
+
+
 @pytest.mark.parametrize("reason", ["expired", "stale_result"])
 def test_stale_decision_never_authorizes_hide_without_fresh_checks(reason):
     cap = _make_cap()
@@ -490,6 +524,151 @@ def test_low_health_one_potion_then_recheck_no_repeat():
     result, keys, *_ = _run(executor=ex, buff=buff, read_hp=Mock(side_effect=[15, None]))
     assert result["reason"] == "health_unreadable"
     assert keys.mock_calls == [call.key_down("shift"), call.key_up("shift")]
+
+
+@pytest.fixture
+def emergency(monkeypatch):
+    from src.decision import health_exit
+
+    base = yaml.safe_load((ROOT / "config/profiles/mscw.yaml").read_text())
+    profile = loadout.resolve(base, "assassin", "assassin_main", execute=True, attack_key="jump+a")
+    clock = FakeClock()
+    identity = Mock(return_value=SimpleNamespace(matched=True, job="assassin", character="assassin_main"))
+    monkeypatch.setattr(health_exit, "identify_player", identity)
+    args = SimpleNamespace(execute=True, hp_stop_pct=10, hp_stop_action="town", town_key="9")
+    cap = _make_cap()
+    keys = Mock(_held_keys=set(), _input_blocker=None)
+    warning = Mock(detect=Mock(return_value=(False, 0.)), _pending=None, waiting=False)
+    actor = _make_executor(reason="health", hp_min=10)
+    actor.supply_keys = dict(potion_hp="shift")
+    defaults = dict(profile=profile, args=args, executor=actor, keys=keys,
+                    guard=lambda: None, cap=cap, window=1, warning=warning, read_hp=lambda f: 10.,
+                    clock=clock, sleeper=clock.sleep, trigger_hp=10.)
+    return SimpleNamespace(**defaults, identity=identity, run=lambda **kwargs: health_exit.run_health_exit(
+        **{**defaults, **kwargs}))
+
+
+@pytest.mark.parametrize("value", [None, 0, -1, 101, 11, float("nan"), float("inf"), False])
+def test_health_exit_requires_two_real_low_readings(emergency, value):
+    a = emergency
+    assert not a.run(trigger_hp=value)["attempted"]
+    assert not a.cap.grab_frame.called
+    assert not a.run(read_hp=lambda f: value)["attempted"]
+    assert not a.keys.mock_calls
+
+
+@pytest.mark.parametrize("reason", ["global_stop", "focus", "human_required", "expired", "stale_result",
+                                    "manual", "appearance_alert", "stalled"])
+def test_health_exit_never_handles_other_stop_reasons(emergency, reason):
+    a = emergency
+    a.executor.reason = reason
+    assert not a.run()["attempted"] and not a.keys.mock_calls
+
+
+def test_health_exit_scroll_only_after_identity_and_freshness(emergency):
+    a = emergency
+    a.identity.return_value.character = "someone_else"
+    assert a.run()["reason"] == "identity_mismatch"
+    a.identity.return_value.character = "assassin_main"
+    a.identity.side_effect = lambda *args: (a.clock.sleep(2.), a.identity.return_value)[1]
+    assert a.run()["reason"] == "stale_frame"
+    a.identity.side_effect = None
+    assert a.run(guard=lambda: "global_stop")["reason"] == "guard:global_stop"
+    assert not a.keys.mock_calls
+    result = a.run()
+    assert result["pressed"] and result["reason"] == "sent" and not result["confirmed"]
+    assert a.keys.mock_calls == [call.key_down("9"), call.key_up("9")]
+
+
+def test_health_exit_scroll_uses_canonical_client_default_and_rejects_capture(emergency):
+    a = emergency
+    assert a.profile["patrol_desktop"]["town_key"] == "="
+    a.args.town_key = "F7"
+    assert a.run()["reason"] == "invalid_exit" and not a.keys.mock_calls
+    a.args.town_key = "equals"
+    assert a.run()["pressed"]
+    assert a.keys.mock_calls == [call.key_down("="), call.key_up("=")]
+
+
+def test_health_exit_scroll_uses_macos_ansi_equals(emergency, monkeypatch):
+    if sys.platform != "darwin":
+        monkeypatch.setitem(sys.modules, "Quartz", SimpleNamespace())
+    from src.input import macos
+
+    kb = Mock(spec=["press", "release"])
+    monkeypatch.setattr(macos, "Controller", lambda: kb)
+    controller = macos.MacOSInput()
+    emergency.args.town_key = emergency.profile["patrol_desktop"]["town_key"]
+    result = emergency.run(keys=controller)
+    expected = macos.KeyCode.from_vk(0x18)
+    assert result["pressed"] and not controller._held_keys
+    assert kb.mock_calls == [call.press(expected), call.release(expected)]
+
+
+def test_health_exit_pending_warning_and_rejected_input(emergency):
+    from concurrent.futures import Future
+    a = emergency
+    a.warning._pending = Future()
+    assert a.run()["reason"] == "warning_pending"
+    a.warning._pending.set_result((True, .95))
+    assert a.run()["reason"] == "lie_detector"
+    a.warning._pending = None
+    a.warning.detect.return_value = (True, .98)
+    assert a.run()["reason"] == "lie_detector"
+    a.warning.detect.return_value = (False, 0.)
+    assert a.run(appearance=SimpleNamespace(hit=True))["reason"] == "appearance_alert"
+    a.args.town_key = "shift"
+    assert a.run()["reason"] == "invalid_exit"
+    a.args.town_key = "9"
+    a.args.execute = False
+    assert a.run()["reason"] == "read_only"
+    assert not a.keys.mock_calls
+    a.args.execute = True
+
+    class Refuse:
+        def try_key_down(self, key):
+            return False
+
+    result = a.run(keys=Refuse())
+    assert result["reason"] == "input_rejected" and not result["pressed"]
+
+
+def test_health_exit_stealth_uses_single_toggle_no_implicit_potion(emergency):
+    a = emergency
+    a.args.hp_stop_action, a.args.town_key = "hide", None
+    buff = Mock(verify_sec=.2)
+    buff.active.side_effect = [True, None, False, True]
+    assert a.run(buff=buff)["reason"] == "already_hidden"
+    assert a.run(buff=buff)["reason"] == "icon_uncertain"
+    assert not a.keys.mock_calls
+    result = a.run(buff=buff)
+    assert result["pressed"] and result["confirmed"]
+    key = a.profile["keybindings"]["exit_hide"]["key"]
+    assert a.keys.mock_calls == [call.key_down(key), call.key_up(key)]
+
+
+@pytest.mark.parametrize("reason", ["stale_result", "expired", "stale_capture", "capture_gap", "stalled", "global_stop"])
+def test_integrated_timing_failures_never_start_old_exit_stealth(reason):
+    keys = Mock()
+    cap = _make_cap()
+    result = exit_hide.run_exit_hide(CFG, execute=True, executor=_make_executor(reason), keys=keys,
+                                     guard=lambda: None, cap=cap, window=1, warning=Mock(),
+                                     read_hp=lambda _: 90., rows=(), buff=Mock(), integrated=True)
+    assert result["reason"] == f"stop_reason:{reason}"
+    assert not keys.mock_calls and not cap.grab_frame.called
+
+
+def test_health_exit_stale_or_unmatched_capture_is_not_authority():
+    from src.decision.health_exit import automatic_trigger
+    details = dict(stop="health", frame=4, time=100.)
+    loop = SimpleNamespace(incidents={"incident": (details, None)},
+                           stop_timing=dict(status="health_low", frame=4, hp=9.),
+                           executor=SimpleNamespace(cfg=SimpleNamespace(grace=.2)))
+    assert automatic_trigger(loop, FakeClock(100.1)) == 9.
+    assert automatic_trigger(loop, FakeClock(100.3)) is None
+    assert automatic_trigger(loop, FakeClock(99.9)) is None
+    details["frame"] = 2
+    assert automatic_trigger(loop, FakeClock(100.1)) is None
 
 
 def test_buff_slots():

@@ -184,6 +184,172 @@ BASE = _make_base_scene()
 FLOOR = _draw_floor(BASE, y=574, left=0, right=416)
 
 
+def _attack_row(pos=(180, 584)):
+    return _row(pos, action="attack", reason="stationary_normal", eligible=True, side="right")
+
+
+def test_warning_startup_can_measure_but_never_move_or_rebase_after_knockback(monkeypatch):
+    anchors = _install_fake_anchor(monkeypatch)
+    pipe, _, keys, pos, *_ = _make_pipe(monkeypatch, stationary_return=True, stationary_loot=True)
+    pipe.warning.waiting = True
+    pipe.detect = Mock(side_effect=AssertionError("combat detection during startup"))
+    at = 1.
+    for _ in range(pipe.return_policy.origin_confirm_frames):
+        row = pipe.step(FLOOR, at, clock=lambda: at)
+        assert (row["action"], row["reason"], row["side"]) == ("pause", "warning_startup", None)
+        at += 0.1
+    assert pipe.return_policy.origin == (20, 584)
+    pos[:] = [180, 584]
+    for _ in range(10):
+        row = pipe.step(FLOOR, at, clock=lambda: at)
+        assert row["action"] == "pause" and row["side"] is None
+        at += 0.1
+    assert anchors[0].check_calls == [] and not keys.mock_calls
+    assert pipe.return_policy.origin == (20, 584)
+    pipe.warning.waiting = False
+    pipe.detect = Mock(return_value=dict(direct=[], partial_candidates=[]))
+    anchors[0].response = ("ok", 160, (0, 416))
+    row = pipe.step(FLOOR, at, clock=lambda: at)
+    assert row["return_status"] == "settling" and not pipe.return_policy.active
+
+
+def test_priority_uses_verified_world_dx_and_keeps_the_original_anchor_on_live_edit(monkeypatch):
+    from src.decision.live_settings import LiveSettings
+
+    anchors = _install_fake_anchor(monkeypatch)
+    pipe, ex, keys, *_ = _make_pipe(monkeypatch, stationary_return=True)
+    home = pipe.return_policy
+    at = _init_origin(home, FLOOR)
+    anchor = anchors[0]
+    anchor.response = ("ok", 64, (0, 416))
+    for _ in range(4):
+        r = _attack_row()
+        pipe._stationary_movement(FLOOR, r, 99, at)
+        assert r["action"] == "attack" and r["return_status"] == "attack_priority"
+        assert r["return_attempts"] == 0 and r["return_priority_px"] == 64
+        assert r["return_observation"]["screen_dx"] == 160
+        at += 0.1
+    with pytest.raises(ValueError):
+        LiveSettings(50, 50, True, False, 421).apply(pipe, ex)
+    assert home.priority_px == 64
+    LiveSettings(50, 50, True, False, 63).apply(pipe, ex)
+    assert home.origin == (20, 584) and home.priority_px == 63
+    r = _attack_row()
+    pipe._stationary_movement(FLOOR, r, 99, at)
+    assert r["action"] == "wait" and r["reason"] == "stationary_return"
+    assert r["side"] == "left" and not r["eligible"]
+    ex.clock = lambda: at
+    ex.latest = r
+    assert ex.apply(r, at, 99) == "return_left"
+    assert keys.mock_calls == [call.key_down("left"), call.key_up("left")]
+    # An already active return does not release movement at the outer boundary.
+    anchor.response = ("ok", 40, (0, 416))
+    r = _attack_row()
+    pipe._stationary_movement(FLOOR, r, 99, at + 0.1)
+    assert r["reason"] == "stationary_return" and r["return_attempts"] == 1
+    anchor.response = ("ok", home.arrival_px, None)
+    r = _attack_row()
+    pipe._stationary_movement(FLOOR, r, 99, at + 0.2)
+    assert r["return_status"] == "returned" and r["action"] == "attack"
+    assert r["return_attempts"] == 0
+
+
+def test_priority_may_settle_but_cannot_override_uncertainty_or_supply(monkeypatch):
+    anchors = _install_fake_anchor(monkeypatch)
+    pipe, *_ = _make_pipe(monkeypatch, stationary_return=True)
+    home = pipe.return_policy
+    at = _init_origin(home, FLOOR)
+    anchor = anchors[0]
+    anchor.response = ("ok", 100, (0, 416))
+    row = _attack_row()
+    pipe._stationary_movement(FLOOR, row, 99, at)
+    assert row["reason"] == "stationary_return_settling"
+    assert row["side"] is None and row["action"] == "wait" and not home.active
+    for i, status in enumerate(("camera_uncertain", "minimap_lost", "layer_changed", "origin_disconnected")):
+        anchor.response = (status, 100, None)
+        row = _attack_row()
+        pipe._stationary_movement(FLOOR, row, 99, at + (i+1)*0.1)
+        assert row["return_status"] == status and row["action"] == "attack"
+        assert not home.active
+    anchor.response = ("ok", 100, (0, 416))
+    row = _attack_row()
+    row["supply"] = "potion_hp"
+    pipe._stationary_movement(FLOOR, row, 49, at + 0.5)
+    assert row["return_status"] == "supply_active" and row["return_attempts"] == 0
+    # Within the boundary no enemy is needed to trigger an idle return.
+    anchor.response = ("ok", 40, (0, 416))
+    row = _row((180, 584))
+    pipe._stationary_movement(FLOOR, row, 99, at + 0.6)
+    assert row["reason"] == "stationary_return" and row["side"] == "left"
+
+
+def test_camera_following_knockback_must_settle_in_world_space(monkeypatch):
+    anchors = _install_fake_anchor(monkeypatch)
+    ret = StationaryReturn(_profile(), persistent=True)
+    at = _init_origin(ret, FLOOR, pos=(210, 584))
+    anchor = anchors[0]
+    anchor.terrain = object()
+    anchor.check = Mock()
+    for offset in range(80, 160, 10):
+        anchor.check.return_value = ("ok", offset, (0, 416))
+        r = _attack_row((210, 584))
+        assert ret.step(FLOOR, r, 90, at) is None
+        assert r["return_status"] == "settling" and r["return_attempts"] == 0
+        at += 0.1
+    assert r["return_observation"]["world_step_px"] == 10
+    assert not r.get("return_hold_attack")  # a prolonged disturbance cannot starve combat forever
+    assert ret.step(FLOOR, _attack_row((210, 584)), 90, at) is None
+    assert ret.step(FLOOR, _attack_row((210, 584)), 90, at + 0.1) == "left"
+
+
+def test_scrolling_map_requires_matching_current_ground_and_connected_floor(monkeypatch):
+    home = StationaryReturn(_profile(), persistent=True)
+    # The horizontal scene translation exceeds the single-frame optical-flow
+    # budget. The minimap player stays centered as its terrain scrolls left.
+    frame = _draw_floor(BASE, y=574, left=200, right=1160)
+    origin = (710, 584)
+    at = _init_origin(home, frame, pos=origin)
+    anchor = home.anchor
+    anchor.sample = SimpleNamespace(xy=(110, 135))
+    anchor.reader = Mock()
+    anchor.reader.read.return_value = SimpleNamespace(xy=(110, 135))
+    anchor.reader.same_map.return_value = True
+    anchor.terrain = Mock()
+    anchor.terrain.align.return_value = dict(corrected_x=120, reason="ok", shift_x=-10)
+    shifted = _shift_frame(frame, -156, 14)
+    monkeypatch.setattr(home.camera, "inspect", _uncertain_camera(home.camera))
+    pos = (710, 598)
+    at = _settle_at(home, shifted, pos=pos, at=at)
+    row = _attack_row(pos)
+    assert home.step(shifted, row, 90, at) == "left"
+    assert row["return_dx"] == 156 and row["return_origin"] == origin
+    assert row["return_observation"]["ground_match"]["delta"] == [-156, 14]
+    assert row["minimap_terrain"]["shift_x"] == -10
+    # Texture votes never authorize crossing a gap or accepting an unrelated scene.
+    broken = shifted.copy()
+    broken[580:596, 580:665] = 0
+    row = _attack_row(pos)
+    assert home.step(broken, row, 90, at + 0.1) is None
+    assert row["return_status"] == "origin_disconnected"
+    row = _attack_row(pos)
+    assert home.step(np.zeros_like(frame), row, 90, at + 0.2) is None
+    assert row["return_status"] == "camera_uncertain"
+    assert "ground_failure" in row["return_observation"]["ground_match"]
+    anchor.terrain.align.return_value = dict(corrected_x=None, reason="terrain_ambiguous")
+    row = _attack_row(pos)
+    assert home.step(shifted, row, 90, at + 0.3) is None
+    assert row["return_status"] == "terrain_uncertain"
+    assert "ground_match" not in row["return_observation"]
+
+
+def _uncertain_camera(camera):
+    inspect = camera.inspect
+    def uncertain(gray, boxes, reset=False):
+        inspect(gray, boxes, reset=True)
+        return "uncertain", (0, 0), 0.
+    return uncertain
+
+
 def test_default_legacy_mode_locks_anchor_without_calling_check(monkeypatch):
     anchors = _install_fake_anchor(monkeypatch)
     profile = _profile()
@@ -279,9 +445,15 @@ def test_persistent_return_uses_anchor_without_hp_drop_and_enforces_span(monkeyp
         ret._occluded_since = None
         at += 0.1
         anchor.response = resp
+        anchor.terrain_trace = {"raw_xy": (110.5, 135.5), "reason": "ok", "shift_x": -5}
         r_bad = _row((180, 584))
         assert ret.step(FLOOR, r_bad, 100.0, at) is None
         assert r_bad["return_status"] == expected
+        assert r_bad["minimap_terrain"] == anchor.terrain_trace
+        assert r_bad["return_observation"]["screen_dx"] == 160
+        if expected == "camera_shift":
+            assert r_bad["return_observation"]["anchor_dx"] == 120
+            assert r_bad["return_observation"]["camera_delta"] == [0, 0]
         assert ret.active is True
 
     # Arrival succeeds on status=="ok" and abs(dx) <= arrival_px even when span is None!

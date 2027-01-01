@@ -16,6 +16,10 @@ def settings(job, grace):
 
 def inward_side(row, bounds, cfg, tolerance):
     """Only a threat on the inside can push us over the nearer edge."""
+    # The patrol has already rejected a return on this frame (e.g. camera
+    # registration still pending). A local monster cannot authorize a pulse.
+    if (row.get("patrol_bounds") or {}).get("reason") == "buffer_ground_attack":
+        return None
     x = row["position"][0]
     left, right, feet = bounds
     if not left < x < right:

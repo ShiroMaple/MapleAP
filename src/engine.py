@@ -1242,8 +1242,6 @@ class MSAPEngine:
         context.set_decision_analysis({**analysis, "grinding_trial": telemetry})
         if scene["map_ready"] and telemetry["inventory"] is not None:
             self._log_confirmed_stock(evidence, telemetry["inventory"])
-        if decision.reason == "recovery_limit_reached" and not context.is_paused:
-            self._set_paused(True)
         reason = decision.reason
         if self._local:
             if reason == "battle_map_unconfirmed":
@@ -1303,17 +1301,15 @@ class MSAPEngine:
                 return "settings_changed"
             return None
 
-        waiting_since = time.monotonic()
         while self._is_active and self._platform is session:
             if not self._sync_focus_guard_state():
                 return
             if time.monotonic() >= session.deadline:
                 reason = "runtime_limit"
             elif context.is_paused:
-                waiting_since = time.monotonic()
                 time.sleep(.025)
                 continue
-            elif guard() == "focus" and time.monotonic()-waiting_since < session.timeout:
+            elif guard() == "focus":
                 time.sleep(.025)
                 continue
             else:
@@ -1322,8 +1318,8 @@ class MSAPEngine:
                 except (ValueError, RuntimeError) as exc:
                     logger.exception("Single-platform stopped")
                     reason = str(exc)
-            if reason == "paused":
-                waiting_since = time.monotonic()
+            if reason == "paused" or (reason != "runtime_limit" and session.waiting):
+                time.sleep(.1)
                 continue
             if reason == "human_required" and not context.lie_detector_active:
                 self.lie_detector_guard.trigger_alarm(source=PLATFORM_MODE)

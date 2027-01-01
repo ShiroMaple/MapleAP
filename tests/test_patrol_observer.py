@@ -20,10 +20,11 @@ def _patch_trial_env(monkeypatch, tmp_path, *, execute=True, focus_state=None,
     monkeypatch.setattr(runner.config, "_config", deepcopy(runner.config._config))
     monkeypatch.setattr(runner.config, "user_path", runner.config.user_path)
 
-    # Resolve pynput before stubbing Quartz on macOS. Other hosts need the
+    # Resolve the platform imports before stubbing Quartz on macOS. Other hosts need the
     # fake Quartz module before importing the macOS input adapter.
     if sys.platform == "darwin":
         import pynput.keyboard
+        import pyautogui  # Queries the main display size at import time.
     monkeypatch.setattr("tools.patrol_platform.is_windows", lambda: False)
     frame = np.zeros((796, 1366, 3), dtype=np.uint8) if cap_frame is None else cap_frame
     cap = Mock(hwnd=1)
@@ -729,3 +730,119 @@ def test_early_appearance_alert_notifies_desktop(monkeypatch, tmp_path, stage):
     assert stopped.value.code == 1
     assert obs.events[-1] == ("stopping", {"reason": "appearance_alert"})
     assert not env.kb.mock_calls
+
+
+@pytest.mark.parametrize("cause,outcome", [
+    ("stale_result", outcome) for outcome in
+    ("resumed", "global_stop", "paused", "health", "human_required", "delayed_low", "deadline")
+] + [("patrol_bounds_lost", "resumed")])
+def test_integrated_wait_keeps_original_session_only(monkeypatch, tmp_path, cause, outcome):
+    from tools import patrol_recovery
+    from time import monotonic, sleep
+
+    env = _patch_trial_env(monkeypatch, tmp_path, execute=False)
+    monkeypatch.setattr(patrol_recovery.patrol_platform, "pump_events", sleep)
+    env.frame[:] = 255
+    monkeypatch.setattr(runner, "locate", lambda *_: (300, 610))
+    monkeypatch.setattr(patrol_recovery, "locate", lambda *_: (300, 610))
+    def warning_poll(_):
+        if outcome == "delayed_low" and loops:
+            raise patrol_recovery.WarningScanDelayed("late")
+        return outcome == "human_required", 1.
+    monkeypatch.setattr(runner, "ProfileWarningStrategy", lambda _: SimpleNamespace(
+        invalidate=lambda: None, poll=warning_poll, waiting=False))
+    monkeypatch.setattr(patrol_bounds_editor, "edit_bounds",
+                        lambda *a, **kw: pb.Bounds(30., 120., 91., 2.))
+    obs = _RecordingObserver()
+    obs.recover_transient = True
+    loops, grabs = [], []
+    def on_event(kind, **kw):
+        if kind == "waiting":
+            if outcome in ("global_stop", "paused"):
+                obs._stop_fn = lambda: outcome
+            if outcome in ("health", "delayed_low"):
+                loops[0].pipeline.read_vitals = lambda f: (4., 90.)
+            if outcome == "deadline":
+                loops[0].executor.deadline = monotonic()
+            env.cap.grab_frame.side_effect = probe
+    def probe():
+        grabs.append(1)
+        if len(grabs) > 12:
+            pytest.fail("Recovery never completed")
+        # Even one good observation followed by a gap must not be enough.
+        return None if len(grabs) == 2 else env.frame
+    obs._event_fn = on_event
+    def segment(loop, frames):
+        packet = next(frames)
+        loops.append(loop)
+        assert packet[0] == len(loops)
+        loop.quiescent = True
+        if len(loops) == 1:
+            loop.executor.skip_aligned_turn = True
+            loop.pipeline.supply_guard.next_hp_at = monotonic() + 30
+            if cause == "patrol_bounds_lost":
+                loop.pipeline.stop_reason = cause
+                loop.stop_timing = dict(frame=packet[0], patrol_bounds=dict(lost_sec=6.02),
+                                        minimap_terrain=dict(reason="low_confidence", deadline=17.,
+                                                             timeout_sec=6., deadline_source="patrol_bounds"))
+            loop.executor.halt(cause)
+        else:
+            assert len(grabs) >= 4
+            assert len(loops) == 2
+            old = loops[0]
+            assert old.executor.stopped.is_set() and not loop.executor.stopped.is_set()
+            assert old.executor.deadline == loop.executor.deadline
+            assert old.rows is loop.rows and old.intents is not loop.intents
+            assert old.pipeline is not loop.pipeline
+            assert old.pipeline.supply_guard is loop.pipeline.supply_guard
+            assert loop.executor.skip_aligned_turn
+            loop.executor.halt("deadline")
+    monkeypatch.setattr(runner.SceneLoop, "run", segment)
+    out = tmp_path / "retry"
+    monkeypatch.setattr(sys, "argv", [
+        "trial", "--profile", "mscw_classic", "--job", "assassin", "--character", "assassin_main",
+        "--attack-key", "jump+a", "--floor-strategy", "same", "--read-only",
+        "--seconds", "15", "--output", str(out),
+    ])
+    trial_v15.main(observer=obs)
+    kinds = [kind for kind, _ in obs.events]
+    assert kinds.count("running") == kinds.count("waiting") == kinds.count("final") == 1
+    assert kinds.count("resumed") == int(outcome == "resumed")
+    expected = {"resumed": "deadline", "delayed_low": "health"}.get(outcome, outcome)
+    assert obs.events[-1][1]["reason"] == expected
+    assert not env.kb.mock_calls
+    if outcome != "resumed":
+        assert not env.hide_spy.called
+    assert json.loads((out / "trial.json").read_text(encoding="utf8"))["wait_reasons"] == {cause: 1}
+    history = [json.loads(line) for line in (out / "recovery.jsonl").read_text().splitlines()]
+    event = history[0]
+    assert event["event"] == "waiting" and event["executor_reason"] == cause
+    if cause == "patrol_bounds_lost":
+        assert event["source"] == "pipeline" and event["frame"] == 1
+        assert event["terrain_reason"] == "low_confidence" and event["lost_sec"] == 6.02
+        assert event["deadline"] == 17. and event["deadline_source"] == "patrol_bounds"
+    else:
+        assert event["source"] == "executor"
+    assert history[-1]["event"] == ("confirmed" if outcome == "resumed" else "ended")
+    if outcome == "resumed":
+        assert history[-1]["probes"] >= 2 and any(r["event"] == "first_fix" for r in history)
+
+
+@pytest.mark.parametrize("terminal", ["global_stop", "human_required", "input_error", "paused", "deadline"])
+def test_terminal_stop_overrides_simultaneous_transient(terminal):
+    from src.decision.scene_execution import SceneExecution
+    from src.decision.session_recovery import suspension
+    from threading import Event, RLock
+    from unittest.mock import Mock
+
+    obj = SimpleNamespace(reason=None, stopped=Event(), lock=RLock(), cancel=Event(), keys=Mock())
+    SceneExecution.halt(obj, "capture")
+    loop = SimpleNamespace(executor=obj, errors=[], quiescent=False, stop_timing={},
+                           pipeline=SimpleNamespace(stop_reason=None), appearance=None)
+    assert suspension(loop) is None
+    loop.quiescent = True
+    assert suspension(loop) == "capture"
+    SceneExecution.halt(obj, terminal)
+    SceneExecution.halt(obj, "finished")
+    assert obj.reason == terminal and suspension(loop) is None
+    assert obj.cancel.is_set() and obj.keys.release_all.called

@@ -445,7 +445,23 @@
       gap: 8px;
     }
 
-    .hidden { display: none !important; }
+    [hidden], .hidden { display: none !important; }
+    .review {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px 16px;
+      align-items: center;
+      margin: 0 0 10px;
+      padding: 8px;
+      border-radius: 6px;
+      background: var(--panel);
+      font-size: 12px;
+    }
+    .review .toggle { color: var(--text); }
+    #confirmLeft { accent-color: var(--left); }
+    #confirmRight { accent-color: var(--right); }
+    #selectionNote { flex-basis: 100%; line-height: 1.5; color: var(--player); }
+    #selectionNote.ready { color: var(--ok); }
   </style>
 </head>
 <body>
@@ -527,13 +543,24 @@
 
     <aside class="sidebar">
       <div id="msgBox" class="message info">正在读取小地图采样…</div>
+      <section class="card" id="suggestionBox" hidden>
+        <h2>脚下平台建议
+          <label class="toggle" id="suggestionLabel"><input id="suggestionLine" type="checkbox" checked>显示虚线</label>
+        </h2>
+        <div class="card-sub" id="suggestionNote" role="status"></div>
+        <button type="button" class="btn" id="useSuggestion" style="margin-top: 8px" hidden disabled>填入建议范围</button>
+      </section>
 
       <div class="card">
         <h2>
           <span>外边界（物理平台）</span>
           <span class="card-sub">起点在外圈内即可</span>
         </h2>
-
+        <div class="review" role="group" aria-label="核对平台边界">
+          <span id="selectionNote" role="status">请等待小地图加载完成。</span>
+          <label class="toggle"><input type="checkbox" id="confirmLeft" disabled>确认左端</label>
+          <label class="toggle"><input type="checkbox" id="confirmRight" disabled>确认右端</label>
+        </div>
         <div class="field">
           <label for="inputLeft">
             <span><span class="dot-swatch" style="background: var(--left);"></span>外左 Left</span>
@@ -662,7 +689,7 @@
         <ul class="hint-list">
           <li>外圈用青/橙实线和菱形柄拖动，内圈用绿/粉虚线和圆点柄拖动。</li>
           <li>内圈默认跟随外圈自动内缩；手调内圈后不再跟随，点“恢复默认”可恢复。</li>
-          <li>起点黄点只需在外圈 [Left, Right] 内即可保存，不必在内圈里。</li>
+          <li>核对左右两端后，起点黄点应在外圈范围内，可位于内圈以外。</li>
           <li>高度容差控制同层匹配 ±Y，水平越界容差独立保留。</li>
           <li>快捷键：Ctrl/Cmd+S 保存，Esc 取消，+/- 缩放。</li>
         </ul>
@@ -671,7 +698,7 @@
       <div class="actions">
         <button type="button" id="resetBtn" class="btn">重置</button>
         <button type="button" id="cancelBtn" class="btn btn-danger">取消</button>
-        <button type="button" id="saveBtn" class="btn btn-primary">保存边界</button>
+        <button type="button" id="saveBtn" class="btn btn-primary" disabled>保存边界</button>
       </div>
     </aside>
   </main>
@@ -684,6 +711,184 @@
   const params = new URLSearchParams(window.location.search);
   const TOKEN = params.get("token") || "";
   const ZOOM_LEVELS = [2, 3, 4, 5, 6, 8, 10, 12, 16];
+
+  // All displayed text is inserted as plain text, including local profile data.
+  const translations = {
+    "单平台巡航边界标定": ["單平台巡航邊界標定","Single-platform patrol"],
+    "加载中…": ["載入中…","Loading…"],
+    "配置:": ["設定:","Profile"],
+    "角色:": ["角色:","Character"],
+    "小地图尺寸:": ["小地圖尺寸:","Minimap"],
+    "黄点中心:": ["黃點中心:","Player"],
+    "点击模式": ["點擊模式","Select"],
+    "智能/拖动": ["智慧拖曳","Auto"],
+    "外左": ["外左","L"],
+    "外右": ["外右","R"],
+    "内左": ["內左","PL"],
+    "内右": ["內右","PR"],
+    "缩放": ["縮放","Zoom"],
+    "缩小 (-)": ["縮小 (-)","Zoom out (-)"],
+    "缩放倍率": ["縮放倍率","Zoom level"],
+    "放大 (+)": ["放大 (+)","Zoom in (+)"],
+    "适应": ["適應","Fit"],
+    "像素网格": ["像素網格","Grid"],
+    "阈值预览": ["閾值預覽","Limits"],
+    "0.5px 吸附": ["0.5px 吸附","Snap 0.5 px"],
+    "鼠标悬停查看原生像素坐标（拖动外圈青/橙菱形或内圈绿/粉圆点）": ["移動滑鼠查看原始像素座標，可拖曳外圈青橙菱形或內圈綠粉圓點","Hover for pixels. Drag diamonds for the platform or circles for patrol."],
+    "原生坐标 · 未就绪": ["原始座標 · 未就緒","Coordinates pending"],
+    "正在读取小地图采样…": ["正在讀取小地圖…","Loading the minimap…"],
+    "脚下平台建议": ["腳下平台建議","Suggested platform"],
+    "显示虚线": ["顯示虛線","Show guide"],
+    "填入建议范围": ["填入建議範圍","Use suggested bounds"],
+    "外边界（物理平台）": ["外邊界（實際平台）","Platform bounds"],
+    "起点在外圈内即可": ["起點須在外圈內","Start inside these bounds"],
+    "核对平台边界": ["核對平台邊界","Check platform edges"],
+    "请等待小地图加载完成。": ["請等待小地圖載入完成。","Wait for the minimap to load."],
+    "确认左端": ["確認左端","Confirm left"],
+    "确认右端": ["確認右端","Confirm right"],
+    "外左 Left": ["外左 Left","Left edge"],
+    "外右 Right": ["外右 Right","Right edge"],
+    "内圈巡航边界": ["內圈巡航邊界","Patrol bounds"],
+    "跟随默认": ["跟隨預設","Auto"],
+    "恢复默认": ["恢復預設","Reset inset"],
+    "内左 Patrol Left": ["內左 Patrol Left","Patrol left"],
+    "严格 > 外左": ["嚴格 > 外左","> Left edge"],
+    "内右 Patrol Right": ["內右 Patrol Right","Patrol right"],
+    "严格 < 外右": ["嚴格 < 外右","< Right edge"],
+    "容差设置（高度 / 水平分开）": ["容差設定（高度 / 水平分開）","Tolerance"],
+    "改用当前黄点高度作为基准": ["改用目前黃點高度作為基準","Use the current player height"],
+    "高度容差 ±Height Tol": ["高度容差 ±Height Tol","Height tolerance"],
+    "水平越界容差 Tolerance": ["水平越界容差 Tolerance","Horizontal tolerance"],
+    "范围与阈值预览": ["範圍與閾值預覽","Bounds and limits"],
+    "平台基准高度 Y": ["平台基準高度 Y","Baseline Y"],
+    "外圈宽度（平台）": ["外圈寬度（平台）","Platform width"],
+    "内圈宽度（巡航）": ["內圈寬度（巡航）","Patrol width"],
+    "黄点距外圈余量": ["黃點距外圈餘量","Distance to edges"],
+    "水平越界判定区间": ["水平越界判定區間","Horizontal limits"],
+    "内圈折返参考区间": ["內圈折返參考區間","Turn range"],
+    "高度匹配带 (±)": ["高度匹配帶 (±)","Height range (±)"],
+    "游戏画面换算宽度": ["遊戲畫面換算寬度","In-game width"],
+    "图例与操作提示": ["圖例與操作提示","Legend and tips"],
+    "内左 Patrol": ["內左 Patrol","Patrol left"],
+    "内右 Patrol": ["內右 Patrol","Patrol right"],
+    "高度带 ±Y": ["高度帶 ±Y","Height ±Y"],
+    "水平越界容差": ["水平越界容差","Horizontal tolerance"],
+    "当前黄点": ["目前黃點","Current player"],
+    "折返参考线": ["折返參考線","Turn point"],
+    "外圈用青/橙实线和菱形柄拖动，内圈用绿/粉虚线和圆点柄拖动。": ["拖曳青橙菱形調整外圈，拖曳綠粉圓點調整內圈。","Drag the cyan and orange diamonds for platform edges and the green and pink circles for patrol."],
+    "内圈默认跟随外圈自动内缩；手调内圈后不再跟随，点“恢复默认”可恢复。": ["內圈預設自動內縮。手動調整後，點「恢復預設」即可恢復跟隨。","Patrol edges follow the platform until you edit them. Choose Reset inset to restore automatic adjustment."],
+    "核对左右两端后，起点黄点应在外圈范围内，可位于内圈以外。": ["核對左右兩端後，起點黃點應在外圈範圍內，可位於內圈以外。","Check both edges. The player may start anywhere within the platform, including outside the patrol area."],
+    "高度容差控制同层匹配 ±Y，水平越界容差独立保留。": ["高度容差控制同層判定，水平越界容差獨立設定。","Height tolerance and horizontal tolerance are independent."],
+    "快捷键：Ctrl/Cmd+S 保存，Esc 取消，+/- 缩放。": ["Ctrl/Cmd+S 儲存，Esc 取消，+/- 縮放。","Ctrl/Cmd+S saves, Esc cancels and +/- changes zoom."],
+    "重置": ["重設","Reset"],
+    "取消": ["取消","Cancel"],
+    "保存边界": ["儲存邊界","Save"],
+    "请拖动或输入左右边界。若要沿用图中位置，请核对后分别勾选两端。": ["請拖曳或輸入左右邊界。若要沿用圖中位置，請核對後分別勾選兩端。","Drag or enter both edges. To keep a position, check the map and tick its box."],
+    "还需核对左端。拖动、输入或勾选确认左端。": ["還需核對左端。拖曳、輸入或勾選確認左端。","Check the left edge. Drag it, enter a value or tick Confirm left."],
+    "还需核对右端。拖动、输入或勾选确认右端。": ["還需核對右端。拖曳、輸入或勾選確認右端。","Check the right edge. Drag it, enter a value or tick Confirm right."],
+    "已载入保存的两端。可直接微调或重置。": ["已載入儲存的兩端。可直接微調或重設。","Saved edges loaded. Adjust them or reset to these values."],
+    "已填入建议。请核对两端及中间地形再保存。": ["已填入建議。請核對兩端及中間地形再儲存。","Suggestion applied. Check both edges and the terrain between them before saving."],
+    "两端已选定。请核对中间没有缺口再保存。": ["兩端已選定。請核對中間沒有缺口再儲存。","Both edges selected. Check for gaps before saving."],
+    "松开鼠标后再保存。": ["放開滑鼠後再儲存。","Release the pointer before saving."],
+    "请补全所有数值。": ["請補齊所有數值。","Fill in all numeric fields."],
+    "请输入有效的数值": ["請輸入有效的數值","Enter valid numbers."],
+    "黄点超出高度带，请增大高度容差或改用当前黄点高度": ["黃點超出高度帶，請增大高度容差或改用目前黃點高度","The player is outside the height band. Increase tolerance or use the current height."],
+    "已手动微调": ["已手動微調","Manual"],
+    "手调": ["手調","manual"],
+    "默认": ["預設","auto"],
+    "未配置比例": ["未設定比例","Scale unavailable"],
+    "清场后原地等怪": ["清場後原地等待","Wait after clearing"],
+    "清场后继续巡逻": ["清場後繼續巡邏","Patrol after clearing"],
+    "小地图信息不完整": ["小地圖資訊不完整","Incomplete minimap"],
+    "当前布局尚未校准": ["目前配置尚未校準","Layout uncalibrated"],
+    "黄点被挡或位置不确定": ["黃點被遮住或位置不確定","Player obscured or uncertain"],
+    "脚下没有清晰的连续地形": ["腳下沒有清晰的連續地形","No clear continuous platform"],
+    "附近有多条可能的平台": ["附近有多條可能的平台","Multiple plausible platforms nearby"],
+    "黄点离边缘太近或平台过窄": ["黃點離邊緣太近或平台過窄","Too close to an edge or too narrow"],
+    "跨度不符合巡航限制": ["跨度不符合巡航限制","Span outside patrol limits"],
+    "证据不足": ["證據不足","Insufficient evidence"],
+    "，请手动绘制范围。": ["，請手動繪製範圍。",". Set the bounds manually."],
+    "已填入建议，尚未保存。可拖动微调或点重置恢复原范围。": ["已填入建議，尚未儲存。可拖曳微調或點重設恢復原範圍。","Suggestion applied, pending save. Drag to refine or reset to restore the previous range."],
+    "正在校验并保存…": ["正在驗證並儲存…","Validating and saving…"],
+    "已保存": ["已儲存","Saved"],
+    "保存请求失败：": ["儲存要求失敗，","Save failed. "],
+    "已取消": ["已取消","Cancelled"],
+    "已取消标定，未保存修改。可以关闭此标签页。": ["已取消標定，未儲存修改。可以關閉此分頁。","Cancelled. Changes were discarded. You can close this tab."],
+    "令牌缺失": ["缺少權杖","Missing token"],
+    "缺少访问令牌，请通过启动工具打开本页面。": ["缺少存取權杖，請透過啟動工具開啟本頁面。","Open this page from the app to get a session token."],
+    "加载失败": ["載入失敗","Load failed"],
+    "标定会话已失效，请重新打开。": ["標定工作階段已失效，請重新開啟。","This session is no longer valid. Open the editor again."],
+    "已加载现有边界": ["已載入現有邊界","Saved bounds loaded"],
+    "新建标定": ["新增標定","New bounds"],
+    "图像失败": ["圖像失敗","Image error"],
+    "小地图尺寸不符，请重新标定。": ["小地圖尺寸不符，請重新標定。","Minimap size mismatch. Reopen the editor."],
+    "无法解码小地图 PNG 图像。": ["無法解碼小地圖 PNG 圖像。","Could not decode the minimap image."],
+    "连接失败": ["連線失敗","Connection failed"],
+    "无法连接本地标定服务：": ["無法連線本機標定服務，","Could not reach the local editor. "],
+    "外边界 [{}, {}] 超出小地图宽度 [0, {}]": ["外邊界 [{}, {}] 超出小地圖寬度 [0, {}]","Platform [{}, {}] exceeds the map [0, {}]."],
+    "外左 ({}) 必须小于外右 ({})": ["外左 ({}) 必須小於外右 ({})","Left ({}) must be less than right ({})."],
+    "外圈宽度 {} px 小于最小要求 {} px": ["外圈寬度 {} px 小於最小要求 {} px","Width {} px is below the minimum {} px."],
+    "当前角色位置 x={} 不在外边界 [{}, {}] 内": ["目前角色位置 x={} 不在外邊界 [{}, {}] 內","Player x={} is outside [{}, {}]."],
+    "内圈 [{}, {}] 必须严格嵌套于外圈 [{}, {}] 内": ["內圈 [{}, {}] 必須完全位於外圈 [{}, {}] 內","Patrol [{}, {}] must lie strictly inside [{}, {}]."],
+    "内圈宽度 {} px 必须 >= 4.0 px 且 > {} px (2×turn_margin)": ["內圈寬度 {} px 必須 ≥ 4.0 px 且 > {} px","Patrol width {} px must be ≥ 4.0 px and > {} px."],
+    "水平越界容差 {} px 必须在 [0, {}] 范围内": ["水平越界容差 {} px 必須在 [0, {}] 範圍內","Horizontal tolerance {} px must be within [0, {}]."],
+    "高度容差 {} px 必须在 [0, {}] 范围内": ["高度容差 {} px 必須在 [0, {}] 範圍內","Height tolerance {} px must be within [0, {}]."],
+    "{} px ({})": ["{} px ({})","{} px ({})"],
+    "左 {} / 右 {} px": ["左 {} / 右 {} px","L {} / R {} px"],
+    "过窄（边距 {} px）": ["過窄（邊距 {} px）","Too narrow ({} px margin)"],
+    "外 ≈{} / 内 ≈{} px": ["外 ≈{} / 內 ≈{} px","Outer ≈{} / Inner ≈{} px"],
+    "外 [{}, {}] · 内 [{}, {}] · ±Y={} · Tol={}": ["外 [{}, {}] · 內 [{}, {}] · ±Y={} · Tol={}","Outer [{}, {}] · Inner [{}, {}] · ±Y={} · Tol={}"],
+    "起点在巡航区外，空闲时会向内返回。巡航宽度 {} 游戏像素 · {}": ["起點在巡航區外，閒置時會向內返回。巡航寬度 {} 遊戲像素 · {}","Start outside patrol bounds. Returns when idle. Width {} game px · {}"],
+    "巡航宽度 {} 游戏像素 · {}": ["巡航寬度 {} 遊戲像素 · {}","Patrol width {} game px · {}"],
+    "鼠标原生坐标: X={} (列 {}), Y={} (行 {})": ["滑鼠座標 X={} (欄 {}), Y={} (列 {})","X={} (col {}), Y={} (row {})"],
+    "外圈 {} – {} px。请核对斜坡和缺口，填入后可以拖动，点保存才会生效。": ["外圈 {} – {} px。請核對斜坡與缺口，填入後可以拖曳，點儲存才會生效。","Platform {} – {} px. Check slopes and gaps. Adjust the edges and save to apply."],
+    "保存失败 (HTTP {})": ["儲存失敗 (HTTP {})","Save failed (HTTP {})"],
+    " · 内圈 [{}, {}]": [" · 內圈 [{}, {}]"," · Patrol [{}, {}]"],
+    " · 高度 ±{}": [" · 高度 ±{}"," · Height ±{}"],
+    "已保存外圈 [{}, {}]{}（y={}{}，水平容差 {} px）。可以关闭此标签页。": ["已儲存外圈 [{}, {}]{}（y={}{}，水平容差 {} px）。可以關閉此分頁。","Saved platform [{}, {}]{} (y={}{}, horizontal tolerance {} px). You can close this tab."],
+    "无法加载采样 (HTTP {})": ["無法載入小地圖 (HTTP {})","Could not load the sample (HTTP {})"],
+    "请重新核对左右两侧的平台边界": ["請重新核對左右兩側的平台邊界", "Check both platform edges again."],
+    "待核对边界": ["待核對邊界", "Check both edges"],
+    "已填入建议": ["已填入建議", "Suggestion applied"],
+    "手动标定": ["手動標定", "Manual selection"],
+    "初始范围仅供绘制，核对两端后才能保存。": ["初始範圍僅供繪製，核對兩端後才能儲存。", "This is a draft. Check both edges before saving."],
+    "会话已结束": ["工作階段已結束", "This session has ended."],
+  };
+  const browserLanguage = String(window.navigator?.language || "").toLowerCase();
+  let language = browserLanguage.startsWith("en") ? "en_US"
+    : /^zh-(tw|hk|hant)/.test(browserLanguage) ? "zh_TW" : "zh_CN";
+
+  function tr(phrase, ...values) {
+    const pair = translations[phrase];
+    const template = !pair || language === "zh_CN" ? phrase : pair[language === "zh_TW" ? 0 : 1];
+    let index = 0;
+    return template.replace(/\{\}/g, () => String(values[index++]));
+  }
+
+  function localize(preferred) {
+    if (["zh_CN", "zh_TW", "en_US"].includes(preferred)) language = preferred;
+    document.documentElement.lang = language.replace("_", "-");
+    if (language === "zh_CN") return;
+    document.title = tr(document.title);
+    const nodes = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    let node;
+    while ((node = nodes.nextNode())) {
+      if (node.parentElement?.tagName === "SCRIPT") continue;
+      const key = node.nodeValue.trim();
+      if (Object.hasOwn(translations, key)) node.nodeValue = node.nodeValue.replace(key, tr(key));
+    }
+    for (const attr of ["aria-label", "title"]) {
+      document.querySelectorAll("[" + attr + "]").forEach((item) => {
+        item.setAttribute(attr, tr(item.getAttribute(attr)));
+      });
+    }
+  }
+
+  function serverError(error, fallback) {
+    if (!error) return fallback;
+    if (language === "zh_CN" || Object.hasOwn(translations, error)) return tr(error);
+    return fallback;
+  }
 
   const el = {
     statusBadge: document.getElementById("statusBadge"),
@@ -728,6 +933,13 @@
     statYLimits: document.getElementById("statYLimits"),
     statWorldWidth: document.getElementById("statWorldWidth"),
     rebaseY: document.getElementById("rebaseY"),
+    proposed: document.getElementById("suggestionBox"),
+    suggestionLine: document.getElementById("suggestionLine"),
+    suggestionNote: document.getElementById("suggestionNote"),
+    useSuggestion: document.getElementById("useSuggestion"),
+    confirmLeft: document.getElementById("confirmLeft"),
+    confirmRight: document.getElementById("confirmRight"),
+    selectionNote: document.getElementById("selectionNote"),
     resetBtn: document.getElementById("resetBtn"),
     cancelBtn: document.getElementById("cancelBtn"),
     saveBtn: document.getElementById("saveBtn"),
@@ -751,6 +963,9 @@
     tolerance: 0,
     heightTolerance: 5,
     baseline: null,
+    reviewed: {left: null, right: null},
+    invalid: new Set(),
+    pointerId: null,
     finished: false,
     busy: false,
   };
@@ -844,7 +1059,9 @@
     el.statusBadge.className = "badge done";
     el.saveBtn.disabled = true;
     el.cancelBtn.disabled = true;
+    el.confirmLeft.disabled = el.confirmRight.disabled = true;
     el.rebaseY.disabled = true;
+    el.useSuggestion.disabled = true;
     el.resetBtn.disabled = true;
     el.restoreDefaultBtn.disabled = true;
     el.inputLeft.disabled = true;
@@ -861,24 +1078,20 @@
   }
 
   function computeDefaultBounds(data) {
-    const w = data.width;
-    const px = data.player.x;
     const s = data.settings;
-    const minW = s.min_width_px;
     const maxTol = s.max_tolerance_px;
     const maxHTol = s.max_height_tolerance_px;
     const defTol = clamp(s.default_tolerance_px, 0, maxTol);
     const defHTol = clamp(s.same_layer_y_px, 0, maxHTol);
     if (data.initial_bounds) {
       const ib = data.initial_bounds;
-      const left = round2(ib.left);
-      const right = round2(ib.right);
+      const {left, right} = ib;
       const hasInner = Number.isFinite(ib.patrol_left) && Number.isFinite(ib.patrol_right);
       const inner = hasInner
-        ? { patrolLeft: round2(ib.patrol_left), patrolRight: round2(ib.patrol_right) }
+        ? { patrolLeft: ib.patrol_left, patrolRight: ib.patrol_right }
         : defaultPatrolInterval(left, right, s);
       const ht = Number.isFinite(ib.height_tolerance)
-        ? round2(ib.height_tolerance)
+        ? ib.height_tolerance
         : round2(defHTol);
       return {
         left,
@@ -886,21 +1099,11 @@
         patrolLeft: inner ? inner.patrolLeft : left,
         patrolRight: inner ? inner.patrolRight : right,
         innerCustom: hasInner,
-        tolerance: round2(ib.tolerance),
+        tolerance: ib.tolerance,
         heightTolerance: ht,
       };
     }
-    const half = Math.max(20, minW / 2);
-    let left = clamp(roundHalf(px - half), 0, w);
-    let right = clamp(left + half * 2, 0, w);
-    if (right - left < minW) {
-      left = clamp(right - minW, 0, Math.max(0, w - minW));
-      right = Math.min(w, left + minW);
-    }
-    if (px < left) left = clamp(Math.floor(px * 2) / 2, 0, w);
-    if (px > right) right = clamp(Math.ceil(px * 2) / 2, 0, w);
-    left = round2(left);
-    right = round2(right);
+    const {left, right} = data.draft;
     const inner = defaultPatrolInterval(left, right, s);
     return {
       left,
@@ -917,8 +1120,26 @@
     return el.rebaseY.checked ? state.data.player.y : (state.data.initial_bounds?.y ?? state.data.player.y);
   }
 
+  function editable() {
+    return Boolean(state.image && !state.finished && !state.busy);
+  }
+
+  function selectionNote() {
+    if (!state.image) return tr("请等待小地图加载完成。");
+    const {left, right} = state.reviewed;
+    if (!left && !right) return tr("请拖动或输入左右边界。若要沿用图中位置，请核对后分别勾选两端。");
+    if (!left) return tr("还需核对左端。拖动、输入或勾选确认左端。");
+    if (!right) return tr("还需核对右端。拖动、输入或勾选确认右端。");
+    if (left === "saved" && right === "saved") return tr("已载入保存的两端。可直接微调或重置。");
+    if (left === "suggestion" && right === "suggestion") return tr("已填入建议。请核对两端及中间地形再保存。");
+    return tr("两端已选定。请核对中间没有缺口再保存。");
+  }
+
   function localValidationError() {
-    if (!state.data) return "尚未加载采样";
+    if (!state.image) return tr("请等待小地图加载完成。");
+    if (state.dragging) return tr("松开鼠标后再保存。");
+    if (state.invalid.size) return tr("请补全所有数值。");
+    if (!state.reviewed.left || !state.reviewed.right) return selectionNote();
     const { width, player, settings } = state.data;
     const minW = settings.min_width_px;
     const maxTol = settings.max_tolerance_px;
@@ -930,23 +1151,23 @@
     const pr = state.patrolRight;
     const t = state.tolerance;
     const ht = state.heightTolerance;
-    if (![l, r, pl, pr, t, ht].every(Number.isFinite)) return "请输入有效的数值";
-    if (l < 0 || r > width) return `外边界 [${fmt(l)}, ${fmt(r)}] 超出小地图宽度 [0, ${width}]`;
-    if (l >= r) return `外左 (${fmt(l)}) 必须小于外右 (${fmt(r)})`;
-    if (r - l < minW - 1e-9) return `外圈宽度 ${fmt(r - l)} px 小于最小要求 ${fmt(minW)} px`;
+    if (![l, r, pl, pr, t, ht].every(Number.isFinite)) return tr("请输入有效的数值");
+    if (l < 0 || r > width) return tr("外边界 [{}, {}] 超出小地图宽度 [0, {}]", fmt(l), fmt(r), width);
+    if (l >= r) return tr("外左 ({}) 必须小于外右 ({})", fmt(l), fmt(r));
+    if (r - l < minW - 1e-9) return tr("外圈宽度 {} px 小于最小要求 {} px", fmt(r - l), fmt(minW));
     if (player.x < l - 1e-9 || player.x > r + 1e-9) {
-      return `当前角色位置 x=${fmt(player.x)} 不在外边界 [${fmt(l)}, ${fmt(r)}] 内`;
+      return tr("当前角色位置 x={} 不在外边界 [{}, {}] 内", fmt(player.x), fmt(l), fmt(r));
     }
     if (!(pl > l + 1e-9 && pl < pr - 1e-9 && pr < r - 1e-9)) {
-      return `内圈 [${fmt(pl)}, ${fmt(pr)}] 必须严格嵌套于外圈 [${fmt(l)}, ${fmt(r)}] 内`;
+      return tr("内圈 [{}, {}] 必须严格嵌套于外圈 [{}, {}] 内", fmt(pl), fmt(pr), fmt(l), fmt(r));
     }
     const innerW = pr - pl;
     if (innerW < 4.0 - 1e-9 || innerW <= 2.0 * turnMargin + 1e-9) {
-      return `内圈宽度 ${fmt(innerW)} px 必须 >= 4.0 px 且 > ${fmt(2.0 * turnMargin)} px (2×turn_margin)`;
+      return tr("内圈宽度 {} px 必须 >= 4.0 px 且 > {} px (2×turn_margin)", fmt(innerW), fmt(2.0 * turnMargin));
     }
-    if (t < 0 || t > maxTol + 1e-9) return `水平越界容差 ${fmt(t)} px 必须在 [0, ${fmt(maxTol)}] 范围内`;
-    if (Math.abs(player.y - platformY()) > ht + 1e-9) return "黄点超出高度带，请增大高度容差或改用当前黄点高度";
-    if (ht < 0 || ht > maxHTol + 1e-9) return `高度容差 ${fmt(ht)} px 必须在 [0, ${fmt(maxHTol)}] 范围内`;
+    if (t < 0 || t > maxTol + 1e-9) return tr("水平越界容差 {} px 必须在 [0, {}] 范围内", fmt(t), fmt(maxTol));
+    if (Math.abs(player.y - platformY()) > ht + 1e-9) return tr("黄点超出高度带，请增大高度容差或改用当前黄点高度");
+    if (ht < 0 || ht > maxHTol + 1e-9) return tr("高度容差 {} px 必须在 [0, {}] 范围内", fmt(ht), fmt(maxHTol));
     return null;
   }
 
@@ -954,20 +1175,23 @@
     if (!state.data) return;
     const { player, settings } = state.data;
     const maxHTol = settings.max_height_tolerance_px;
-    if (skipInput !== el.inputLeft) el.inputLeft.value = String(fmt(state.left));
-    if (skipInput !== el.inputRight) el.inputRight.value = String(fmt(state.right));
-    if (skipInput !== el.inputPatrolLeft) el.inputPatrolLeft.value = String(fmt(state.patrolLeft));
-    if (skipInput !== el.inputPatrolRight) el.inputPatrolRight.value = String(fmt(state.patrolRight));
-    if (skipInput !== el.inputTol) el.inputTol.value = String(fmt(state.tolerance));
-    if (skipInput !== el.inputHeightTol) el.inputHeightTol.value = String(fmt(state.heightTolerance));
+    for (const [key, input] of Object.entries(inputs)) {
+      if (skipInput !== input && !state.invalid.has(key)) input.value = String(state[key]);
+    }
+    const ready = Boolean(state.reviewed.left && state.reviewed.right);
+    el.confirmLeft.checked = Boolean(state.reviewed.left);
+    el.confirmRight.checked = Boolean(state.reviewed.right);
+    el.selectionNote.textContent = selectionNote();
+    el.selectionNote.className = ready ? "ready" : "";
+    lockEditing(!editable());
     el.rangeTol.value = String(clamp(state.tolerance, 0, settings.max_tolerance_px));
     el.rangeHeightTol.value = String(clamp(state.heightTolerance, 0, maxHTol));
 
     if (state.innerCustom) {
-      el.innerModeBadge.textContent = "已手动微调";
+      el.innerModeBadge.textContent = tr("已手动微调");
       el.innerModeBadge.className = "badge loaded";
     } else {
-      el.innerModeBadge.textContent = "跟随默认";
+      el.innerModeBadge.textContent = tr("跟随默认");
       el.innerModeBadge.className = "badge fresh";
     }
 
@@ -977,17 +1201,17 @@
     const rightMargin = state.right - player.x;
     el.statY.textContent = `${fmt(platformY())} px`;
     el.statWidth.textContent = `${fmt(span)} px`;
-    el.statInnerWidth.textContent = `${fmt(innerSpan)} px (${state.innerCustom ? "手调" : "默认"})`;
-    el.statMargins.textContent = `左 ${fmt(leftMargin)} / 右 ${fmt(rightMargin)} px`;
+    el.statInnerWidth.textContent = tr("{} px ({})", fmt(innerSpan), state.innerCustom ? tr("手调") : tr("默认"));
+    el.statMargins.textContent = tr("左 {} / 右 {} px", fmt(leftMargin), fmt(rightMargin));
     el.statTolSpan.textContent = `[${fmt(state.left - state.tolerance)}, ${fmt(state.right + state.tolerance)}] px`;
 
     const turnMargin = settings.turn_margin_px;
     if (Number.isFinite(turnMargin) && turnMargin >= 0) {
       const tl = state.patrolLeft + turnMargin;
-      const tr = state.patrolRight - turnMargin;
-      el.statTurnSpan.textContent = tl < tr
-        ? `[${fmt(tl)}, ${fmt(tr)}] px`
-        : `过窄（边距 ${fmt(turnMargin)} px）`;
+      const turnRight = state.patrolRight - turnMargin;
+      el.statTurnSpan.textContent = tl < turnRight
+        ? `[${fmt(tl)}, ${fmt(turnRight)}] px`
+        : tr("过窄（边距 {} px）", fmt(turnMargin));
     } else {
       el.statTurnSpan.textContent = "-";
     }
@@ -995,26 +1219,35 @@
     const pxScale = settings.pixels_per_minimap_px;
     el.statYLimits.textContent = `[${fmt(platformY() - state.heightTolerance)}, ${fmt(platformY() + state.heightTolerance)}] (±${fmt(state.heightTolerance)} px)`;
     if (Number.isFinite(pxScale) && pxScale > 0 && Number.isFinite(span)) {
-      el.statWorldWidth.textContent = `外 ≈${Math.round(Math.max(0, span) * pxScale)} / 内 ≈${Math.round(Math.max(0, innerSpan) * pxScale)} px`;
+      el.statWorldWidth.textContent = tr("外 ≈{} / 内 ≈{} px", Math.round(Math.max(0, span) * pxScale), Math.round(Math.max(0, innerSpan) * pxScale));
     } else {
-      el.statWorldWidth.textContent = "未配置比例";
+      el.statWorldWidth.textContent = tr("未配置比例");
     }
 
-    el.coordReadout.textContent = `外 [${fmt(state.left)}, ${fmt(state.right)}] · 内 [${fmt(state.patrolLeft)}, ${fmt(state.patrolRight)}] · ±Y=${fmt(state.heightTolerance)} · Tol=${fmt(state.tolerance)}`;
+    el.coordReadout.textContent = tr("外 [{}, {}] · 内 [{}, {}] · ±Y={} · Tol={}", fmt(state.left), fmt(state.right), fmt(state.patrolLeft), fmt(state.patrolRight), fmt(state.heightTolerance), fmt(state.tolerance));
 
     const width = innerSpan * pxScale;
-    const mode = width < settings.idle_width_px ? "清场后原地等怪" : "清场后继续巡逻";
+    const mode = width < settings.idle_width_px ? tr("清场后原地等怪") : tr("清场后继续巡逻");
     if (!state.finished) {
       const err = localValidationError();
+      const {left, right} = state.reviewed;
+      const loaded = left === "saved" && right === "saved";
+      const suggested = left === "suggestion" && right === "suggestion";
+      el.statusBadge.textContent = !ready ? tr("待核对边界")
+        : loaded ? tr("已加载现有边界") : suggested ? tr("已填入建议") : tr("手动标定");
+      el.statusBadge.className = loaded ? "badge loaded" : "badge fresh";
       el.saveBtn.disabled = Boolean(err) || state.busy;
-      if (err) {
-        setMessage(err, "err");
+      if (!left && !right && !state.invalid.size && !state.dragging && !state.data.initial_bounds) {
+        setMessage(tr("初始范围仅供绘制，核对两端后才能保存。"), "info");
+      } else if (err) {
+        const pending = (!ready && !state.invalid.size) || state.dragging;
+        setMessage(err, pending ? "info" : "err");
       } else if (player.x < state.patrolLeft || player.x > state.patrolRight) {
-        setMessage(`起点在巡航区外，空闲时会向内返回。巡航宽度 ${fmt(width)} 游戏像素 · ${mode}`, "info");
+        setMessage(tr("起点在巡航区外，空闲时会向内返回。巡航宽度 {} 游戏像素 · {}", fmt(width), mode), "info");
       } else if (state.data.initial_bounds) {
-        setMessage(`巡航宽度 ${fmt(width)} 游戏像素 · ${mode}`, "ok");
+        setMessage(tr("巡航宽度 {} 游戏像素 · {}", fmt(width), mode), "ok");
       } else {
-        setMessage(`巡航宽度 ${fmt(width)} 游戏像素 · ${mode}`, "info");
+        setMessage(tr("巡航宽度 {} 游戏像素 · {}", fmt(width), mode), "info");
       }
     }
     draw();
@@ -1187,13 +1420,32 @@
     ctx.stroke();
     ctx.restore();
 
+    // The dashed centreline is drawn in the sampled minimap's coordinates.
+    const suggestion = state.data.suggestion;
+    if (suggestion?.bounds && el.suggestionLine.checked && suggestion.path?.length > 1) {
+      ctx.save();
+      ctx.beginPath();
+      suggestion.path.forEach(([sx, sy], i) => {
+        if (!i) ctx.moveTo(sx*z, sy*z);
+        else ctx.lineTo(sx*z, sy*z);
+      });
+      ctx.setLineDash([7, 5]);
+      ctx.strokeStyle = "#17122d";
+      ctx.lineWidth = 5;
+      ctx.stroke();
+      ctx.strokeStyle = "#e9d5ff";
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+      ctx.restore();
+    }
+
     // Outer and inner boundary lines and offset handles
     const outerHandleY = clamp(py * z - 20, 34, Math.max(34, ch - 56));
     const innerHandleY = clamp(py * z + 20, 56, Math.max(56, ch - 34));
-    drawHandle(lx, ch, outerHandleY, "#22d3ee", "外左", state.dragging === "left", "outer", "top");
-    drawHandle(rx, ch, outerHandleY, "#fb923c", "外右", state.dragging === "right", "outer", "top");
-    drawHandle(plx, ch, innerHandleY, "#34d399", "内左", state.dragging === "patrol_left", "inner", "bottom");
-    drawHandle(prx, ch, innerHandleY, "#f472b6", "内右", state.dragging === "patrol_right", "inner", "bottom");
+    drawHandle(lx, ch, outerHandleY, "#22d3ee", tr("外左"), state.dragging === "left", "outer", "top");
+    drawHandle(rx, ch, outerHandleY, "#fb923c", tr("外右"), state.dragging === "right", "outer", "top");
+    drawHandle(plx, ch, innerHandleY, "#34d399", tr("内左"), state.dragging === "patrol_left", "inner", "bottom");
+    drawHandle(prx, ch, innerHandleY, "#f472b6", tr("内右"), state.dragging === "patrol_right", "inner", "bottom");
 
     // Current player marker crosshair
     const pxs = px * z;
@@ -1308,27 +1560,52 @@
     return best ? best.key : null;
   }
 
-  function setEndpoint(which, value) {
-    if (!state.data) return;
-    const clamped = round2(clamp(value, 0, state.data.width));
-    if (which === "left") {
-      state.left = clamped;
-      applyAutoInner();
-    } else if (which === "right") {
-      state.right = clamped;
-      applyAutoInner();
-    } else if (which === "patrol_left") {
-      state.patrolLeft = clamped;
-      state.innerCustom = true;
-    } else if (which === "patrol_right") {
-      state.patrolRight = clamped;
-      state.innerCustom = true;
+  const inputs = {
+    left: el.inputLeft, right: el.inputRight, patrolLeft: el.inputPatrolLeft,
+    patrolRight: el.inputPatrolRight, heightTolerance: el.inputHeightTol, tolerance: el.inputTol,
+  };
+
+  function lockEditing(locked) {
+    for (const control of [...Object.values(inputs), ...el.nudgeButtons, el.rangeHeightTol,
+         el.rangeTol, el.resetBtn, el.restoreDefaultBtn, el.rebaseY]) control.disabled = locked;
+    el.confirmLeft.disabled = locked || state.invalid.has("left");
+    el.confirmRight.disabled = locked || state.invalid.has("right");
+    el.useSuggestion.disabled = locked || !state.data?.suggestion?.bounds;
+  }
+  lockEditing(true);
+
+  function fieldKey(field) {
+    return ({patrol_left: "patrolLeft", patrol_right: "patrolRight",
+             height_tolerance: "heightTolerance"})[field] || field;
+  }
+
+  function editValue(key, value, input = null) {
+    if (!editable()) return;
+    const outer = key === "left" || key === "right";
+    if (!Number.isFinite(value)) {
+      state.invalid.add(key);
+      if (outer) state.reviewed[key] = null;
+    } else {
+      state.invalid.delete(key);
+      if (outer) {
+        if (input || value !== state[key]) state.reviewed[key] = "manual";
+        state[key] = value;
+        applyAutoInner();
+      } else {
+        state[key] = value;
+        if (key === "patrolLeft" || key === "patrolRight") state.innerCustom = true;
+      }
     }
-    syncControls();
+    syncControls(input);
+  }
+
+  function setEndpoint(which, value) {
+    editValue(fieldKey(which), round2(clamp(value, 0, state.data.width)));
   }
 
   el.canvas.addEventListener("pointerdown", (ev) => {
-    if (!state.data || state.finished || ev.button !== 0) return;
+    if (!editable() || state.dragging || ev.button !== 0) return;
+    state.pointerId = ev.pointerId;
     const pt = eventToNative(ev);
     let target = pickHandle(pt);
     if (!target) {
@@ -1344,12 +1621,12 @@
   });
 
   el.canvas.addEventListener("pointermove", (ev) => {
-    if (!state.data) return;
+    if (!state.image || (state.dragging && state.pointerId !== ev.pointerId)) return;
     const pt = eventToNative(ev);
     state.hover = pt;
     const pxInt = Math.min(state.data.width - 1, Math.floor(pt.x));
     const pyInt = Math.min(state.data.height - 1, Math.floor(pt.y));
-    el.hoverReadout.textContent = `鼠标原生坐标: X=${fmt(pt.x)} (列 ${pxInt}), Y=${fmt(pt.y)} (行 ${pyInt})`;
+    el.hoverReadout.textContent = tr("鼠标原生坐标: X={} (列 {}), Y={} (行 {})", fmt(pt.x), pxInt, fmt(pt.y), pyInt);
 
     if (state.dragging && !state.finished) {
       el.canvas.style.cursor = "ew-resize";
@@ -1362,18 +1639,22 @@
   });
 
   function endDrag(ev) {
-    if (state.dragging) {
-      state.dragging = null;
-      try { el.canvas.releasePointerCapture(ev.pointerId); } catch (_) {}
-      draw();
+    if (!state.dragging || ev.pointerId !== state.pointerId) return;
+    if (ev.type !== "pointerup" && (state.dragging === "left" || state.dragging === "right")) {
+      state.reviewed[state.dragging] = null;
     }
+    state.dragging = null;
+    state.pointerId = null;
+    try { el.canvas.releasePointerCapture(ev.pointerId); } catch (_) {}
+    syncControls();
   }
   el.canvas.addEventListener("pointerup", endDrag);
   el.canvas.addEventListener("pointercancel", endDrag);
+  el.canvas.addEventListener("lostpointercapture", endDrag);
   el.canvas.addEventListener("pointerleave", () => {
     state.hover = null;
     if (!state.dragging) {
-      el.hoverReadout.textContent = "鼠标悬停查看原生像素坐标（拖动外圈青/橙菱形或内圈绿/粉圆点）";
+      el.hoverReadout.textContent = tr("鼠标悬停查看原生像素坐标（拖动外圈青/橙菱形或内圈绿/粉圆点）");
       draw();
     }
   });
@@ -1401,112 +1682,86 @@
   el.togglePreview.addEventListener("change", draw);
   el.toggleSnap.addEventListener("change", draw);
 
-  el.inputLeft.addEventListener("input", () => {
-    const v = el.inputLeft.value.trim() === "" ? NaN : Number(el.inputLeft.value);
-    if (Number.isFinite(v)) {
-      state.left = v;
-      applyAutoInner();
-      syncControls(el.inputLeft);
-    }
-  });
-  el.inputRight.addEventListener("input", () => {
-    const v = el.inputRight.value.trim() === "" ? NaN : Number(el.inputRight.value);
-    if (Number.isFinite(v)) {
-      state.right = v;
-      applyAutoInner();
-      syncControls(el.inputRight);
-    }
-  });
-  el.inputPatrolLeft.addEventListener("input", () => {
-    const v = el.inputPatrolLeft.value.trim() === "" ? NaN : Number(el.inputPatrolLeft.value);
-    if (Number.isFinite(v)) {
-      state.patrolLeft = v;
-      state.innerCustom = true;
-      syncControls(el.inputPatrolLeft);
-    }
-  });
-  el.inputPatrolRight.addEventListener("input", () => {
-    const v = el.inputPatrolRight.value.trim() === "" ? NaN : Number(el.inputPatrolRight.value);
-    if (Number.isFinite(v)) {
-      state.patrolRight = v;
-      state.innerCustom = true;
-      syncControls(el.inputPatrolRight);
-    }
-  });
-  el.inputHeightTol.addEventListener("input", () => {
-    const v = el.inputHeightTol.value.trim() === "" ? NaN : Number(el.inputHeightTol.value);
-    if (Number.isFinite(v)) {
-      state.heightTolerance = v;
-      syncControls(el.inputHeightTol);
-    }
-  });
-  el.rangeHeightTol.addEventListener("input", () => {
-    const v = Number(el.rangeHeightTol.value);
-    if (Number.isFinite(v)) {
-      state.heightTolerance = v;
+  for (const [key, input] of Object.entries(inputs)) {
+    input.addEventListener("input", () => {
+      editValue(key, input.value.trim() === "" ? NaN : Number(input.value), input);
+    });
+  }
+  for (const [key, box] of [["left", el.confirmLeft], ["right", el.confirmRight]]) {
+    box.addEventListener("change", () => {
+      if (!editable() || state.invalid.has(key)) return;
+      state.reviewed[key] = box.checked ? "manual" : null;
       syncControls();
-    }
-  });
-  el.inputTol.addEventListener("input", () => {
-    const v = el.inputTol.value.trim() === "" ? NaN : Number(el.inputTol.value);
-    if (Number.isFinite(v)) {
-      state.tolerance = v;
-      syncControls(el.inputTol);
-    }
-  });
-  el.rangeTol.addEventListener("input", () => {
-    const v = Number(el.rangeTol.value);
-    if (Number.isFinite(v)) {
-      state.tolerance = v;
-      syncControls();
-    }
-  });
+    });
+  }
+  el.rangeHeightTol.addEventListener("input", () => editValue("heightTolerance", Number(el.rangeHeightTol.value)));
+  el.rangeTol.addEventListener("input", () => editValue("tolerance", Number(el.rangeTol.value)));
 
   el.nudgeButtons.forEach((btn) => {
     btn.addEventListener("click", () => {
-      if (!state.data || state.finished) return;
-      const [field, deltaStr] = btn.dataset.nudge.split(":");
-      const delta = Number(deltaStr);
-      const maxHTol = state.data.settings.max_height_tolerance_px;
-      if (field === "left") {
-        state.left = round2(clamp(state.left + delta, 0, state.data.width));
-        applyAutoInner();
-      } else if (field === "right") {
-        state.right = round2(clamp(state.right + delta, 0, state.data.width));
-        applyAutoInner();
-      } else if (field === "patrol_left") {
-        state.patrolLeft = round2(clamp(state.patrolLeft + delta, 0, state.data.width));
-        state.innerCustom = true;
-      } else if (field === "patrol_right") {
-        state.patrolRight = round2(clamp(state.patrolRight + delta, 0, state.data.width));
-        state.innerCustom = true;
-      } else if (field === "height_tolerance") {
-        state.heightTolerance = round2(clamp(state.heightTolerance + delta, 0, maxHTol));
-      } else if (field === "tolerance") {
-        state.tolerance = round2(clamp(state.tolerance + delta, 0, state.data.settings.max_tolerance_px));
-      }
-      syncControls();
+      if (!editable()) return;
+      const [field, delta] = btn.dataset.nudge.split(":");
+      const key = fieldKey(field);
+      const max = key === "heightTolerance" ? state.data.settings.max_height_tolerance_px
+        : key === "tolerance" ? state.data.settings.max_tolerance_px : state.data.width;
+      editValue(key, round2(clamp(state[key] + Number(delta), 0, max)));
     });
   });
 
   el.restoreDefaultBtn.addEventListener("click", () => {
-    if (!state.data || state.finished) return;
+    if (!editable()) return;
+    state.invalid.delete("patrolLeft");
+    state.invalid.delete("patrolRight");
     state.innerCustom = false;
     applyAutoInner();
     syncControls();
   });
 
-  el.rebaseY.addEventListener("change", () => syncControls());
+  function showSuggestion(suggestion) {
+    el.proposed.hidden = !suggestion;
+    if (!suggestion) return;
+    const b = suggestion.bounds;
+    el.useSuggestion.hidden = !b;
+    document.getElementById("suggestionLabel").hidden = !b;
+    const issues = {
+      invalid_sample: tr("小地图信息不完整"),
+      unsupported_profile: tr("当前布局尚未校准"),
+      marker_uncertain: tr("黄点被挡或位置不确定"),
+      no_support: tr("脚下没有清晰的连续地形"),
+      ambiguous_support: tr("附近有多条可能的平台"),
+      too_narrow: tr("黄点离边缘太近或平台过窄"),
+      bounds_invalid: tr("跨度不符合巡航限制"),
+    };
+    el.suggestionNote.textContent = b
+      ? tr("外圈 {} – {} px。请核对斜坡和缺口，填入后可以拖动，点保存才会生效。", fmt(b.left), fmt(b.right))
+      : (issues[suggestion.reason] || tr("证据不足")) + tr("，请手动绘制范围。");
+  }
+  el.suggestionLine.addEventListener("change", draw);
+  el.useSuggestion.addEventListener("click", () => {
+    const b = state.data?.suggestion?.bounds;
+    if (!b || !editable() || state.dragging) return;
+    const proposed = computeDefaultBounds({...state.data, initial_bounds: b});
+    Object.assign(state, proposed);
+    state.innerCustom = false;
+    state.invalid.clear();
+    state.reviewed = {left: "suggestion", right: "suggestion"};
+    el.rebaseY.checked = true;
+    syncControls();
+    el.suggestionNote.textContent = tr("已填入建议，尚未保存。可拖动微调或点重置恢复原范围。");
+  });
+  el.rebaseY.addEventListener("change", () => {
+    if (!editable()) return;
+    // Old and suggested bounds may use different platform heights.
+    // A change of reference requires a fresh review of both endpoints.
+    state.reviewed = {left: null, right: null};
+    showSuggestion(state.data.suggestion);
+    syncControls();
+  });
   el.resetBtn.addEventListener("click", () => {
-    if (!state.baseline || state.finished) return;
+    if (!editable() || state.dragging) return;
     el.rebaseY.checked = false;
-    state.left = state.baseline.left;
-    state.right = state.baseline.right;
-    state.patrolLeft = state.baseline.patrolLeft;
-    state.patrolRight = state.baseline.patrolRight;
-    state.innerCustom = state.baseline.innerCustom;
-    state.tolerance = state.baseline.tolerance;
-    state.heightTolerance = state.baseline.heightTolerance;
+    restoreBaseline();
+    showSuggestion(state.data.suggestion);
     syncControls();
   });
 
@@ -1519,13 +1774,20 @@
     }
     state.busy = true;
     el.saveBtn.disabled = true;
-    setMessage("正在校验并保存…", "info");
+    lockEditing(true);
+    setMessage(tr("正在校验并保存…"), "info");
     try {
       const resp = await fetch("/api/save", {
         method: "POST",
         headers: apiHeaders(),
         body: JSON.stringify({
           y: platformY(),
+          review: {
+            id: state.data.review_id,
+            y: platformY(),
+            left: {value: state.left, source: state.reviewed.left},
+            right: {value: state.right, source: state.reviewed.right},
+          },
           left: Number(state.left),
           right: Number(state.right),
           patrol_left: Number(state.patrolLeft),
@@ -1538,21 +1800,21 @@
       if (!resp.ok || !payload.ok) {
         state.busy = false;
         syncControls();
-        setMessage(payload.error || `保存失败 (HTTP ${resp.status})`, "err");
+        setMessage(serverError(payload.error, tr("保存失败 (HTTP {})", resp.status)), "err");
         return;
       }
       const b = payload.bounds;
-      const innerTxt = Number.isFinite(b.patrol_left) ? ` · 内圈 [${fmt(b.patrol_left)}, ${fmt(b.patrol_right)}]` : "";
-      const htTxt = Number.isFinite(b.height_tolerance) ? ` · 高度 ±${fmt(b.height_tolerance)}` : "";
+      const innerTxt = Number.isFinite(b.patrol_left) ? tr(" · 内圈 [{}, {}]", fmt(b.patrol_left), fmt(b.patrol_right)) : "";
+      const htTxt = Number.isFinite(b.height_tolerance) ? tr(" · 高度 ±{}", fmt(b.height_tolerance)) : "";
       setFinished(
-        "已保存",
-        `已保存外圈 [${fmt(b.left)}, ${fmt(b.right)}]${innerTxt}（y=${fmt(b.y)}${htTxt}，水平容差 ${fmt(b.tolerance)} px）。可以关闭此标签页。`,
+        tr("已保存"),
+        tr("已保存外圈 [{}, {}]{}（y={}{}，水平容差 {} px）。可以关闭此标签页。", fmt(b.left), fmt(b.right), innerTxt, fmt(b.y), htTxt, fmt(b.tolerance)),
         "ok",
       );
     } catch (e) {
       state.busy = false;
       syncControls();
-      setMessage("保存请求失败：" + String(e && e.message ? e.message : e), "err");
+      setMessage(tr("保存请求失败：") + String(e && e.message ? e.message : e), "err");
     }
   }
 
@@ -1566,17 +1828,18 @@
         body: "{}",
       });
     } catch (_) {}
-    setFinished("已取消", "已取消标定，未保存修改。可以关闭此标签页。", "info");
+    setFinished(tr("已取消"), tr("已取消标定，未保存修改。可以关闭此标签页。"), "info");
   }
 
   el.saveBtn.addEventListener("click", doSave);
   el.cancelBtn.addEventListener("click", doCancel);
 
   window.addEventListener("keydown", (ev) => {
-    if (state.finished) return;
     if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "s") {
       ev.preventDefault();
-      doSave();
+      if (!ev.repeat) doSave();
+    } else if (state.finished) {
+      return;
     } else if (ev.key === "Escape") {
       ev.preventDefault();
       doCancel();
@@ -1601,9 +1864,16 @@
     } catch (_) {}
   });
 
+  function restoreBaseline() {
+    Object.assign(state, state.baseline);
+    state.invalid.clear();
+    const source = state.data.initial_bounds ? "saved" : null;
+    state.reviewed = {left: source, right: source};
+  }
+
   async function bootstrap() {
     if (!TOKEN) {
-      setFinished("令牌缺失", "缺少访问令牌，请通过启动工具打开本页面。", "err");
+      setFinished(tr("令牌缺失"), tr("缺少访问令牌，请通过启动工具打开本页面。"), "err");
       return;
     }
     try {
@@ -1613,8 +1883,14 @@
         cache: "no-store",
       });
       const data = await resp.json().catch(() => ({}));
+      if (state.finished || state.busy) return;
+      localize(data.language);
       if (!resp.ok || !data.ok) {
-        setFinished("加载失败", data.error || `无法加载采样 (HTTP ${resp.status})`, "err");
+        setFinished(tr("加载失败"), serverError(data.error, tr("无法加载采样 (HTTP {})", resp.status)), "err");
+        return;
+      }
+      if (!data.review_id || (!data.initial_bounds && !data.draft)) {
+        setFinished(tr("加载失败"), tr("标定会话已失效，请重新打开。"), "err");
         return;
       }
       state.data = data;
@@ -1637,37 +1913,37 @@
       el.rangeTol.max = String(data.settings.max_tolerance_px);
 
       if (data.initial_bounds) {
-        el.statusBadge.textContent = "已加载现有边界";
+        el.statusBadge.textContent = tr("已加载现有边界");
         el.statusBadge.className = "badge loaded";
       } else {
-        el.statusBadge.textContent = "新建标定";
+        el.statusBadge.textContent = tr("新建标定");
         el.statusBadge.className = "badge fresh";
       }
 
       document.getElementById("rebaseRow").hidden = !data.initial_bounds || data.initial_bounds.y === data.player.y;
       el.rebaseY.checked = false;
       const init = computeDefaultBounds(data);
-      state.baseline = Object.assign({}, init);
-      state.left = init.left;
-      state.right = init.right;
-      state.patrolLeft = init.patrolLeft;
-      state.patrolRight = init.patrolRight;
-      state.innerCustom = init.innerCustom;
-      state.tolerance = init.tolerance;
-      state.heightTolerance = init.heightTolerance;
+      showSuggestion(data.suggestion);
+      state.baseline = init;
+      restoreBaseline();
 
       const img = new Image();
       img.onload = () => {
+        if (state.finished || state.busy) return;
+        if (img.naturalWidth !== data.width || img.naturalHeight !== data.height) {
+          setFinished(tr("图像失败"), tr("小地图尺寸不符，请重新标定。"), "err");
+          return;
+        }
         state.image = img;
         fitZoom();
         syncControls();
       };
       img.onerror = () => {
-        setFinished("图像失败", "无法解码小地图 PNG 图像。", "err");
+        if (!state.finished && !state.busy) setFinished(tr("图像失败"), tr("无法解码小地图 PNG 图像。"), "err");
       };
       img.src = data.image_data_url;
     } catch (e) {
-      setFinished("连接失败", "无法连接本地标定服务：" + String(e && e.message ? e.message : e), "err");
+      setFinished(tr("连接失败"), tr("无法连接本地标定服务：") + String(e && e.message ? e.message : e), "err");
     }
   }
 

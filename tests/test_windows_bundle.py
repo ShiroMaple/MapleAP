@@ -19,6 +19,8 @@ def sources(tmp_path, monkeypatch):
     exe = out / "MSAP.exe"
     exe.write_bytes(b"verified executable")
     (project / "V019_INTEGRATION.md").write_text("完整包\n", encoding="utf8")
+    (project / "VERSION_PARITY.md").write_text("[功能](src/layout.py)\n", encoding="utf8")
+    (project / "EFFICIENCY.md").write_text("经验与收支\n", encoding="utf8")
     (project / "TEMPLATE_MANAGER.md").write_text("templates", encoding="utf8")
     (project / "MONSTER_EVIDENCE.md").write_text("[清单](config/profiles/test/file.json)", encoding="utf8")
     for path in ("config/appearance.json", "assets/private.png", "logs/msap.log", "build/trial.jsonl"):
@@ -47,7 +49,7 @@ def test_complete_zip_contains_only_current_outputs(sources):
     with ZipFile(path) as zip_file:
         assert {item.removeprefix(prefix) for item in zip_file.namelist()} == {
             "MSAP.exe", "Open-Classic-CN.cmd", "Open-MSCW-Classic.cmd", "Open-MSCW-Modern.cmd",
-            "使用说明.md", "TEMPLATE_MANAGER.md", "MONSTER_EVIDENCE.md",
+            "使用说明.md", "TEMPLATE_MANAGER.md", "MONSTER_EVIDENCE.md", "EFFICIENCY.md", "VERSION_PARITY.md",
             "assets/manifest.json", "assets/library/index.json",
         }
         assert all(name.startswith(prefix) for name in zip_file.namelist())
@@ -58,11 +60,25 @@ def test_complete_zip_contains_only_current_outputs(sources):
             lines = zip_file.read(prefix + cmd).decode("ascii").splitlines()
             assert lines == ["@echo off", 'cd /d "%~dp0"', f'start "" "%~dp0MSAP.exe" --profile {client}']
         assert zip_file.read(prefix + "使用说明.md").decode("utf8") == "完整包\n"
+        assert zip_file.read(prefix + "VERSION_PARITY.md").decode("utf8") == "功能\n"
+        assert zip_file.read(prefix + "EFFICIENCY.md").decode("utf8") == "经验与收支\n"
         assert b"config/profiles/" not in zip_file.read(prefix + "MONSTER_EVIDENCE.md")
         assert zip_file.read(prefix + "MSAP.exe") == exe.read_bytes()
         assert zip_file.read(prefix + "assets/library/index.json") == b"{}"
     assert bundle.windows_bundle(*sources, verify_only=True) == info
     assert (exe.parent / "assets/private.png").read_bytes() == b"private"
+
+
+@pytest.mark.parametrize("old_title", ["# MapleAP", "# MapleAP V0.1.0"])
+def test_guide_version_comes_from_package_without_rewriting_history(sources, old_title):
+    exe, project, version = sources
+    guide = project / "V019_INTEGRATION.md"
+    guide.write_text(old_title + " · Windows x64 使用说明\nV0.1.0 旧版变更\n", encoding="utf8")
+    path = Path(bundle.windows_bundle(*sources)["archive"])
+    with ZipFile(path) as archive:
+        text = archive.read(path.stem + "/使用说明.md").decode("utf8")
+        assert text == f"# MapleAP V{version} · Windows x64 使用说明\nV0.1.0 旧版变更\n"
+    assert guide.read_text("utf8").split(" · ")[0] == old_title
 
 
 def test_failed_rebuild_preserves_the_previous_zip(sources, monkeypatch):

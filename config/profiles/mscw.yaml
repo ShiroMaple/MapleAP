@@ -7,10 +7,19 @@
 # Stable calibration key for old maps, character files and historic recordings.
 profile_name: "mscw_classic"
 game_version: mscw
+game_language: en_US
 keyboard_layout: classic
 description: "MapleStory Classic Worlds (Classic Style - 方向键移动/Alt跳跃/Space对话)"
 
 desktop_hotkeys: {toggle: f8, stop: f12}
+# Suggested binding only. The user must explicitly select the town action.
+patrol_desktop:
+  town_key: "="
+health_exit_town: {settle_sec: 0.10, after_attack_sec: 0.8, poll_sec: 0.05, press_sec: 0.055, max_frame_age_sec: 0.24}
+# Read-only desktop shortcuts. The first choice is the platform default.
+desktop_capture_keys:
+  win32: [f7, pause, f13, f14, f15]
+  darwin: [f7, f13, f14, f15]
 
 # Target Game Window Configuration
 window:
@@ -64,8 +73,29 @@ keybindings:
 
 # Visual Perception & Template Assets
 vision:
+  # ScreenCaptureKit can round the same MSCW window by a pixel. Each row
+  # is a bright-pixel mask (leftmost bit first) of fixed, non-vital HUD text.
+  macos_geometry:
+    max_delta: [1, 1]
+    search_radius: 2
+    min_score: 0.81
+    min_margin: 0.14
+    top_left:  # minimap header
+      box: [6, 34, 24, 13]
+      rows: [16777215, 16777215, 16777215, 16777215, 12898526, 14374750, 14374750,
+             14374750, 14374750, 16777215, 16777215, 16777215, 16777215]
+    bottom_left:  # LV label
+      box: [294, 769, 22, 18]
+      rows: [0, 0, 0, 921100, 919052, 919068, 919320, 919320, 918328,
+             918320, 918448, 917936, 918000, 917987, 1044707, 1044707, 0, 0]
+    bottom_right:  # shortcut button
+      box: [1041, 782, 26, 11]
+      rows: [8192, 262144, 31579000, 46258992, 46340912, 12786480, 12786480,
+             46238512, 46190128, 0, 0]
   # Explicitly shared by this client's desktop jobs. Only the Black Pig
   # hunger pose is calibrated. An individual character preset takes priority.
+  pet_candidates:
+    little_white_yeti: "小白雪人"
   pet_food:
     template: black_pig_hungry.png
     key: "5"
@@ -88,7 +118,10 @@ vision:
     min_coverage: 0.94
     # MSCW only. Compare the two native name renderings before learning any pose.
     local_calibration:
-      jobs: [assassin, magician]
+      # HUD names and local portraits only. Action presets are declared separately in loadouts.
+      jobs: [beginner, warrior, fighter, page, spearman, magician, fp_wizard, il_wizard, cleric,
+             bowman, hunter, crossbowman, thief, assassin, bandit,
+             pirate, brawler, gunslinger, marauder, outlaw, buccaneer, corsair]
       plate_padding: [3, 3, 3, 2]
       min_ink: 36
       preview_box: [-58, -100, 58, 14]
@@ -124,6 +157,13 @@ vision:
       thief: Thief
       assassin: Assassin
       bandit: Bandit
+      pirate: Pirate
+      brawler: Brawler
+      gunslinger: Gunslinger
+      marauder: Marauder
+      outlaw: Outlaw
+      buccaneer: Buccaneer
+      corsair: Corsair
   exit_hide_icon:
     template: assets/templates/profiles/mscw_classic/v09/assassin_hide_top.png
     frame_size: [1366, 796]
@@ -139,6 +179,17 @@ vision:
   player_tracker:
     # Isolate name glyphs from the light industrial background at native resolution.
     glyph_min_gray: 220
+    # Stationary recovery only. A dimmed name can still have crisp glyphs
+    # beneath a portal or a floating message. Keep the normal startup check.
+    stationary_recovery:
+      timeout_s: 6.0
+      confirm_step_px: 26
+      contrast_window: 5
+      min_score: 0.77
+      min_visible: 0.80
+      min_mean_gray: 170
+      # Subpixel blending across adjacent columns on a resampled window.
+      horizontal_blend: {weight: 0.45, min_contrast: 0.67, min_score: 0.92}
   minimap:
     auto_detect: true
     require_profile_templates: true
@@ -159,10 +210,110 @@ vision:
       box: [48, 26, 142, 34]
       right_inset: 4  # Exclude the bright frame on narrower maps such as Sunset Sky.
       brightness_min: 240
+      # Local archive OCR on the original title strip, independent of map matching.
+      min_ink_ratio: 0.01
+      max_ink_ratio: 0.5
+      pad_px: 8
+      ocr_scale: 3
+      ocr_confidence: 0.85
+      ocr_min_ink_coverage: 0.95  # Avoid storing a partial title in the local library.
       max_difference: 0.5
       confirm_sec: 1.0
       same_title_grace_sec: 3.0
     player_marker_mode: "auto"
+    # Fresh dot and unchanged title, but weak registration: pause motion and attacks.
+    terrain_retry_sec: 6.0
+    # Passive two-dimensional mapping only. These settings never authorize movement.
+    mosaic:
+      interval_sec: 0.65
+      min_overlap: 0.45
+      min_score: 0.78
+      # MSCW translucent minimap, calibrated on Forbidden Entrance (macOS).
+      # A weak raw peak needs a unique, coincident high-pass peak and local support.
+      detail_match:
+        kernel_size: 5
+        min_raw_score: 0.70
+        # Registered scroll routes only. These candidates need both strip
+        # confirmation and a second distinct view at the same atlas offset.
+        retry_raw_score: 0.60
+        retry_overlap: 0.90
+        retry_gap_sec: 0.35
+        min_score: 0.84
+        min_region_score: 0.45
+        min_region_texture: 3.0
+      min_separation: 0.06
+      min_texture: 5.0
+      max_pixels: 524288
+      max_side: 2048
+      max_view_pixels: 100000
+    atlas: &mscw_map_atlas
+      strategy: widget
+      # Native margins (left, top, right, bottom), measured on Shallow Passage,
+      # The Hill East of Henesys and Sunset Sky. Preserve map-specific widths.
+      terrain_insets: [6, 73, 6, 15]
+      player_radius: 7
+      marker_radius: 6
+      # White glove on the terrain, including a cropped fingertip at the edge.
+      cursor:
+        bgr_min: [215, 215, 200]
+        size_min: [12, 16]
+        edge_size_min: [6, 6]
+        size_max: [26, 30]
+        fill: [0.25, 0.85]
+        diagonal_min: 2
+        padding: [3, 2, 12, 9]
+      # Compact cores surrounded by a neutral bright rim. The larger blue
+      # portal ring, green NPCs and aqua downward triangles are static.
+      halo: {radii: [2.8, 5.3], max_s: 72, min_v: 135, min_pixels: 6, edge_pixels: 3, min_sides: 3, edge_sides: 2}
+      markers:
+        # Red: Shallow Passage PNG. Light blue: moving dot in the 20261227
+        # 165814 recording (tail_312..338). Both have a 5x5, 21-pixel core.
+        red: {hue: [173, 6], min_sv: [115, 155], size: [2, 6], min_fill: 0.46, min_symmetry: 0}
+        light_blue: {hue: [86, 110], min_sv: [80, 160], size: [3, 6], min_fill: 0.5, min_symmetry: 0.70}
+        # Orange dots remain unverified. Require a solid core and the same rim.
+        orange: {hue: [7, 21], min_sv: [130, 190], size: [3, 6], min_fill: 0.5, min_symmetry: 0.75}
+    # Shallow Passage / Forbidden Entrance. Verified on a native screenshot
+    # and all 30 frames of the 20261227_165814 Windows recording tail.
+    horizontal_scroll:
+      strategy: paired_terrain_strips
+      widget_size: [220, 167]
+      title_sha256: "e52942958a69ad5ec4fd812c73365ef977b83c0be83e4021299c1d90d743691c"
+      terrain_box: [6, 73, 208, 79]  # native x, y, width, height, without widget chrome
+      strip_x: [50, 108]
+      strip_width: 50
+      marker_mask: *mscw_map_atlas
+      min_visible_fraction: 0.82
+      terrain_clip: 80
+      min_texture: 6.0
+      min_score: 0.70
+      min_separation: 0.10
+      # Forbidden Entrance, MSCW macOS. Native title and terrain checked against
+      # the 280 x 79 map canvas. The central pair fits the entire 72 px
+      # camera travel. Outer strips cover marker occlusion and low texture.
+      variants:
+        - strategy: paired_terrain_strips
+          widget_size: [220, 167]
+          title_sha256: "da7b1dd21624e3ef5416dd92ba1bf4ee516b6e149128dd1ac40fc913ddb7bf47"
+          # Only the verified macOS upper ledge. Three overlapping support
+          # sections and a fresh ground match are required across its short rise.
+          stationary_ramp: {rise_px: 14, minimap_y: [106, 108]}
+          terrain_box: [6, 73, 208, 79]
+          strip_x: [37, 72, 104, 139]
+          strip_width: 32
+          marker_mask: *mscw_map_atlas
+          min_visible_fraction: 0.82
+          terrain_clip: 80
+          min_texture: 6.0
+          min_score: 0.70
+          min_separation: 0.10
+          # Smooth light from behind the translucent widget can weaken both strips.
+          strip_detail:
+            kernel_size: 5
+            min_texture: 2.0
+            min_score: 0.72
+            min_separation: 0.25
+            raw_floor: 0.55
+            raw_separation: 0.04
   health_bar:
     enabled: true
     hp_red_excess: 24
@@ -468,3 +619,121 @@ physics:
   micro_step_tolerance_px: 0.8
   down_jump_crouch_ms: 65.0
   rope_grab_up_hold_ms: 850.0
+
+# Single-frame editor suggestion, native MSCW Classic minimap pixels.
+# Only calibrated for ledges with a visible lip above a dark underside.
+patrol_suggestion:
+  calibration: mscw_classic
+  keyboard_layout: classic
+  header_height: 70
+  border_width: 5
+  marker_radius: 4
+  core_radius: 1
+  core_bgr_min: [0, 197, 225]
+  core_bgr_max: [142, 255, 255]
+  # Offsets from the pixel containing the marker centre, not avatar coordinates.
+  foot_offsets: [6, 7]
+  ambiguous_below_px: 3
+  underside_rows: [2, 3]
+  underside_max: 15
+  lip_range: [12, 197]
+  contrast_min: 9
+  strong_contrast: 18
+  max_weak_run: 2
+  max_vertical_step: 1
+  max_trace_rise_px: 5  # Limit the edge search independently of the marked height band.
+  anchor_each_side: 5
+  inset_each_side: 1
+  min_span: 12
+
+# Offline-verified Windows MSCW Classic HUD. Boxes are native [x, y, w, h].
+# Each column mask describes a glyph, top pixel in the least significant bit.
+# Only glyphs are retained. No names, inventory values or level progression table.
+earnings:
+  key_presets: [classic, modern]  # Both overlays bind keys on the same calibrated MSCW HUD.
+  calibration: mscw_classic
+  keyboard_layout: classic
+  frame_size: [1366, 796]
+  experience:
+    box: [724, 768, 125, 7]
+    label: [127, 127, 102, 102, 102, 96, 64, 96, 123, 31, 31, 63, 113, 64, 0, 127, 127, 4, 4, 103, 103]
+    label_min: 190
+    text_x: 25
+    background: [44, 101]
+    bracket_luma: [142, 191]
+    digit_min: 220
+    digits:
+      "0": [62, 65, 65, 65, 62]
+      "1": [0, 2, 127, 0, 0]
+      "2": [66, 97, 81, 73, 70]
+      "3": [34, 65, 73, 73, 54]
+      "4": [24, 20, 18, 127, 16]
+      "5": [39, 73, 73, 73, 49]
+      "6": [62, 73, 73, 73, 50]
+      "7": [1, 1, 97, 17, 15]
+      "8": [54, 73, 73, 73, 54]
+      "9": [38, 73, 73, 73, 62]
+    # Include the surrounding letter spacing to reject missing punctuation.
+    gap: [0]
+    comma: [0, 0, 64, 32, 0, 0]
+    open: [0, 0, 0, 127, 65, 0, 0]
+    decimal: [0, 0, 64, 0, 0]
+    percent: [0, 66, 37, 18, 8, 36, 82, 33]
+    close: [0, 0, 65, 127]
+  bar:
+    box: [724, 784, 115, 3]
+    green_range: [140, 252]
+    red_min: 139
+    green_over_blue: 72
+    edge_slack_px: 2
+  level:
+    box: [297, 773, 59, 9]
+    label: [127, 127, 0, 0, 0, 0, 0, 0, 1, 31, 126, 112, 64, 120, 127, 7, 0, 0, 0]
+    label_min: 193
+    badge_x: [32, 44]
+    badge_width: 11
+    orange_step: 43
+    outside_max: 65
+    digit_offset: [2, 2]
+    background: [100, 180]
+    digit_min: 211
+    # The level badge uses a separate, bold font. Never guess an unseen digit.
+    digits:
+      "5": [39, 111, 73, 73, 73, 121, 49]
+      "6": [62, 127, 73, 73, 73, 123, 50]
+  # Reference position only. All three boxes move together with the title.
+  inventory_title:
+    box: [805, 90, 72, 5]
+    label: [31, 0, 1, 1, 31, 1, 1, 0, 31, 21, 21, 21, 17, 0, 31, 2, 4, 2, 31, 0, 0, 0, 0, 31, 0, 31, 2, 4, 8, 31, 0, 7, 8, 16, 8, 7, 0, 31, 21, 21, 21, 17, 0, 31, 2, 4, 8, 31, 0, 1, 1, 31, 1, 1, 0, 14, 17, 17, 17, 14, 0, 31, 5, 5, 5, 26, 0, 1, 2, 28, 2, 1]
+    ink_max: 30
+    background_min: 225
+  currency_label:
+    box: [968, 353, 29, 5]
+    label: [31, 2, 4, 2, 31, 0, 31, 21, 21, 21, 17, 0, 18, 21, 21, 21, 9, 0, 14, 17, 17, 17, 14, 0, 18, 21, 21, 21, 9]
+    ink_min: 226
+    background: [107, 208]
+  meso:
+    box: [819, 347, 145, 16]
+    border: [48, 108]
+    paper_min: 225
+    ink_max: 30
+    right_margin: 3
+    digit_top: 3
+    digit_height: 8
+    gap: [0]
+    comma: [0, 0, 192, 0, 0]
+    comma_tail: [0, 2, 1, 0, 0]
+    # Native inventory captures also use a narrower thousands separator.
+    comma_widths: [5, 4]
+    legacy_digits: ["0", "2", "7", "9"]
+    digits:
+      "0": [126, 129, 129, 129, 126]
+      "1": [0, 130, 255, 128, 0]
+      "2": [194, 161, 145, 137, 134]
+      "3": [66, 129, 137, 137, 118]
+      "4": [24, 20, 18, 255, 16]
+      "5": [79, 137, 137, 137, 113]
+      "6": [124, 138, 137, 137, 112]
+      "7": [1, 193, 49, 13, 3]
+      "8": [118, 137, 137, 137, 118]
+      "9": [14, 145, 145, 81, 62]

@@ -200,6 +200,36 @@ def test_requires_first_ping_before_running_runner():
         obs.close()
 
 
+def test_live_settings_replace_queued_values_and_preserve_guards():
+    from types import SimpleNamespace
+    from tools.patrol_worker import PatrolObserver
+    from tools.trial_context import observer_stop
+
+    obs = PatrolObserver()
+    cmd = b'settings {"hp_pct":65,"mp_pct":40,"one_shot":true,"skip_aligned_turn":false}'
+    assert obs._handle_line(cmd) and obs._handle_line(cmd.replace(b"65", b"69"))
+    settings = obs.take_settings()
+    assert obs.take_settings() is None and obs.stop_reason() is None
+    guard = SimpleNamespace(hp_stop_pct=25, next_hp_at=123)
+    battle = SimpleNamespace(allow_prediction=True)
+    executor = SimpleNamespace()
+    settings.apply(SimpleNamespace(supply_guard=guard, local_battle=battle), executor)
+    assert guard.hp_stop_pct == 25 and guard.next_hp_at == 123
+    assert (guard.hp_heal_pct, guard.mp_heal_pct) == (69, 40)
+    assert battle.one_shot and not executor.skip_aligned_turn
+    assert obs._handle_line(cmd)
+    for control in (b"pause", b"global_stop", b"pause"):
+        obs._handle_line(control)
+    assert observer_stop(obs) == "global_stop" and obs.take_settings() is None
+    obs._handle_line(b"takeover")
+    obs._handle_line(b"global_stop")
+    assert observer_stop(obs) == "human_required"
+    for bad in (cmd.replace(b"65", b"101"), cmd.replace(b"true", b"1"),
+                cmd.replace(b"}", b',"execute":true}'), cmd.replace(b"hp_pct", b"hp_stop_pct")):
+        obs = PatrolObserver()
+        assert not obs._handle_line(bad) and observer_stop(obs) == "interlock"
+
+
 def test_pause_takeover_priority_and_no_resume():
     in_r, in_w = os.pipe()
     events: list[dict] = []
@@ -454,10 +484,11 @@ def test_critical_events_preserved_under_event_flood():
     try:
         for i in range(pw.MAX_EVENTS + 50):
             obs.event("notice", i=i)
+        obs.event("recording_error", reason="recording_failed")
         obs.event("human_required", message="takeover")
         obs.event("final", reason="human_required", hide={"skipped": True}, elapsed=1.0)
         obs.event("error", message="after")
     finally:
         obs.close()
     kinds = {m["kind"] for m in emitted}
-    assert {"human_required", "final", "error"}.issubset(kinds)
+    assert {"human_required", "final", "error", "recording_error"}.issubset(kinds)

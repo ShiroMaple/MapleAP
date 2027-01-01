@@ -6,7 +6,6 @@ from pathlib import Path
 import sys
 
 from src.core.config import config
-from src.core.paths import get_bundle_root
 from src.gui.app import Desktop, create_application, has_patrol_console
 from src.gui.patrol_transport import PatrolTransport
 from src.gui.qt_compat import QtCore
@@ -55,6 +54,58 @@ def _check_job(args: list[str]) -> str:
     return expected["job"]
 
 
+def _check_offline_tools(win, profile):
+    """Also exercise lazily imported viewer tools in the actual frozen build."""
+    from tempfile import TemporaryDirectory
+    from src.core.patrol_performance import preset
+    from src.earnings.reader import EarningsReader
+    from src.gui.patrol_archive_dialog import ArchiveDialog
+    from src.gui.map_manager import MapManagerDialog
+    from src.core.map_survey import MapSurvey
+    from src.vision.map_observation import MapObserver
+    from src.vision.map_mosaic import MapMosaic
+    from src.gui.patrol_performance_dialog import PerformanceDialog
+    from src.gui.patrol_review import ReviewDialog
+    from src.gui.patrol_wallet_dialog import WalletCalibrationDialog
+    from src.replay.run_review import RunReview
+    from src.earnings.offline import analyze_recording
+
+    rates = win.dashboard.efficiency
+    if win.dashboard.tabs.widget(2) is not rates:
+        raise RuntimeError("Missing efficiency page")
+    if win.preview_meter.session is not None or rates.meter.isEnabled():
+        raise RuntimeError("Passive statistics require an active preview")
+    rates.details.setChecked(True)
+    rates.details.setChecked(False)
+    if rates.activity is None or not callable(RunReview) or not callable(analyze_recording):
+        raise RuntimeError("Missing review or activity tools")
+    selected = preset(win.performance_preset)
+    profile_data = config.profile_data(profile)
+    with TemporaryDirectory() as folder:
+        # macOS may place new temporary directories under /var -> /private/var.
+        # Resolve only our own test directory, never a user-selected archive.
+        root = Path(folder).resolve(strict=True)
+        dialogs = [PerformanceDialog(win, selected.name), ArchiveDialog(win, root)]
+        dialogs.append(ReviewDialog(win, None))
+        maps = MapSurvey(profile_data, root=root)
+        if not maps.available or maps.maps():
+            raise RuntimeError("Missing client map configuration")
+        MapObserver(profile_data)
+        MapMosaic(profile_data["vision"]["minimap"]["mosaic"])
+        dialogs.append(MapManagerDialog(win, maps, win.appearance.theme))
+        maps.close()
+        logger.info("Offline map manager and observation tools loaded")
+        from src.earnings import HUD_SELECTIONS, earnings_config
+        if profile in HUD_SELECTIONS:
+            if not EarningsReader(earnings_config(profile, profile_data)).enabled:
+                raise RuntimeError("Missing calibrated HUD reader")
+            dialogs.append(WalletCalibrationDialog(profile_data, parent=win, root=root))
+        for dialog in dialogs:
+            dialog.reject()
+            dialog.deleteLater()
+    logger.info("Offline review, efficiency, archive and performance tools loaded")
+
+
 def check_desktop(profile: str) -> list[str]:
     profile = profile or config.get("desktop_profile") or config.get("active_profile")
     classic = profile == "classic_cn"
@@ -70,9 +121,11 @@ def check_desktop(profile: str) -> list[str]:
         from src.vision.stat_checker import _get_ocr_engine
         _get_ocr_engine()
         logger.info("HUD recognition models loaded")
-    for page in ("patrol_bounds.html", "paired_editor.html"):
-        if not (Path(get_bundle_root()) / "tools" / page).read_text(encoding="utf8").strip():
-            raise RuntimeError(f"Missing editor page: {page}")
+    from src.gui.route_editor import RouteEditorDialog
+    from tools.native_routes import SinglePlan, edit_paired
+    if not all(callable(item) for item in (RouteEditorDialog, SinglePlan, edit_paired)):
+        raise RuntimeError("Native route editor unavailable")
+    logger.info("Native single and paired editors loaded")
     app = create_application(["MSAP", "-platform", "offscreen"])
     if app.platformName() != "offscreen" or app.applicationVersion() != __version__:
         raise RuntimeError("Unexpected Qt platform or application version")
@@ -80,9 +133,10 @@ def check_desktop(profile: str) -> list[str]:
     win = desktop.window
     try:
         app.processEvents()
+        _check_offline_tools(win, profile)
         if classic:
             if (not win.isVisible() or win.source or win.transport.busy or win.run.isEnabled()
-                    or win.manual.isEnabled() or not win.capture.isEnabled() or win.layout_box.isVisible()
+                    or win.manual.isEnabled() or not win.capture.isEnabled() or not win.layout_box.isVisible() or win.layout_box.currentText() != "Classic"
                     or config.get("vision.player_identity.reader") != "classic_hud"):
                 raise RuntimeError("Unexpected CN offline desktop state")
             from src.decision.classic_patrol import ClassicRoute
@@ -91,13 +145,15 @@ def check_desktop(profile: str) -> list[str]:
             _load_classic_config(raw)
             if not ClassicRoute(raw).options["enabled"] or not win.classic.isVisible():
                 raise RuntimeError("Missing CN patrol controls")
-            if (win.classic.current_combat_mode() != "target" or win.classic.seconds.value() != 0
-                    or win.classic.hp_enabled.isChecked() or win.classic.mp_enabled.isChecked()
+            if (win.classic.current_combat_mode() != "target" or win.panel.cb_timer.isChecked()
+                    or not win.sample_player.isVisible() or not win.dashboard.layers.isVisible()
+                    or (win.classic.hp_pct.value(), win.classic.mp_pct.value()) != win.panel.defaults.supply
+                    or win.classic.combo_record.currentData() != win.panel.defaults.record_mode
                     or not win.panel.isVisible() or not win.panel.run_mode_box.isVisible()
                     or not win.mode_switch.isVisible() or not win.panel.radio_read_only.isChecked()
-                    or win.panel.radio_execute.isEnabled() or win.panel.env_tabs.count() != 1):
+                    or win.panel.radio_execute.isEnabled() or win.panel.env_tabs.count() != 4):
                 raise RuntimeError("Unexpected CN offline defaults")
-            return ["classic_cn (HUD and single-platform preflight)"]
+            return ["classic_cn (shared console and four route modes)"]
         if (not desktop.patrol or not win.isVisible() or win.state != "ready"
                 or win.source is not None or win.transport.busy or win.plan is not None
                 or win.panel.cb_timer.isChecked() or not win.panel.radio_execute.isChecked()):
@@ -107,6 +163,10 @@ def check_desktop(profile: str) -> list[str]:
         jobs = []
         for i in range(win.panel.job_tabs.count()):
             win.panel.job_tabs.setCurrentIndex(i)
+            if win.panel._active_job().local_preset:
+                # These jobs have settings but no packaged player identity.
+                # A real nameplate is mandatory even for the read-only worker.
+                continue
             jobs.append(_check_job(win.panel.arguments()))
         if not jobs or len(set(jobs)) != len(jobs):
             raise RuntimeError("Expected distinct calibrated jobs")

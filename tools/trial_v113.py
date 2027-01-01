@@ -1,5 +1,5 @@
 """V0.11.3 single-platform trial with partial edge detection and stationary attacks."""
-import cv2
+from src.vision.edge_targets import detect_edge_targets, prepare_edge_targets
 
 from tools.trial_v112 import StablePlatform, ContinuousExecutor, TailImages, main
 
@@ -7,35 +7,11 @@ from tools.trial_v112 import StablePlatform, ContinuousExecutor, TailImages, mai
 class EdgePlatform(StablePlatform):
     version = "0.11.3"
 
+    def prepare_pixels(self, frame):
+        prepare_edge_targets(self, frame)
+
     def detect(self, frame):
-        x, y = self.center
-        w = frame.shape[1]
-        poses = self.probe.poses
-        above = self.above
-        if getattr(self, "discovery", None) is not None:
-            poses = self.discovery.active_poses
-            if not poses:
-                return dict(direct=[], partial_candidates=[])
-            above = max(p[4] for p in poses) + self.motion.search_px
-        padding = getattr(self, "vertical_padding", 0)
-        l, t = max(0, x-self.radius), max(0, y-above-padding)
-        r = min(w, x+self.radius)
-        crop = frame[t:y+self.below+padding, l:r]
-        # Keep normal template scores and NMS. Only extend actual screen edges.
-        pad = max(p[3] for p in poses)
-        left, right = pad if l == 0 else 0, pad if r == w else 0
-        if left or right:
-            crop = cv2.copyMakeBorder(crop, 0, 0, left, right, cv2.BORDER_CONSTANT)
-        bounds = {}
-        if getattr(self.probe, "has_candidates", False) is True:
-            bounds["min_bottom"] = max(0, y - t - self.motion.search_px - padding)
-        strong, weak = self.probe.detect_with_support(crop, self.minimum, **bounds)
-        for hits in (strong, weak):
-            hits[:] = [hit for hit in hits if left <= (hit["box"][0]+hit["box"][2])/2 < left+r-l]
-        for item in strong+weak:
-            a, b, c, d = item["box"]
-            item["box"] = [max(l, a+l-left), b+t, min(r, c+l-left), d+t]
-        return dict(direct=strong, partial_candidates=weak)
+        return detect_edge_targets(self, frame)
 
 
 class EdgeExecutor(ContinuousExecutor):

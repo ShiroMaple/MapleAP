@@ -67,6 +67,7 @@ class State:
     last_interrupt_at: float | None = None
     combat_since: float | None = None
     patrol_until: float | None = None
+    recovery_sample: movement.Observation | None = None
 
 
 @dataclass(frozen=True)
@@ -198,17 +199,39 @@ def decide(state: State, snapshot: Snapshot, limits: Limits) -> Decision:
             state,
             session=snapshot.requested,
             last_interrupt_at=snapshot.now,
+            recovery_sample=None,
             combat_since=None,
             patrol_until=None,
             movement_state=_interrupt_move(state, snapshot, limits),
         )
         return _finish(cancelled, Action.HOLD, snapshot.requested.value, cancel=state.session is not snapshot.requested)
 
-    if state.movement_state.goal_id == snapshot.goal_id and state.movement_state.phase is movement.Phase.FAILED:
-        return _finish(replace(state, session=Session.PAUSED), Action.HOLD, "recovery_limit_reached")
+    motion = state.movement_state
+    if motion.goal_id == snapshot.goal_id and motion.phase is movement.Phase.FAILED:
+        # Exhausting attempts suspends this goal. Only real progress in a
+        # later observation can grant a new attempt budget on the same goal.
+        frame = snapshot.frame
+        obs = frame.approach if frame else None
+        previous = motion.last_observation
+        if (not obs or not previous or frame.battle_map is not True
+                or obs.goal_id != snapshot.goal_id or obs.sequence <= previous.sequence
+                or obs.captured_at <= previous.captured_at or not _fresh(snapshot.now, obs.captured_at, limits)
+                or not _fresh(snapshot.now, frame.captured_at, limits)
+                or (state.last_interrupt_at is not None and obs.captured_at <= state.last_interrupt_at)
+                or not 0 <= obs.remaining_distance <= max(limits.movement.arrival_tolerance,
+                                                         previous.remaining_distance - limits.movement.min_progress)):
+            return _finish(replace(state, session=Session.PAUSED, recovery_sample=None),
+                           Action.HOLD, "recovery_limit_reached")
+        first = state.recovery_sample
+        if (not first or obs.sequence <= first.sequence
+                or not 0 < obs.captured_at - first.captured_at <= limits.movement.observation_max_age):
+            return _finish(replace(state, session=Session.PAUSED, recovery_sample=obs),
+                           Action.HOLD, "recovery_confirming")
+        state = replace(state, movement_state=movement.MovementState(goal_id=snapshot.goal_id),
+                        combat_since=None, patrol_until=None, recovery_sample=None)
 
     if state.movement_state.goal_id != snapshot.goal_id:
-        state = replace(state, combat_since=None, patrol_until=None)
+        state = replace(state, combat_since=None, patrol_until=None, recovery_sample=None)
     state = replace(state, session=Session.RUNNING)
     frame = snapshot.frame
     if frame is None or not _fresh(snapshot.now, frame.captured_at, limits):

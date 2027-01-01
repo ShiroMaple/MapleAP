@@ -78,6 +78,31 @@ def test_marker_progress_not_camera_drives_stall_even_without_floor():
     assert row["reason"] == "exploration_stalled" and "marked_walk" not in row
 
 
+@pytest.mark.parametrize("side,dx", [("right", 1), ("left", -1), ("right", 0), ("right", -1)])
+def test_registered_sweep_counts_real_progress_without_authorizing_marker_walks(side, dx):
+    pipe = _make_pair()[0]
+    pb = pipe.patrol_bounds = interval(registered=True)
+    search = pipe.search
+    search.sweep_target = pb.endpoint = side
+    search.options = dict(search.options, stalled_sec=.8, max_leg_sec=1.5)
+    search.explore_events.put(("start", 1, side, 1., "explore"))
+    advancing = (dx > 0 if side == "right" else dx < 0)
+    # A moving camera can report forward screen displacement while the
+    # registered point stands still or gets pushed backwards.
+    for index, at in enumerate((1., 1.3, 1.6, 1.9, 2.2, 2.5)):
+        offset = (0 if advancing else -30 * index, 0)
+        row = _row(side, "explore", side, facing=side)
+        pb.reader.set_next(_sample(34 + index*dx, 105.5))
+        _run_frame(pb, pipe, row, None, at)
+        assert "marked_walk" not in row
+        if search.check_stall(row, at, offset):
+            break
+    # Genuine stalls still stop, and progress never resets the whole-leg limit.
+    assert at == (2.5 if advancing else 1.9)
+    assert row["reason"] == "exploration_stalled"
+    assert row["patrol_elapsed"]["stalled"] == (0. if advancing else .9)
+
+
 @pytest.mark.parametrize("executed", [True, False])
 def test_reverse_approach_rebases_patrol_only_on_execution(executed):
     search = _make_pair()[0].search

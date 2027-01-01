@@ -1,7 +1,9 @@
 """Extend a single platform span along a continuous gentle visual grade."""
 from dataclasses import dataclass
 import math
+from statistics import median
 
+import cv2
 import numpy as np
 
 
@@ -50,10 +52,6 @@ def _normalize_ignore(ignore):
     return tuple((int(l), int(t), int(r), int(b)) for l, t, r, b in ignore)
 
 
-def _is_masked(masks, cx, cy):
-    return any(l <= cx < r and t <= cy < b for l, t, r, b in masks)
-
-
 def _estimate_seed(image, y, x0, x1, side, masks, cfg):
     # The sky and a dark prop can trade places immediately above the ground.
     # Follow the material *below* a strong edge, independent of its polarity.
@@ -85,6 +83,42 @@ def _estimate_seed(image, y, x0, x1, side, masks, cfg):
     return round(float(np.median(ys[-cfg.max_gap-1:]))), ref
 
 
+def _grade_scores(image, left, right, top, bottom, masks, ref, cfg):
+    """Exact edge/material checks for a small block of possible trace positions.
+
+    A masked point is -1 (stop if it is the current tip). Other rejected
+    candidates score zero. Rows span [top, bottom) and only this image is used.
+    """
+    above = image[top-1:bottom-1, left:right]
+    first = image[top+1:bottom+1, left:right]
+    if image.dtype == np.uint8:
+        b, g, r = cv2.split(cv2.absdiff(first, above))
+        strength = cv2.max(cv2.max(b, g), r).astype(np.int16)
+    else:
+        strength = np.abs(first.astype(np.int16) - above.astype(np.int16)).max(axis=2)
+    strength[strength < cfg.contrast] = 0
+    if cfg.surface_rows == 3 and image.dtype == np.uint8:
+        second = image[top+2:bottom+2, left:right]
+        third = image[top+3:bottom+3, left:right]
+        # Channel-wise median of three bytes without a sort per candidate.
+        median_px = cv2.max(cv2.min(first, second), cv2.min(cv2.max(first, second), third))
+        b, g, r = cv2.split(median_px)
+        dist2 = (b-ref[0])**2 + (g-ref[1])**2 + (r-ref[2])**2
+        strength[dist2 > cfg.surface_dist**2] = 0
+    else:
+        ys, xs = np.nonzero(strength)
+        if len(xs):
+            below = image[top + ys[:, None] + np.arange(1, cfg.surface_rows+1), left + xs[:, None]]
+            delta = np.median(below, axis=1) - ref
+            strength[ys, xs] *= (delta * delta).sum(axis=1) <= cfg.surface_dist**2
+    for l, t, r, b in masks:
+        x0, x1 = max(l, left), min(r, right)
+        y0, y1 = max(t, top), min(b, bottom)
+        if x0 < x1 and y0 < y1:
+            strength[y0-top:y1-top, x0-left:x1-left] = -1
+    return strength.T.tolist()
+
+
 def _trace_side(image, y, bound_x, side, masks, cfg):
     h, w = image.shape[:2]
     x0, x1 = (bound_x - cfg.window, bound_x) if side > 0 else (bound_x, bound_x + cfg.window)
@@ -103,38 +137,35 @@ def _trace_side(image, y, bound_x, side, masks, cfg):
     seg_hits = []
     tip_span = cfg.max_gap + 1
 
+    left = right = top = bottom = 0
     while 0 <= cx < w:
-        if _is_masked(masks, cx, cur_y):
-            break
         lo = max(1, cur_y - cfg.step_y)
         hi = min(h - 1 - cfg.surface_rows, cur_y + cfg.step_y)
         if lo > hi:
             break
-        col = image[lo-1:hi+2, cx].astype(np.int16)
-        proj = np.abs(col[2:]-col[:-2]).max(axis=1)
+        if not left <= cx < right or lo < top or hi >= bottom:
+            # The block only bounds temporary work. Refill whenever the full
+            # original search band no longer fits, including a sharp turn.
+            reach = 3 * cfg.window
+            left, right = (cx, min(w, cx + reach)) if side > 0 else (max(0, cx + 1 - reach), cx + 1)
+            top, bottom = max(1, lo - cfg.band), min(h - cfg.surface_rows, hi + 1 + cfg.band)
+            scores = _grade_scores(image, left, right, top, bottom, masks, ref_bgr, cfg)
+        col = scores[cx-left]
+        if col[cur_y-top] < 0:
+            break
+        # Closest row wins, then stronger contrast, then smaller y on ties.
         best = None
-        for i in range(len(proj)):
-            val = float(proj[i])
-            if val < cfg.contrast:
-                continue
-            yy = lo + i
-            if _is_masked(masks, cx, yy):
-                continue
-            below = image[yy+1:yy+1+cfg.surface_rows, cx]
-            if cfg.surface_rows == 3:
-                below = np.sort(below, axis=0)[1]
-            else:
-                below = np.median(below, axis=0)
-            delta = below - ref_bgr
-            if delta @ delta > cfg.surface_dist**2:
-                continue
-            key = (abs(yy - cur_y), -val)
-            if best is None or key < best[0]:
-                best = (key, yy)
+        for dist in range(cfg.step_y + 1):
+            up, down = cur_y - dist, cur_y + dist
+            a = col[up-top] if up >= lo else 0
+            b = col[down-top] if down <= hi else 0
+            if a > 0 or b > 0:
+                best = up if a >= b else down
+                break
 
         seg_len += 1
         if best is not None:
-            cur_y = best[1]
+            cur_y = best
             gap = 0
             seg_hits.append((cx, cur_y))
         else:
@@ -146,12 +177,12 @@ def _trace_side(image, y, bound_x, side, masks, cfg):
             if len(seg_hits) < cfg.votes:
                 break
             tail = seg_hits[-min(tip_span, len(seg_hits)):]
-            end_y = float(np.median([p[1] for p in tail]))
+            end_y = float(median(p[1] for p in tail))
             if abs(end_y - seg_start_y) / seg_len > cfg.max_slope:
                 break
             last_x = seg_hits[-1][0]
             accepted = last_x + 1 if side > 0 else last_x
-            seg_ys.append(float(np.median([p[1] for p in seg_hits])))
+            seg_ys.append(float(median(p[1] for p in seg_hits)))
             seg_start_y = end_y
             seg_len = 0
             seg_hits = []

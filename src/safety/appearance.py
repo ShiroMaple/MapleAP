@@ -10,6 +10,7 @@ from typing import Any
 import cv2
 import numpy as np
 
+from src.core import frame_work
 from src.core.image_io import read_image
 from src.core.paths import resolve_resource_dirs, resolve_resource_path
 
@@ -143,11 +144,12 @@ class AppearanceWatch:
             return False
         self._last_poll = now
 
-        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        gray = frame_work.grayscale(frame)
+        frame_work.prepare_templates(gray, (tpl for _, tpl, _ in self._variants))
         best: dict[str, Any] | None = None
         for mirrored, tpl_gray, tpl_bgr in self._variants:
-            result = cv2.matchTemplate(gray, tpl_gray, cv2.TM_CCOEFF_NORMED)
-            _, raw_score, _, (x, y) = cv2.minMaxLoc(result)
+            _, raw_score, _, (x, y) = frame_work.resolve(
+                "appearance_match_max_ms", frame_work.template_peak, gray, tpl_gray)
             score = float(raw_score)
             if not isfinite(score) or score < self.min_similarity:
                 continue

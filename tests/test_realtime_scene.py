@@ -143,6 +143,34 @@ def test_appearance_halts_before_next_decision(trial):
     pipeline.step.assert_not_called()
 
 
+@pytest.mark.parametrize("reason", ["health", "appearance_alert", "position_lost", "map_review"])
+def test_safety_action_precedes_optional_image_copy(trial, reason):
+    from src.decision.scene_loop import SceneLoop
+    from time import monotonic
+    trial.clock, trial.deadline = monotonic, monotonic() + 5
+    trial.active = "left"
+    pipeline = Mock(stop_reason="position_lost" if reason == "position_lost" else None)
+    pipeline.step.return_value = dict(intent("pause"), reason=reason, map_review={"elapsed": 0})
+    watch = Mock(poll=Mock(return_value=reason == "appearance_alert"))
+    loop = SceneLoop(trial, pipeline, lambda _: 0 if reason == "health" else 100, Mock(), appearance=watch)
+    checks = []
+
+    def on_copy():
+        checks.append((trial.stopped.is_set(), trial.cancel.is_set(), loop.intents.empty()))
+        return None
+
+    frame = Mock(copy=Mock(side_effect=on_copy))
+    loop.frames.publish((1, monotonic(), frame))
+    if reason == "map_review":
+        loop.frames.get = Mock(side_effect=[(1, monotonic(), frame), None])
+    loop.decide()
+    expected = (False, True, False) if reason == "map_review" else (True, True, True)
+    assert checks and all(check == expected for check in checks)
+    if reason == "map_review":
+        assert loop.rows[0]["timing"]["publish_ms"] >= 0
+    trial.keys.key_down.assert_not_called()
+
+
 def test_decision_failure_preserves_stop_reason(trial):
     from src.decision.scene_loop import SceneLoop
     from time import monotonic
@@ -155,6 +183,62 @@ def test_decision_failure_preserves_stop_reason(trial):
         loop.run([(1, monotonic(), object())])
     assert trial.reason == "decision_error"
     assert "missing plate" in loop.errors[0]
+    trial.keys.key_down.assert_not_called()
+    trial.keys.release_all.assert_called()
+
+
+@pytest.mark.parametrize("threads", [1, 4, 8, 20])
+def test_vision_worker_respects_lower_thread_limits(monkeypatch, threads):
+    from src.core import frame_work
+
+    selected = []
+    monkeypatch.setattr(frame_work.cv2, "getNumThreads", lambda: threads)
+    monkeypatch.setattr(frame_work.cv2, "setNumThreads", selected.append)
+    frame_work.limit_worker_threads()
+    assert selected == ([8] if threads > 8 else [])
+
+
+@pytest.mark.parametrize("delta, reason", [(.031, "stale_result"), (.00, "stale_capture")])
+def test_freshness_guard_logs_unpublished_frame_without_authorizing_keys(trial, delta, reason):
+    from src.decision.scene_loop import SceneLoop
+    from types import SimpleNamespace
+    from time import perf_counter
+    from concurrent.futures import ThreadPoolExecutor
+
+    image = np.zeros((8, 12, 3), np.uint8)
+    pipe = Realtime.__new__(Realtime)
+    pipe.size = image.shape[1::-1]
+    pipe.age_limit = .35
+    pipe.index, pipe.stop_reason, pipe.previous = 0, None, None
+    pipe.warning = Mock(waiting=False)
+    pipe.warning.poll.return_value = False, 0
+    pipe.detect = Mock(return_value={"direct": []})
+    pipe.marker = Mock(matches=lambda f: False)
+    pipe.scene = Mock()
+    pipe.scene.step.return_value = dict(registered=True, player=dict(screen=(4, 6)), reference=None)
+    pipe.policy = SimpleNamespace(step=lambda *_: intent())
+    start = 1.36 - delta
+    clock = iter((start, start, start, 1.36)).__next__
+    pipe.step = lambda frame, at: Realtime.step(pipe, frame, at, clock)
+    loop = SceneLoop(trial, pipe, lambda _: 90., Mock())
+    with ThreadPoolExecutor(2) as pool:
+        loop.vision_pool = pool
+        # Only the last pending capture may reach the worker.
+        loop.frames.publish((1, .9, image, dict(grab_ms=10), perf_counter()))
+        loop.frames.publish((2, 1., image, dict(grab_ms=20), perf_counter()))
+        loop.decide()
+    assert trial.reason == reason and not loop.rows and loop.intents.empty()
+    assert loop.stop_timing["frame"] == 2
+    t = loop.stop_timing["timing"]
+    assert t["grab_ms"] == 20 and t["skipped"] == 1 and t["wait_ms"] >= 0
+    assert t["input_age_ms"] == pytest.approx((start - 1.) * 1000)
+    assert loop.timing_summary()["stages"]["pipeline_ms"]["n"] == 1
+    assert loop.timing_summary()["stages"]["decision_age_ms"]["n"] == 1
+    if delta:
+        assert t["check_age_ms"] == 360 and t["warning_ms"] >= 0 and t["scene_ms"] >= 0
+        assert loop.stop_timing["age_ms"] == pytest.approx(360)
+    else:
+        pipe.detect.assert_not_called()
     trial.keys.key_down.assert_not_called()
     trial.keys.release_all.assert_called()
 
@@ -198,4 +282,31 @@ def test_session_runs_discovery_off_thread_and_stops_it(trial):
     assert finished.is_set()
     assert discovery.begin_frame.call_args.args == pipeline.step.call_args.args
     assert trial.reason == "done"
+    trial.keys.key_down.assert_not_called()
+
+def test_live_edit_applies_once_on_decision_thread_and_is_logged(trial):
+    from types import SimpleNamespace
+    from src.decision.scene_loop import SceneLoop
+    from src.decision.live_settings import LiveSettings
+    from tools.patrol_worker import PatrolObserver
+    observer = PatrolObserver()
+    settings = LiveSettings(64, 42, False, True)
+    observer._settings = settings
+    guard = SimpleNamespace(hp_stop_pct=25, next_hp_at=9.)
+    pipe = SimpleNamespace(local_battle=SimpleNamespace(allow_prediction=True), supply_guard=guard,
+                           stop_reason=None)
+    loop = SceneLoop(trial, pipe, lambda _: 90., Mock(), observer=observer)
+
+    def step(frame, at):
+        assert guard.hp_heal_pct == 64 and guard.mp_heal_pct == 42 and pipe.local_battle.one_shot
+        assert guard.next_hp_at == 9. and guard.hp_stop_pct == 25
+        loop.frames.publish(None)
+        return dict(action="idle")
+
+    pipe.step = step
+    loop.frames.publish((1, 1., np.zeros((8, 12, 3), np.uint8)))
+    loop.decide()
+    assert loop.rows[0]["settings_applied"] == settings.to_dict()
+    assert observer.take_settings() is None
+    assert any(ev["kind"] == "settings_applied" for ev in observer._events)
     trial.keys.key_down.assert_not_called()

@@ -1,4 +1,4 @@
-"""Optional periodic same-layer drop sweep and return for Assassin stationary mode."""
+"""Optional periodic same-layer drop sweep and return for stationary mode."""
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -613,7 +613,7 @@ class StationaryLoot:
         if facing == "back":
             self._record(row, "hanging")
             return self._emit_hold(row) if self.active else None
-        if facing not in ("left", "right"):
+        if facing not in ("left", "right") and not (facing is None and row.get("pose_missing")):
             self._record(row, "face_unconfirmed")
             return self._emit_hold(row) if self.active else None
 

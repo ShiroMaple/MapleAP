@@ -5,7 +5,7 @@ import tempfile
 
 from src.core.config import config
 
-_OBSERVER_STOP_REASONS = ("paused", "human_required", "interlock")
+_OBSERVER_STOP_REASONS = ("paused", "global_stop", "human_required", "interlock")
 
 
 def observer_stop(observer):

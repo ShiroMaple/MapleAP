@@ -92,10 +92,18 @@ def test_static_camera_resets_after_translation_or_missing_features(profile):
     assert probe.inspect(img) == "reference"
 
 
-def test_frame_tap_records_repeats_in_order_and_stops_at_limit(tmp_path):
+def test_frame_tap_records_repeats_in_order_and_stops_at_limit(tmp_path, monkeypatch):
+    import sys
+    from types import SimpleNamespace
+
     ctx = AppContext()
     img = np.zeros((40, 60, 3), np.uint8)
     rec = Recorder(tmp_path, "profile", (60, 40), max_frames=3)
+    # A tight synthetic producer can publish all four images in a single
+    # Windows clock tick. Model successive captures on the context only.
+    ticks = iter(rec.started + i / 30 for i in range(4))
+    monkeypatch.setattr(sys.modules[AppContext.__module__], "time",
+                        SimpleNamespace(time=time.time, monotonic=lambda: next(ticks)))
     ctx.attach_recorder(rec)
     with pytest.raises(RuntimeError):
         ctx.attach_recorder(rec)
@@ -117,6 +125,15 @@ def test_frame_tap_records_repeats_in_order_and_stops_at_limit(tmp_path):
     (source.path/"sequence.json").write_text(json.dumps(source.meta))
     with pytest.raises(ValueError):
         Sequence(source.path, "profile", (60, 40))
+
+
+def test_recorder_rejects_identical_capture_timestamps(tmp_path):
+    rec = Recorder(tmp_path, "profile", (60, 40))
+    img = np.zeros((40, 60, 3), np.uint8)
+    rec.offer(img, 1, rec.started, 1)
+    rec.offer(img, 2, rec.started, 1)
+    result = rec.finish()
+    assert len(result.frames) == 1 and result.meta["stop"] == "gap"
 
 
 @pytest.mark.parametrize("failure", ["window", "size", "gap", "duration", "stale", "overload"])

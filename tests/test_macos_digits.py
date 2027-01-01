@@ -60,6 +60,15 @@ def test_digit_press_sends_down_and_up_with_ansi_keycode(monkeypatch):
     assert kb.press.call_args.args[0].char is None
 
 
+def test_equals_avoids_numeric_keypad_even_with_aliases(monkeypatch):
+    macos, controller, kb = _make_controller(monkeypatch)
+    controller.checked_key_down("equals")
+    controller.key_up("=")
+    controller.release_all()
+    expected = macos.KeyCode.from_vk(0x18)
+    assert kb.mock_calls == [call.press(expected), call.release(expected)]
+
+
 def test_release_all_releases_held_digits_once(monkeypatch):
     macos, controller, kb = _make_controller(monkeypatch)
 

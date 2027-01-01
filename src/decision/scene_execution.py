@@ -1,6 +1,7 @@
 """Bounded execution adapter. Pulses are interruptible while new observations arrive."""
 from threading import Event, RLock
 from time import monotonic
+from src.decision.session_recovery import TRANSIENT
 
 
 class SceneExecution:
@@ -13,7 +14,8 @@ class SceneExecution:
         self.turn = timing["down_time_min"]
         self.strike = timing["down_time_mean"]
         self.move = timing["down_time_max"]
-        if not 0 < self.turn <= self.strike <= self.move < settings.grace or not 0 < hp_min < 100:
+        if not 0 < self.turn <= self.strike <= self.move < settings.grace or not (
+                type(hp_min) in (int, float) and 0 <= hp_min < 100):
             raise ValueError("Unsafe pulse or HP threshold")
         self.pending = self.reason = None
         self.ready = float("-inf")
@@ -33,7 +35,10 @@ class SceneExecution:
 
     def halt(self, reason):
         with self.lock:
-            self.reason = self.reason or reason
+            # A late watchdog or capture miss must not win over a terminal
+            # interlock that arrived on another worker during shutdown.
+            if not self.reason or (self.reason in TRANSIENT and reason not in TRANSIENT and reason != "finished"):
+                self.reason = reason
             self.stopped.set()
             self.cancel.set()
             self.keys.release_all()

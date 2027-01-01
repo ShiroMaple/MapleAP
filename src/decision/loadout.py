@@ -49,6 +49,32 @@ def avatar_dir(name, character):
     return profile_templates(name) / "characters" / _id(character)
 
 
+def with_identity_job(profile, identity_job):
+    """Keep an explicit, per-run HUD job separate from the requested skill preset."""
+    if identity_job is None:
+        return profile
+    allowed = profile["vision"]["player_identity"].get("local_calibration", {}).get("jobs", ())
+    if _id(identity_job) not in allowed:
+        raise ValueError("Unknown character job for this profile")
+    return dict(profile, _identity_job=identity_job)
+
+
+def _local_preset(defaults, job):
+    return job in defaults.get("direct_preset", {}).get("jobs", ())
+
+
+def _skill_avatar(base, name, defaults, job):
+    preset = _id(defaults["default_characters"].get(job))
+    if _local_preset(defaults, job):
+        shared = defaults["direct_preset"]
+        return dict(profile=name, character=preset, job=job, status="provisional",
+                    keybindings=deepcopy(shared["keybindings"]), supply=dict(shared["supply"]), casts={})
+    data = _read(base / "characters" / f"{preset}.yaml", name)
+    if data.get("character") != preset or data.get("job") != job:
+        raise ValueError("Wrong character preset")
+    return data
+
+
 def _personal_avatar(profile, character, job, defaults, base):
     # Only the static, profile-authorized job preset can provide skill and
     # binding data. Local manifests provide measured identity/pose pixels only.
@@ -56,12 +82,13 @@ def _personal_avatar(profile, character, job, defaults, base):
     portrait = read_portrait(name, character)
     actual = portrait.album.job
     calibration = profile.get("vision", {}).get("player_identity", {}).get("local_calibration", {})
-    if (actual not in calibration.get("jobs", ()) or (job is not None and job != actual)):
+    if actual not in calibration.get("jobs", ()) or profile.get("_identity_job", job or actual) != actual:
         raise ValueError("Local character/job mismatch")
-    preset = _id(defaults["default_characters"].get(actual))
-    data = _read(base / "characters" / f"{preset}.yaml", name)
-    if data.get("character") != preset or data.get("job") != actual:
-        raise ValueError("Wrong character preset")
+    data = _skill_avatar(base, name, defaults, job or actual)
+    if (job and job != actual) or _local_preset(defaults, job or actual):
+        data.update(job=actual, cast_region=calibration["search_box"])
+        back = calibration["pose_boxes"]["back"]
+        data["back_visible_rows"] = back[3] - back[1]
     data.update(character=character, pose_region=calibration["search_box"],
                 poses_ready=portrait.complete, sample_revision=portrait.directory.name)
     # Never use an old avatar's partial head, face or pose to authorize an action.
@@ -373,8 +400,19 @@ def exit_plan(profile):
     return dict(parsed_bound)
 
 
+def describe(profile, job, character, *, attack_key=None):
+    """Describe bindings in the editor before a user-owned nameplate is attached."""
+    return _resolve(profile, job, character, attack_key=attack_key, editor=True)
+
+
 def resolve(profile, job=None, character=None, *, execute=False, attack_key=None, manual_trigger=False):
     """Explicit character selects its job. Explicit job alone selects its own default."""
+    return _resolve(profile, job, character, execute=execute, attack_key=attack_key,
+                    manual_trigger=manual_trigger)
+
+
+def _resolve(profile, job, character, *, execute=False, attack_key=None, manual_trigger=False,
+             editor=False):
     name = _id(profile["profile_name"])
     base = ROOT / "config/profiles" / name
     defaults = _read(base / "loadouts.yaml", name)
@@ -383,27 +421,69 @@ def resolve(profile, job=None, character=None, *, execute=False, attack_key=None
         character = defaults["default_characters"].get(job)
         if not character:
             raise ValueError(f"No default character for job {job}")
+    expected = profile.get("_identity_job")
+    if expected and (not job or expected == job):
+        raise ValueError("A separate identity job requires a different skill preset")
     portrait = None
+    unbound = _local_preset(defaults, job) and character == defaults["default_characters"].get(job)
+    if unbound and (not editor or expected):
+        raise ValueError("请先采集并核对当前角色的名牌。")
     if local_id(character):
         data, portrait = _personal_avatar(profile, character, job, defaults, base)
+    elif unbound:
+        data = _skill_avatar(base, name, defaults, job)
     else:
         data = _read(base / "characters" / f"{_id(character)}.yaml", name)
+        if expected:
+            # Keep all visual fields from the verified avatar. Only borrow the
+            # requested preset's bindings, timers and attack configuration.
+            donor = _skill_avatar(base, name, defaults, job)
+            if donor.get("status") != "verified" and not _local_preset(defaults, job):
+                raise ValueError("Unverified skill preset")
+            for field in ("keybindings", "attack_key", "buff_keys", "supply", "casts", "pet_food"):
+                data.pop(field, None)
+                if field in donor:
+                    data[field] = donor[field]
     avatar = layout_avatar(profile, data)
     job = _id(job if job is not None else avatar.get("job"))
-    skill = _read(base / "jobs" / f"{job}.yaml", name)
-    if avatar.get("character") != character or avatar.get("job") != job or skill.get("job") != job:
+    direct = _local_preset(defaults, job)
+    if direct:
+        preset = defaults["direct_preset"]
+        skill = {k: deepcopy(v) for k, v in preset.items() if k not in ("jobs", "keybindings", "supply")}
+        skill.update(profile=name, job=job, status="provisional", combat=dict(profile["combat"]))
+        if skill["attack_strategy"] != "direct" or skill["exit_strategy"] != "release":
+            raise ValueError("Invalid direct action preset")
+    else:
+        skill = _read(base / "jobs" / f"{job}.yaml", name)
+    if skill.get("attack_strategy") == "direct" and defaults.get("movement_source"):
+        source = _id(defaults["movement_source"])
+        movement = _read(base / "jobs" / f"{source}.yaml", name)
+        if movement.get("job") != source:
+            raise ValueError("Invalid profile movement source")
+        for field in ("patrol_bounds", "home_return", "ledge_move", "walk_smoothing", "knockback",
+                      "stationary_loot", "stationary_anchor", "stationary_foreground"):
+            if field in movement:
+                skill.setdefault(field, movement[field])
+    if avatar.get("character") != character or avatar.get("job") != (expected or job) or skill.get("job") != job:
         raise ValueError(f"Character/job mismatch: {character} / {job}")
+    if expected:
+        # A borrowed action set does not confer a calibrated invisibility exit.
+        avatar.pop("exit_hide", None)
+        skill["exit_strategy"] = "release"
     root = portrait.directory if portrait else avatar_dir(name, character)
     if any(item.get("status") not in ("verified", "provisional") for item in (avatar, skill)):
         raise ValueError(f"{job}/{character} 尚未校准，请填写 {base}/jobs/{job}.yaml、"
                          f"{base}/characters/{character}.yaml 及 {root} 中的名牌和朝向模板")
-    if execute and any(item["status"] != "verified" for item in (avatar, skill)):
+    if execute and not direct and any(item["status"] != "verified" for item in (avatar, skill)):
         raise ValueError("Provisional calibration permits read-only trials only")
+    if execute and direct and not (portrait or (expected and avatar["status"] == "verified")):
+        raise ValueError("A direct preset requires a verified character")
 
     result = deepcopy(profile)
     if not isinstance(result.get("keybindings"), dict):
         raise ValueError("Invalid profile keybindings")
     result.pop("loadout", None)
+    result.pop("_identity_job", None)
     bindings = result["keybindings"]
     for key in _LEGACY_BINDING_KEYS:
         bindings.pop(key, None)
@@ -515,7 +595,7 @@ def resolve(profile, job=None, character=None, *, execute=False, attack_key=None
         raise ValueError("Invalid attack mode skill names")
     skill["skill"] = names.get(mode, skill["skill"])
     verified = skill.get("verified_modes", [mode])
-    mode_status = "verified"
+    mode_status = "trial" if direct else "verified"
     if not isinstance(verified, list) or mode not in verified:
         trials = skill.get("trial_modes", [])
         explicit_trial = (isinstance(verified, list) and isinstance(trials, list)
@@ -534,6 +614,8 @@ def resolve(profile, job=None, character=None, *, execute=False, attack_key=None
         _validate_exit_hide_icon(result, name)
     hashes = {}
     roles = ("plate", "left", "right", "back") if not portrait or portrait.complete else ("plate",)
+    if unbound:
+        roles = ()
     for role in roles:
         path = portrait.path(role) if portrait else root / f"{role}.png"
         img = read_image(path, cv2.IMREAD_GRAYSCALE) if path.is_file() else None
@@ -563,4 +645,11 @@ def resolve(profile, job=None, character=None, *, execute=False, attack_key=None
     result["loadout"] = dict(job=skill, character=avatar, templates=hashes, attack_mode=mode,
                              mode_status=mode_status, attack_strategy=attack_strategy,
                              exit_strategy=exit_strategy)
+    if direct and not unbound:
+        # A user-owned plate verifies identity only. Skill timing remains a trial.
+        result["loadout"]["direct_preset"] = True
+        if portrait:
+            avatar["status"] = "verified"
+    if expected:
+        result["loadout"]["identity_job"] = expected
     return result

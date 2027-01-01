@@ -1,4 +1,4 @@
-"""Unified, version-decoupled monster and item template library core API.
+"""Unified, version-decoupled monster, item and pet template library core API.
 
 Storage layout under both release ``root`` and writable ``user_root``:
 - ``index.json``: schema version 1 manifest (entries grouped by profile).
@@ -9,6 +9,7 @@ Design invariants:
 - Release ``root`` is strictly read-only; mutations write only diffs to ``user_root``.
 - Cross-client previews default to disabled. Local approvals apply to one
   exact set of pose digests and never authorize new content after an upgrade.
+- Pet hunger poses are local to the selected client and cannot be borrowed.
 - Adding an unconfirmed pose never preserves or upgrades ``verified`` status.
 - ``verified`` status always requires non-empty evidence.
 - Monster sprites must be 8-bit RGBA PNGs whose transparent pixels (``alpha == 0``)
@@ -33,7 +34,8 @@ from pathlib import Path, PureWindowsPath
 from typing import Any
 
 LIBRARY_SCHEMA_VERSION = 1
-VALID_KINDS = frozenset({"monster", "item"})
+PET_HUNGRY = "pet_hungry"
+VALID_KINDS = frozenset({"monster", "item", PET_HUNGRY})
 VALID_STATUSES = frozenset({"verified", "candidate", "disabled", "excluded"})
 
 MAX_INDEX_BYTES = 8 * 1024 * 1024
@@ -368,12 +370,14 @@ def _validate_pose_dict(raw: Any, *, is_user: bool) -> dict[str, str]:
     return pose
 
 
-def _validate_profile_dict(raw: Any, profile_id: str, *, is_user: bool) -> dict[str, Any]:
+def _validate_profile_dict(raw: Any, profile_id: str, *, is_user: bool, pet: bool = False) -> dict[str, Any]:
     if not isinstance(raw, dict):
         raise ValueError(f"Profile '{profile_id}' entry must be a JSON object")
     extra = set(raw.keys()) - _PROFILE_KEYS
     if is_user:
         extra.discard("verified_sha256")
+        if pet:
+            extra.discard("active_sha256")
     if extra:
         raise ValueError(f"Unexpected keys in profile '{profile_id}': {sorted(extra)}")
     if "status" not in raw or "poses" not in raw:
@@ -416,6 +420,14 @@ def _validate_profile_dict(raw: Any, profile_id: str, *, is_user: bool) -> dict[
         if status != "verified":
             raise ValueError("Only verified profiles can bind verification to images")
         result["verified_sha256"] = _validate_sha256(raw["verified_sha256"])
+    if pet:
+        if not is_user or not poses or any(p.get("origin") != "local" for p in poses):
+            raise ValueError("Pet hunger poses must be local to this client")
+        if "active_sha256" in raw:
+            sha = _validate_sha256(raw["active_sha256"])
+            if sha not in seen_hashes or result.get("verified_sha256") != _pose_digest(poses):
+                raise ValueError("Active pet pose is not covered by current verification")
+            result["active_sha256"] = sha
     return result
 
 
@@ -436,6 +448,7 @@ def _validate_index(raw: Any, source_label: str, *, is_user: bool = False) -> di
 
     entries: list[dict[str, Any]] = []
     seen_keys: set[tuple[str, str]] = set()
+    selected_pets: set[str] = set()
     for item in entries_raw:
         if not isinstance(item, dict):
             raise ValueError(f"Entry in {source_label} must be a JSON object")
@@ -460,7 +473,12 @@ def _validate_index(raw: Any, source_label: str, *, is_user: bool = False) -> di
         profiles: dict[str, dict[str, Any]] = {}
         for prof_key, prof_val in profiles_raw.items():
             valid_prof = _validate_slug(prof_key, "profile")
-            profiles[valid_prof] = _validate_profile_dict(prof_val, valid_prof, is_user=is_user)
+            data = _validate_profile_dict(prof_val, valid_prof, is_user=is_user, pet=kind == PET_HUNGRY)
+            if "active_sha256" in data:
+                if valid_prof in selected_pets:
+                    raise ValueError("Multiple active pet poses for one client")
+                selected_pets.add(valid_prof)
+            profiles[valid_prof] = data
         entries.append({
             "kind": kind,
             "id": asset_id,
@@ -523,6 +541,15 @@ def _validate_and_normalize_png(png: bytes, *, kind: str, background_bgr: list[i
     image = cv2.imdecode(buf, cv2.IMREAD_UNCHANGED)
     if image is None or image.size == 0 or image.dtype != np.uint8:
         raise ValueError("Invalid or unsupported PNG image data (expected 8-bit PNG)")
+
+    if kind == PET_HUNGRY:
+        # PetFeed uses a native-size grayscale rectangle, never an alpha mask.
+        if image.ndim == 3 and image.shape[2] == 4 and np.any(image[..., 3] != 255):
+            raise ValueError("Pet hunger templates cannot have a transparent mask")
+        gray = image if image.ndim == 2 else cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+        if min(gray.shape) < 3 or not gray.std():
+            raise ValueError("Pet hunger templates need a non-uniform image at least 3 × 3")
+        return png
 
     if kind == "monster":
         if background_bgr is None:
@@ -777,7 +804,7 @@ class TemplateLibrary:
 
         # Preview a shared sprite even before enabling it for this client. Once
         # explicitly enabled, pin this version to the approved hashes, not future variants.
-        if not combined_specs and rel_prof is None:
+        if not combined_specs and rel_prof is None and primary["kind"] != PET_HUNGRY:
             if status in ("candidate", "verified"):
                 status, evidence = "disabled", ""
             for origin, entry in (("root", rel_entry), ("user", usr_entry)):
@@ -793,12 +820,17 @@ class TemplateLibrary:
         used_names: set[str] = set()
         for origin, pose in combined_specs:
             sha = pose["sha256"]
-            path_str = self._resolve_pose_path(
-                sha,
-                origin=origin,
-                verified_cache=verified_cache,
-                remaining_bytes=remaining_bytes,
-            )
+            if primary["kind"] == PET_HUNGRY:
+                # A local pet must never fall back to a matching release image.
+                path_str = self._verify_object_file(
+                    self.user_root, sha, is_user=True, remaining_bytes=remaining_bytes)
+            else:
+                path_str = self._resolve_pose_path(
+                    sha,
+                    origin=origin,
+                    verified_cache=verified_cache,
+                    remaining_bytes=remaining_bytes,
+                )
             display_pose_name = _disambiguate_pose_name(pose["name"], used_names, sha)
             used_names.add(display_pose_name.lower())
             pose_row: dict[str, str] = {
@@ -818,6 +850,8 @@ class TemplateLibrary:
                 status, evidence = "candidate", ""
 
         return {
+            **({"active_sha256": usr_prof.get("active_sha256")}
+               if primary["kind"] == PET_HUNGRY and usr_prof else {}),
             "kind": primary["kind"],
             "id": primary["id"],
             "name": primary["name"],
@@ -842,16 +876,25 @@ class TemplateLibrary:
 
             verified_cache: dict[tuple[str, str], str] = {}
             remaining_bytes = [MAX_TOTAL_OBJECT_READ_BYTES]
-            rows = [
-                self._build_merged_row(
-                    valid_profile,
-                    rel_map.get(key),
-                    usr_map.get(key),
-                    verified_cache=verified_cache,
-                    remaining_bytes=remaining_bytes,
-                )
-                for key in ordered_keys
-            ]
+            rows = []
+            # Optional pet thumbnails must not exhaust the shared monster/item
+            # read budget or block patrol when automatic feeding is turned off.
+            for key in sorted(ordered_keys, key=lambda pair: pair[0] == PET_HUNGRY):
+                pet = key[0] == PET_HUNGRY
+                if pet and valid_profile not in usr_map.get(key, {}).get("profiles", {}):
+                    continue
+                try:
+                    rows.append(self._build_merged_row(
+                        valid_profile, rel_map.get(key), usr_map.get(key),
+                        verified_cache=verified_cache, remaining_bytes=remaining_bytes))
+                except (ValueError, OSError) as exc:
+                    if not pet:
+                        raise
+                    entry = usr_map[key]
+                    data = entry["profiles"][valid_profile]
+                    rows.append(dict(kind=PET_HUNGRY, id=entry["id"], name=entry["name"],
+                                     status="disabled", evidence="", poses=[], error=str(exc),
+                                     active_sha256=data.get("active_sha256")))
             background = rel_index.get("background_bgr") or usr_index.get("background_bgr")
             if not background and any(row["kind"] == "monster" for row in rows):
                 background = self._resolve_background_bgr(valid_profile, rel_index, usr_index)
@@ -861,6 +904,75 @@ class TemplateLibrary:
                         for pose in row["poses"]:
                             pose["background_bgr"] = background
             return rows
+
+    def _pet_png(self, digest: str) -> bytes:
+        path = _resolve_child_no_symlink(self.user_root, "objects", f"{digest}.png")
+        png = _read_regular_file(path, max_bytes=MAX_PNG_BYTES, forbid_executable=True)
+        if hashlib.sha256(png).hexdigest() != digest:
+            raise ValueError("Active pet template digest mismatch")
+        return _validate_and_normalize_png(png, kind=PET_HUNGRY, background_bgr=None)
+
+    @staticmethod
+    def _pets(index: dict, profile: str):
+        return {row["id"]: row["profiles"][profile] for row in index["entries"]
+                if row["kind"] == PET_HUNGRY and profile in row["profiles"]}
+
+    def import_pet_candidates(self, profile: str) -> None:
+        """Seed missing local candidates without changing existing review or activation."""
+        from src.core.config import config
+        from src.core.paths import asset_path
+
+        vision = config.profile_data(profile).get("vision", {})
+        candidates = vision.get("pet_candidates", {})
+        if not candidates:
+            return
+        folder = asset_path(vision["templates_dir"]) / "pets"
+        with self._lock:
+            index, _ = self._load_index(self.user_root, is_user=True)
+            existing = self._pets(index, profile)
+            for key, name in candidates.items():
+                if _validate_slug(key, "pet") in existing:
+                    continue
+                path = _resolve_child_no_symlink(folder, f"{key}_hungry.png")
+                self.add_pose(profile, PET_HUNGRY, key, name, path.read_bytes(), source=path.name)
+
+    def active_pet_hunger(self, profile: str) -> bytes | None:
+        """Read only the selected verified local pose. None is an intentional absence."""
+        profile = _validate_slug(profile, "profile")
+        with self._lock:
+            index, _ = self._load_index(self.user_root, is_user=True)
+            for data in self._pets(index, profile).values():
+                if "active_sha256" in data:
+                    return self._pet_png(data["active_sha256"])
+            return None
+
+    def set_active_pet_hunger(self, profile: str, asset_id: str, sha256: str | None) -> None:
+        """Pin one verified pose in one atomic index write, or clear this entry's pin."""
+        profile = _validate_slug(profile, "profile")
+        asset_id = _validate_slug(asset_id, "asset_id")
+        with self._lock:
+            self._ensure_distinct_roots()
+            index, _ = self._load_index(self.user_root, is_user=True)
+            pets = self._pets(index, profile)
+            selected = pets.get(asset_id)
+            if not selected:
+                raise ValueError("Unknown pet hunger entry for this client")
+            if sha256 is None:
+                if selected.pop("active_sha256", None) is None:
+                    return
+            else:
+                digest = _validate_sha256(sha256)
+                if (selected["status"] != "verified"
+                        or selected.get("verified_sha256") != _pose_digest(selected["poses"])
+                        or not any(p["sha256"] == digest for p in selected["poses"])):
+                    raise ValueError("Select a verified local pet hunger pose")
+                self._pet_png(digest)
+                if selected.get("active_sha256") == digest:
+                    return
+                for data in pets.values():
+                    data.pop("active_sha256", None)
+                selected["active_sha256"] = digest
+            self._save_user_index(index)
 
     def add_pose(
         self,
@@ -975,6 +1087,7 @@ class TemplateLibrary:
                 usr_prof["status"] = valid_status
                 usr_prof["evidence"] = ""
                 usr_prof.pop("verified_sha256", None)
+                usr_prof.pop("active_sha256", None)
 
             new_pose: dict[str, str] = {"sha256": digest, "name": unique_name, "origin": "local"}
             if valid_source:
@@ -1086,5 +1199,8 @@ class TemplateLibrary:
                 "poses": existing_usr_poses,
             }
             if valid_status == "verified":
-                usr_entry["profiles"][valid_profile]["verified_sha256"] = _pose_digest(current["poses"])
+                updated = usr_entry["profiles"][valid_profile]
+                updated["verified_sha256"] = _pose_digest(current["poses"])
+                if usr_prof and "active_sha256" in usr_prof:
+                    updated["active_sha256"] = usr_prof["active_sha256"]
             self._save_user_index(usr_index)

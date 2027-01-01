@@ -86,6 +86,93 @@ def _choose(combo, value):
     combo.setCurrentIndex(i)
 
 
+@pytest.mark.parametrize("method", ["button", "escape", "shortcut"])
+def test_close_modal_manager_from_search_leaves_parent_open(qapp, tmp_path, method):
+    image = tmp_path / "frame.png"
+    image.write_bytes(cv2.imencode(".png", _frame())[1].tobytes())
+    parent = W.QMainWindow()
+    parent.show()
+    library = MemoryLibrary(tmp_path)
+    w = TemplateManagerWindow("mscw", parent, library=library, source_roots=[image])
+    w.setWindowModality(Qt.WindowModality.WindowModal)
+    try:
+        w.show()
+        w.search.setFocus()
+        qapp.processEvents()
+        assert qapp.activeModalWidget() is w and w.source is not None
+        assert w.close_button.isVisible() and not w.close_button.autoDefault()
+        if method == "button":
+            QTest.mouseClick(w.close_button, Qt.MouseButton.LeftButton)
+        elif method == "escape":
+            QTest.keyClick(w.search, Qt.Key.Key_Escape)
+        else:
+            # Qt maps ControlModifier to Command on macOS.
+            QTest.keyClick(w.search, Qt.Key.Key_W, Qt.KeyboardModifier.ControlModifier)
+        qapp.processEvents()
+        assert not w.isVisible() and w.source is None
+        assert parent.isVisible() and qapp.activeModalWidget() is None
+        assert not library.calls
+    finally:
+        w.close()
+        parent.close()
+
+
+@pytest.mark.parametrize("language", ["zh_CN", "zh_TW", "en_US"])
+def test_hunger_template_native_capture_review_activate_and_clear(qapp, tmp_path, monkeypatch, language):
+    from src.core.template_library import TemplateLibrary
+    monkeypatch.setattr(i18n, "current_language", language)
+    lib = TemplateLibrary(tmp_path / "release", user_root=tmp_path / "user")
+    folder = tmp_path / "screenshots"
+    folder.mkdir()
+    for i, x in enumerate((20, 60)):
+        (folder / f"{i}.png").write_bytes(cv2.imencode(".png", _frame(x))[1].tobytes())
+    w = TemplateManagerWindow("classic_cn", library=lib, source_roots=[folder])
+    try:
+        w.resize(900, 620)
+        w.show()
+        qapp.processEvents()
+        w.select_category("pet_hungry", profile="mscw")
+        qapp.processEvents()
+        assert w.width() == 900 and w.height() == 620
+        assert w.profile == "mscw" and w.kind == "pet_hungry"
+        assert w.pet_use.isVisible() and not w.pet_use.isEnabled()
+        assert not w.method.isVisible() and not w.brush.isVisible()
+        assert w.rect().contains(w.pet_use.mapTo(w, w.pet_use.rect().bottomRight()))
+        w.name.setText("Pet")
+        w.asset_id.setText("pet")
+        w._select_crop(0, 0, 10, 10)
+        assert not w.save.isEnabled() and text("pet_invalid") in w.notice.text()
+        w._select_crop(20, 22, 16, 18)
+        assert w.save.isEnabled() and w.draft.original is None
+        w.next.click()
+        w.draft_match.click()
+        assert w.canvas.hit.rect().getRect() == (60, 22, 16, 18)
+        w.save.click()
+        assert not w.pet_use.isEnabled() and w.entry["status"] == "candidate"
+        _choose(w.state, "verified")
+        w.evidence.setText("Positive 2 / negative 3")
+        w.apply_state.click()
+        assert w.pet_use.isEnabled() and lib.active_pet_hunger("mscw") is None
+        w.pet_use.click()
+        png = lib.active_pet_hunger("mscw")
+        assert np.array_equal(cv2.imdecode(np.frombuffer(png, np.uint8), cv2.IMREAD_UNCHANGED),
+                              _frame()[22:40, 20:36])
+        assert w.pet_use.text() == text("pet_clear")
+        w.select_category("pet_hungry", profile="classic_cn")
+        assert w.entry is None and w.draft.sprite is None and not w.pet_use.isEnabled()
+        assert lib.active_pet_hunger("classic_cn") is None
+        w.select_category("pet_hungry", profile="mscw")
+        w.pet_use.click()
+        assert lib.active_pet_hunger("mscw") is None
+        w.select_category("monster")
+        assert w.method.isVisible() and not w.pet_use.isVisible()
+        with pytest.raises(ValueError):
+            w.select_category("pet_hungry", profile="anything")
+        assert w.kind == "monster" and w.profile == "mscw"
+    finally:
+        w.close()
+
+
 def test_pick_box_edit_sample_another_frame_and_save(manager, qapp):
     w = manager
     assert w.sources.count() == 1 and w.position.maximum() == 2
@@ -195,7 +282,8 @@ def test_small_window_empty_library_fonts(qapp, tmp_path, monkeypatch, language)
         for child in [w, *w.findChildren(W.QWidget)]:
             font = child.font()
             assert font.pixelSize() >= MIN_UI_FONT_PX or font.pointSizeF() >= 9
-        for child in (w.save, w.canvas, w.evidence, w.versions, w.assets):
+        assert w.close_button.text() == {"zh_CN": "关闭", "zh_TW": "關閉", "en_US": "Close"}[language]
+        for child in (w.save, w.canvas, w.evidence, w.versions, w.assets, w.close_button):
             assert w.rect().contains(child.mapTo(w, child.rect().bottomRight()))
     finally:
         w.close()

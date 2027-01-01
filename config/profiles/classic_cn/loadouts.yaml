@@ -1,0 +1,32 @@
+profile: classic_cn
+desktop: true
+desktop_seconds: 120
+desktop_job: assassin
+default_job: magician
+default_characters:
+  magician: magician_default
+  assassin: assassin_default
+  beginner: beginner_default
+  warrior: warrior_default
+  fighter: fighter_default
+  page: page_default
+  spearman: spearman_default
+  fp_wizard: fp_wizard_default
+  il_wizard: il_wizard_default
+  cleric: cleric_default
+  bowman: bowman_default
+  hunter: hunter_default
+  crossbowman: crossbowman_default
+  thief: thief_default
+  bandit: bandit_default
+  pirate: pirate_default
+  brawler: brawler_default
+  gunslinger: gunslinger_default
+  marauder: marauder_default
+  outlaw: outlaw_default
+  buccaneer: buccaneer_default
+  corsair: corsair_default
+
+# Key suggestions are independent of visual calibration and identity checks.
+jump_macro_jobs: [assassin]
+timed_buff_jobs: [assassin]

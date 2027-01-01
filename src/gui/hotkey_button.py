@@ -8,6 +8,7 @@ from time import monotonic
 from typing import Dict, Optional
 
 from src.core.i18n import tr
+from src.core.keys import canonical_key_name
 from src.gui.qt_compat import QPushButton, Qt, Signal
 
 _SPECIAL_QT_KEYS: Dict[int, str] = {
@@ -73,7 +74,7 @@ def qt_key_to_canonical_name(key: int, text: str = "") -> Optional[str]:
     """Translate a Qt key enum + optional text character into a valid MSAP keybinding string."""
     if int(key) in _SPECIAL_QT_KEYS:
         return _SPECIAL_QT_KEYS[int(key)]
-    clean = (text or "").strip().lower()
+    clean = canonical_key_name(text or "")
     if len(clean) == 1 and (clean.isalnum() or clean in ",./;'`-\\="):
         return clean
     return None
@@ -81,7 +82,7 @@ def qt_key_to_canonical_name(key: int, text: str = "") -> Optional[str]:
 
 def format_hotkey_badge(key_name: str) -> str:
     """Format canonical config key string into a compact pill label (e.g. `page down` -> `PgDn`)."""
-    norm = (key_name or "").strip().lower()
+    norm = canonical_key_name(key_name or "")
     if not norm:
         return "?"
     if norm in _SHORT_DISPLAY_LABELS:
@@ -113,7 +114,7 @@ class HotkeyButton(QPushButton):
     def __init__(self, config_path: str, current_key: str = "", parent=None) -> None:
         super().__init__(parent)
         self.config_path = config_path
-        self._key_name = (current_key or "").strip().lower()
+        self._key_name = canonical_key_name(current_key or "")
         self._recording = False
         self._last_capture = ("", 0.)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -134,7 +135,7 @@ class HotkeyButton(QPushButton):
         return self._recording or (last_key == key and monotonic() - when < .25)
 
     def set_key_name(self, key_name: str) -> None:
-        self._key_name = (key_name or "").strip().lower()
+        self._key_name = canonical_key_name(key_name or "")
         if not self._recording:
             self._refresh_visuals()
 

@@ -185,6 +185,70 @@ def test_rejects_out_of_range_step():
     assert shift is None
 
 
+def test_prefetched_flow_uses_only_the_same_pair_of_frames(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from src.core import frame_work
+
+    detection = _profile()["vision"]["detection"]
+    cfg = MotionSettings(**detection["motion"])
+    old = np.random.default_rng(9).integers(0, 256, (310, 510), dtype=np.uint8)
+    studio = dict(area=[0, 0, old.shape[1], old.shape[0]], ignore_rects=[])
+    moved = np.roll(old, 3, axis=1)
+    frame = cv2.cvtColor(moved, cv2.COLOR_GRAY2BGR)
+    baseline = MeasuredCamera(cfg, studio)
+    baseline.inspect(old)
+    expected = baseline.inspect(moved)
+    assert expected[0:2] == ("shift", (3, 0))
+    calls = []
+    original = cv2.calcOpticalFlowPyrLK
+
+    def flow(a, b, *args):
+        calls.append((id(a), id(b)))
+        return original(a, b, *args)
+
+    monkeypatch.setattr(cv2, "calcOpticalFlowPyrLK", flow)
+    camera = MeasuredCamera(cfg, studio)
+    camera.inspect(old)
+    timing = {}
+    with ThreadPoolExecutor(1) as pool:
+        with frame_work.FrameWork(frame, timing, pool):
+            gray = frame_work.grayscale(frame)
+            camera.prepare_pixels(frame)
+            assert camera.previous[0] is old
+            assert camera.inspect(gray) == expected
+        assert calls == [(id(old), id(gray)), (id(gray), id(old))]
+        assert timing["tracking_ms"] >= timing["features_ms"] >= 0
+        assert timing["flow_ms"] >= 0
+        # A different image in the same scope must not consume cached motion.
+        with frame_work.FrameWork(frame, {}, pool):
+            camera.prepare_pixels(frame)
+            assert camera.inspect(old)[:2] == ("shift", (-3, 0))
+            assert (id(gray), id(old)) in calls[2:]
+
+
+def test_reference_requires_same_mask_and_survives_background_failure(monkeypatch):
+    from concurrent.futures import Future, ThreadPoolExecutor
+    from src.core import frame_work
+
+    monkeypatch.delenv("MAPLEAP_CAMERA_PREFETCH", raising=False)
+    cfg = MotionSettings(**_profile()["vision"]["detection"]["motion"])
+    image = np.random.default_rng(5).integers(0, 256, (320, 480), dtype=np.uint8)
+    camera = MeasuredCamera(cfg, dict(area=[0, 0, 480, 320], ignore_rects=[]))
+    with ThreadPoolExecutor(1) as pool, frame_work.FrameWork(image, {}, pool):
+        camera.inspect(image)
+        old, valid = camera.previous
+        prepared = camera._reference_work[1]
+        assert prepared.result(timeout=3)[0] is not None
+        assert camera._arguments(old, valid, image)[3] is prepared
+        assert len(camera._arguments(old.copy(), valid, image)) == 3
+        assert len(camera._arguments(old, valid.copy(), image)) == 3
+        failed = Future()
+        failed.set_exception(RuntimeError("background task failed"))
+        camera._reference_work = camera.previous, failed
+        assert camera.inspect(np.roll(image, 4, axis=1))[:2] == ("shift", (4, 0))
+        assert camera._reference_work[1] is not failed
+
+
 def test_disabled_ground_preserves_original_failure_behavior(monkeypatch):
     profile = _profile()
     det = profile["vision"]["detection"]

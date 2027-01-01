@@ -108,6 +108,53 @@ def test_rate_limit_by_interval_sec() -> None:
     assert watch.hit is not None
 
 
+def test_loading_warning_model_does_not_clear_first_read_or_scan_a_frame(monkeypatch):
+    from src.safety import lie_detector
+    from src.vision import stat_checker
+
+    profile = _load_profile()
+    monkeypatch.setattr(lie_detector.config, "get", lambda key: profile["profile_name"])
+    calls = []
+    monkeypatch.setattr(stat_checker, "_get_ocr_engine", lambda: calls.append("model"))
+    warning = lie_detector.ProfileWarningStrategy(profile["safety"]["lie_detector"])
+    warning.prepare_ocr()
+    assert calls == ["model"]
+    assert warning.waiting and warning._pending is None and warning._started is None
+    assert warning._last_title_scan is None
+    custom = lie_detector.ProfileWarningStrategy(profile["safety"]["lie_detector"], ocr=lambda _: [])
+    assert custom.prepare_ocr is None
+
+
+def test_parallel_safety_checks_belong_to_one_frame(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from types import SimpleNamespace
+    from src.core.frame_work import FrameWork
+    from src.safety import lie_detector
+
+    profile = _load_profile()
+    monkeypatch.setattr(lie_detector.config, "get", lambda key: profile["profile_name"])
+    watch = AppearanceWatch(profile)
+    warning = lie_detector.ProfileWarningStrategy(profile["safety"]["lie_detector"], ocr=lambda _: [])
+    pipe = SimpleNamespace(warning=warning)
+    name, title = warning._titles[-1]
+    alert = _paste(cv2.cvtColor(title, cv2.COLOR_GRAY2BGR), 0, 0)
+    marked = _paste(cv2.flip(_load_template(), 1))
+    with ThreadPoolExecutor(4) as pool:
+        timing = {}
+        with FrameWork(alert, timing, pool) as work:
+            work.prepare(pipe)
+            assert warning._last_title_scan is None
+            assert not watch.poll(alert, 1.)
+            assert warning.poll(alert)[0]
+            assert warning.strategy_id == "profile_title/" + name
+            assert "title_match_max_ms" in timing and "appearance_match_max_ms" in timing
+        with FrameWork(marked, {}, pool):
+            assert not watch.poll(marked, 1. + watch.interval_sec / 2)
+            assert watch.poll(marked, 1. + watch.interval_sec)
+            assert watch.hit["mirrored"]
+            assert warning._match_title(marked) == (None, 0.)
+
+
 def test_profile_isolation_and_parameter_validation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     base = _load_profile()
 
@@ -134,9 +181,22 @@ def test_profile_isolation_and_parameter_validation(tmp_path: Path, monkeypatch:
 
     symlink_dir = tmp_path / "assets/templates/profiles/other_profile/player_alert"
     symlink_dir.mkdir(parents=True)
-    (symlink_dir / "blue_m_cap.png").symlink_to(TEMPLATE_PATH)
+    try:
+        (symlink_dir / "blue_m_cap.png").symlink_to(TEMPLATE_PATH)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) != 1314:
+            raise
+        # Windows without symlink privileges can still exercise the same
+        # resolved-path escape via a junction entirely inside the fixture.
+        import _winapi
+        outside = tmp_path / "external"
+        outside.mkdir()
+        (outside / TEMPLATE_PATH.name).write_bytes(TEMPLATE_PATH.read_bytes())
+        symlink_dir.rmdir()
+        _winapi.CreateJunction(str(outside), str(symlink_dir))
+    monkeypatch.setenv("MSAP_ASSETS_DIR", str(tmp_path / "assets"))
     monkeypatch.chdir(tmp_path)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="escapes profile"):
         AppearanceWatch(other)
 
     for patch_fn in (

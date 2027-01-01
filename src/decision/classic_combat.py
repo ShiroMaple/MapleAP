@@ -182,6 +182,14 @@ class ClassicCombat:
     def _clear_hold(self) -> None:
         self._held = None
 
+    def ready(self, at: float) -> bool:
+        return self._last_attack_at is None or at - self._last_attack_at >= self._attack_interval_sec - _EPS
+
+    def reset_position(self) -> None:
+        """Discard direction and target evidence after travel. Keep the real attack cooldown."""
+        self._facing = None
+        self._clear_hold()
+
     def feedback(self, sent: str, now: float) -> None:
         """Update confirmed facing and attack cooldown from the actually sent token."""
         if not isinstance(sent, str) or not _is_finite_number(now):
@@ -247,10 +255,11 @@ class ClassicCombat:
         route_action: str,
         allow_left: bool,
         allow_right: bool,
+        facing: str | None,
     ) -> Optional[str]:
         if abs(dx) <= self._center_deadband_px + _EPS:
-            if self._facing in _SIDES:
-                return self._facing
+            if facing in _SIDES:
+                return facing
             if route_action == "left" and allow_left:
                 return "left"
             if route_action == "right" and allow_right:
@@ -259,6 +268,8 @@ class ClassicCombat:
                 return "right"
             if allow_left and not allow_right:
                 return "left"
+            if route_action == "wait" and dx and allow_left and allow_right:
+                return "right" if dx > 0 else "left"
             return None
         return "right" if dx > 0.0 else "left"
 
@@ -273,6 +284,7 @@ class ClassicCombat:
         route_action: str,
         allow_left: bool,
         allow_right: bool,
+        facing: str | None,
     ) -> tuple[list[_Candidate], list[_Candidate]]:
         if (
             detections is None
@@ -317,10 +329,10 @@ class ClassicCombat:
             abs_dx = abs(dx)
             move_dir = "right" if dx > 0.0 else "left"
             if abs_dx <= self._range_f + _EPS:
-                side = self._target_side(dx, route_action, allow_left, allow_right)
+                side = self._target_side(dx, route_action, allow_left, allow_right, facing)
                 if side is None:
                     continue
-                if side != self._facing and not self._can_move(side, allow_left, allow_right):
+                if side != facing and not self._can_move(side, allow_left, allow_right):
                     continue
                 in_range.append(
                     _Candidate(
@@ -402,6 +414,17 @@ class ClassicCombat:
         )
         return chosen
 
+    def screen_attack(self, player, hits, facing, at):
+        """A hidden marker cannot authorize a turn, approach or predictive shot."""
+        if player is None or facing not in _SIDES or not self.ready(at):
+            return "wait", "marker_missing", None
+        targets, _ = self._collect_candidates(player.x, player.y, hits, "wait", False, False, facing)
+        aligned = [hit for hit in targets if hit.side == facing]
+        if not aligned:
+            return "wait", "marker_missing", None
+        chosen = self._select_candidate(aligned, "in_range", facing, at)
+        return "attack", "target_attack", chosen.to_target()
+
     def plan(
         self,
         player: Any,
@@ -411,6 +434,10 @@ class ClassicCombat:
         x: float,
         bounds: Any,
         now: float,
+        *,
+        stationary: bool = False,
+        observed_facing: str | None = None,
+        skip_aligned_turn: bool = False,
     ) -> tuple[str, str, Optional[dict[str, Any]]]:
         """Return ``(action, reason, target)`` without emitting any input."""
         if not isinstance(route_action, str) or not isinstance(route_reason, str):
@@ -423,9 +450,11 @@ class ClassicCombat:
             return ("stop", "route_invalid", None)
 
         # Absolute priority for safety/route stops, waits, and inner-circle recovery.
-        if r_action in ("stop", "wait"):
+        if r_action == "stop" or (r_action == "wait" and not (stationary and r_reason == "stationary")):
             self._clear_hold()
             return (r_action, r_reason, None)
+        if stationary and r_action != "wait":
+            return ("stop", "route_invalid", None)
         if r_reason.startswith("return_inner_"):
             if r_reason == "return_inner_left" and r_action != "left":
                 self._clear_hold()
@@ -448,14 +477,18 @@ class ClassicCombat:
         self._last_plan_at = t
 
         limits = self._resolve_bound_limits(bounds)
-        if limits is None:
+        if limits is None and not (stationary and bounds is None):
             self._clear_hold()
             return ("stop", "bounds_invalid", None)
         if not _is_finite_number(x):
             self._clear_hold()
             return ("stop", "position_invalid", None)
 
-        ol, or_, pl, pr = limits
+        # Stationary mode never borrows patrol movement. With no known span,
+        # only the normal short facing taps are available, never an approach.
+        ol, or_, pl, pr = limits or (None, None, -math.inf, math.inf)
+        if stationary and ol is not None:
+            pl, pr = ol, or_
         mx = float(x)
         if ol is not None and mx < ol - _EPS:
             self._clear_hold()
@@ -488,32 +521,34 @@ class ClassicCombat:
         px = float(raw_px)
         py = float(raw_py)
 
+        # Visual alignment is valid for this frame only. A contradictory
+        # observation always cancels stale directional feedback.
+        if observed_facing in _SIDES and observed_facing != self._facing:
+            self._facing = None
+        facing = observed_facing if skip_aligned_turn and observed_facing in _SIDES else self._facing
         in_range, approach = self._collect_candidates(
-            px, py, detections, r_action, allow_left, allow_right
+            px, py, detections, r_action, allow_left, allow_right, facing
         )
         # Avoid bouncing out again immediately after turning at a boundary.
         # A target outside the patrol interval is fine if it can be hit from inside.
         reach = {"left": (mx - turn_left) * self._scale + self._range_f,
                  "right": (turn_right - mx) * self._scale + self._range_f}
         approach = [mob for mob in approach if mob.abs_dx <= reach[mob.move_dir]]
-        pref_dir = self._facing if self._facing in _SIDES else r_action
+        pref_dir = facing if facing in _SIDES else r_action
 
         if in_range:
             chosen = self._select_candidate(in_range, "in_range", pref_dir, t)
             side = chosen.side
             assert side is not None
-            if self._facing != side:
+            if facing != side:
                 if not self._can_move(side, allow_left, allow_right):
                     return self._route_fallback(r_action, r_reason, allow_left, allow_right)
                 return (f"face_{side}", "target_face", chosen.to_target())
-            if (
-                self._last_attack_at is not None
-                and (t - self._last_attack_at) < self._attack_interval_sec - _EPS
-            ):
+            if not self.ready(t):
                 return ("wait", "attack_cooldown", chosen.to_target())
             return ("attack", "target_attack", chosen.to_target())
 
-        if approach:
+        if approach and not stationary:
             chosen = self._select_candidate(approach, "approach", pref_dir, t)
             move_dir = chosen.move_dir
             if not self._can_move(move_dir, allow_left, allow_right):

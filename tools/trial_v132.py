@@ -172,7 +172,7 @@ class PassagePlatform(DropPlatform):
                 self.scene.trackers.clear()
             elapsed = captured - self.lost_at
             row.update(command("pause", "position_recovery"), position_lost_s=round(elapsed, 3))
-            if elapsed >= self.recovery.timeout_s:
+            if elapsed >= self.recovery.timeout_s and getattr(self, "position_fusion", None) is None:
                 row.update(self.stop("position_lost"), supply=None)
         elif self.lost_at is not None:
             row["position_recovered_s"] = round(captured-self.lost_at, 3)

@@ -2,6 +2,8 @@
 from dataclasses import asdict
 from time import monotonic
 
+from src.core import frame_work
+from src.safety.lie_detector import WarningScanDelayed
 from src.decision.scene_policy import ScenePolicy, Policy
 from src.scene.aggregate import DensitySettings
 from src.scene.dynamic import DynamicScene, Seed
@@ -61,27 +63,38 @@ class Realtime:
         self.stop_reason = self.stop_reason or reason
         return dict(action="pause", reason=self.stop_reason, side=None, eligible=False)
 
+    def precheck_frame(self, frame, captured):
+        """Safety evidence after the alarm check, before optional target work."""
+        return {}
+
     def step(self, frame, captured, clock=monotonic):
         if self.stop_reason:
             return self.stop(self.stop_reason)
         if frame is None or frame.shape != (*self.size[::-1], 3):
             return self.stop("capture")
         start = clock()
+        frame_work.note("input_age_ms", round((start - captured) * 1000, 3))
         if not 0 <= start-captured <= self.age_limit:
             return self.stop("stale_capture")
         if self.previous is not None and not 0 < captured-self.previous <= self.tracker.max_gap_sec:
             return self.stop("capture_gap")
         self.previous = captured
         try:
-            if self.warning.poll(frame)[0]:
+            if frame_work.timed("warning_ms", self.warning.poll, frame)[0]:
                 return self.stop("human_required")
             before = clock()
-            observations = self.detect(frame)
+            evidence = {} if self.warning.waiting else self.precheck_frame(frame, captured)
+            detect_start = clock() if evidence else before
+            if evidence:
+                frame_work.note("supply_check_age_ms", round((detect_start - captured) * 1000, 3))
+            if self.stop_reason:
+                return dict(self.stop(self.stop_reason), **evidence)
+            observations = frame_work.timed("detect_ms", self.detect, frame)
             after = clock()
             self.index += 1
-            row = self.scene.step(frame, dict(seq=self.index, captured=captured,
-                                  overlays=self.covers if self.marker.matches(frame) else [],
-                                  streams={"external": observations}))
+            overlays = self.covers if frame_work.timed("marker_ms", self.marker.matches, frame) else []
+            row = frame_work.timed("scene_ms", self.scene.step, frame, dict(
+                seq=self.index, captured=captured, overlays=overlays, streams={"external": observations}))
             if not row["registered"]:
                 return self.stop("camera_lost")
             player = row["player"]
@@ -90,14 +103,17 @@ class Realtime:
             if self.warning.waiting:
                 choice = dict(action="pause", reason="warning_startup", side=None, eligible=False)
             else:
-                choice = self.policy.step(row, "external")
+                choice = frame_work.timed("policy_ms", self.policy.step, row, "external")
             end = clock()
+            frame_work.note("check_age_ms", round((end - captured) * 1000, 3))
             if end-captured > self.age_limit:
                 choice = self.stop("stale_result")
-            return dict(**choice, position=player["screen"], platform=row["reference"],
+            return dict(**choice, **evidence, position=player["screen"], platform=row["reference"],
                         mobs=len(observations["direct"]), warning_ms=(before-start)*1000,
-                        detect_ms=(after-before)*1000, process_ms=(end-start)*1000,
+                        detect_ms=(after-detect_start)*1000, process_ms=(end-start)*1000,
                         age_ms=(end-captured)*1000)
+        except WarningScanDelayed:
+            return self.stop("warning_ocr_pending")
         except Exception:
             self.stop("pipeline_error")
             raise

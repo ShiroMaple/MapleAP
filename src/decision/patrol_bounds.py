@@ -26,6 +26,7 @@ import numpy as np
 
 from src.core.config import ConfigManager
 from src.core.paths import get_runtime_root
+from src.decision.minimap_scroll import TerrainReference
 from src.vision import minimap as _minimap_mod
 
 logger = logging.getLogger("MSAP.Decision.PatrolBounds")
@@ -183,8 +184,8 @@ class MinimapReader:
         """Override only this reader's in-memory marker calibration."""
         self._tracker._config.set("vision.minimap.player_left_edge", dict(settings))
 
-    def read(self, frame: np.ndarray) -> Optional[MiniSample]:
-        """Locate the minimap, player marker, and header signature for ``frame``."""
+    def widget(self, frame: np.ndarray) -> Optional[np.ndarray]:
+        """The verified minimap alone, even when the player marker is unavailable."""
         if not _is_valid_crop(frame):
             return None
         fh, fw = int(frame.shape[0]), int(frame.shape[1])
@@ -196,7 +197,14 @@ class MinimapReader:
         rx, ry, rw, rh = (int(rect[0]), int(rect[1]), int(rect[2]), int(rect[3]))
         if rx < 0 or ry < 0 or rw <= 0 or rh <= 0 or rx + rw > fw or ry + rh > fh:
             return None
-        crop = np.ascontiguousarray(frame[ry : ry + rh, rx : rx + rw].copy())
+        return frame[ry : ry + rh, rx : rx + rw].copy(order="C")
+
+    def read(self, frame: np.ndarray) -> Optional[MiniSample]:
+        """Locate the minimap, player marker, and header signature for ``frame``."""
+        crop = self.widget(frame)
+        if crop is None:
+            return None
+        rh, rw = crop.shape[:2]
         xy = self._tracker._track_player(crop)
         if xy is None:
             return None
@@ -517,7 +525,7 @@ def _parse_record(
     path: Path,
     profile_name: str,
     character: str,
-) -> Optional[tuple[MiniSample, Bounds, Optional[float], int]]:
+) -> Optional[tuple[MiniSample, Bounds, Optional[float], int, Any]]:
     try:
         stat = path.stat()
         if not path.is_file() or stat.st_size <= 0 or stat.st_size > _MAX_RECORD_BYTES:
@@ -583,7 +591,7 @@ def _parse_record(
 
     dummy_crop = np.empty((ch, cw, 3), dtype=np.uint8)
     stored_sample = MiniSample(crop=dummy_crop, xy=(0.0, bounds.y), signature=sig)
-    return stored_sample, bounds, _parse_updated_at(data.get("updated_at")), int(stat.st_mtime_ns)
+    return stored_sample, bounds, _parse_updated_at(data.get("updated_at")), int(stat.st_mtime_ns), data.get("terrain")
 
 
 def _load_map_records(
@@ -592,6 +600,7 @@ def _load_map_records(
     character: str,
     reader: MinimapReader,
     sample: MiniSample,
+    terrain: Optional[TerrainReference] = None,
 ) -> list[tuple[Path, Bounds, tuple[int, float, int, int, str]]]:
     records: list[tuple[Path, Bounds, tuple[int, float, int, int, str]]] = []
     for path in sorted(target_dir.iterdir()):
@@ -600,9 +609,15 @@ def _load_map_records(
         parsed = _parse_record(path, profile_name, character)
         if parsed is None:
             continue
-        stored_sample, bounds, updated_at, mtime_ns = parsed
+        stored_sample, bounds, updated_at, mtime_ns, saved = parsed
         if not reader.same_map(sample, stored_sample):
             continue
+        if terrain is not None:
+            bounds = terrain.project(saved, sample, bounds)
+            if bounds is None:
+                continue  # Old records have no trustworthy horizontal origin.
+        elif saved is not None:
+            continue  # Never reinterpret a scrolling map as a static one.
         records.append((path, bounds, _record_sort_key(path, bounds, updated_at, mtime_ns)))
     records.sort(key=lambda item: item[2], reverse=True)
     return records
@@ -623,7 +638,8 @@ def has_map_bounds(profile_name: str, character: str, sample: MiniSample, settin
     key = _validate_identifier(character, "character")
     directory = _storage_dir(profile, key)
     return directory.is_dir() and bool(
-        _load_map_records(directory, profile, key, _bounds_matcher(profile, settings), sample))
+        _load_map_records(directory, profile, key, _bounds_matcher(profile, settings), sample,
+                          TerrainReference.capture(sample, settings.get("horizontal_scroll"))))
 
 
 def load_bounds(
@@ -635,7 +651,7 @@ def load_bounds(
     """Load the unique matching patrol bounds for ``(profile_name, character, sample)``."""
     profile_name = _validate_profile_name(profile_name)
     character = _validate_identifier(character, "character")
-    start_y_tol = _require_setting(settings, "start_y_tolerance_px", min_value=0.0)
+    _require_setting(settings, "start_y_tolerance_px", min_value=0.0)
     # Validate other thresholds eagerly so misconfigured YAML is never ignored.
     _require_setting(settings, "min_width_px", min_value=0.0, strictly_greater=True)
     _require_setting(settings, "max_tolerance_px", min_value=0.0)
@@ -643,7 +659,7 @@ def load_bounds(
     if sample is None:
         return None
     try:
-        _, _, px, py, _ = _validate_sample(sample)
+        _validate_sample(sample)
     except ValueError as exc:
         logger.warning("无法读取巡航边界，采样无效: %s", exc)
         return None
@@ -653,9 +669,17 @@ def load_bounds(
         return None
 
     reader = _bounds_matcher(profile_name, settings)
-    records = _load_map_records(target_dir, profile_name, character, reader, sample)
-    active: list[tuple[Path, Bounds]] = []
-    for path, bounds, _ in records:
+    terrain = TerrainReference.capture(sample, settings.get("horizontal_scroll"))
+    records = _load_map_records(target_dir, profile_name, character, reader, sample, terrain)
+    return select_bounds(sample, settings, [bounds for _, bounds, _ in records])
+
+
+def select_bounds(sample, settings, ordered):
+    """Resolve geometry newest-first in either native or registered canvas coordinates."""
+    _, _, px, py, _ = _validate_sample(sample)
+    start_y_tol = _require_setting(settings, "start_y_tolerance_px", min_value=0.0)
+    active: list[Bounds] = []
+    for bounds in ordered:
         # Check geometry before letting a damaged revision hide a valid one.
         center = MiniSample(sample.crop, ((bounds.left + bounds.right) / 2, bounds.y), sample.signature)
         try:
@@ -664,33 +688,33 @@ def load_bounds(
             continue
         if any(
             _same_height_pair(bounds, kept, start_y_tol) and _overlaps_x(bounds, kept)
-            for _, kept in active
+            for kept in active
         ):
             continue
-        active.append((path, bounds))
+        active.append(bounds)
 
-    matches: list[tuple[Path, Bounds]] = []
-    for path, bounds in active:
+    matches: list[Bounds] = []
+    for bounds in active:
         y_tol = bounds.height_tolerance if bounds.height_tolerance is not None else start_y_tol
         if (
             abs(py - bounds.y) <= y_tol + 1e-9
             and bounds.left - 1e-9 <= px <= bounds.right + 1e-9
         ):
-            matches.append((path, bounds))
+            matches.append(bounds)
 
     if not matches:
         return None
-    newest = matches[0][1]
+    newest = matches[0]
     if len(matches) == 1:
         return newest
-    if not any(_has_layer_spec(b) for _, b in matches):
+    if not any(_has_layer_spec(b) for b in matches):
         logger.warning("旧版单圈记录跨层，无法确定平台，请重新标注")
         return None
 
     # Prefer the last explicit revision on a slope. A different level whose
     # centre lies on or beyond the shared vertical band remains independent.
     candidates = [newest]
-    for _, other in matches[1:]:
+    for other in matches[1:]:
         if newest.height_tolerance is not None:
             band = newest.height_tolerance
             if other.height_tolerance is not None:
@@ -710,7 +734,7 @@ def save_bounds(
     sample: MiniSample,
     bounds: Bounds,
     settings: Mapping[str, Any],
-    *, replace_current: bool = False,
+    *, replace_current: bool = False, check=None,
 ) -> Path:
     """Validate and atomically persist patrol bounds scoped by profile/character/map/platform."""
     profile_name = _validate_profile_name(profile_name)
@@ -736,10 +760,11 @@ def save_bounds(
     filename = _record_filename(w, h, sig_f32, normalized.y)
     final_path = target_dir / filename
     start_y_tol = float(settings["start_y_tolerance_px"])
+    terrain = TerrainReference.capture(sample, settings.get("horizontal_scroll"))
     # Retain disjoint platforms at the same height and never overwrite another layer
     # whose wide height_tolerance happens to cover the current Y.
     if replace_current:
-        records = _load_map_records(target_dir, profile_name, character, reader, sample)
+        records = _load_map_records(target_dir, profile_name, character, reader, sample, terrain)
         candidates = [
             path
             for path, old, _ in records
@@ -786,6 +811,8 @@ def save_bounds(
         "updated_at": time.time(),
     }
 
+    if terrain is not None:
+        payload["terrain"] = terrain.pack(sample)
     encoded = json.dumps(payload, ensure_ascii=False, indent=2)
     tmp_path: Optional[Path] = None
     try:
@@ -801,6 +828,8 @@ def save_bounds(
             handle.write(encoded)
             handle.flush()
             os.fsync(handle.fileno())
+        if check:
+            check()
         os.replace(tmp_path, final_path)
         tmp_path = None
     finally:

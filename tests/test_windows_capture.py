@@ -3,6 +3,55 @@ import pytest
 
 
 @pytest.mark.windows
+def test_window_lookup_reuses_current_desktop_without_leaking_handles():
+    import ctypes
+    from ctypes import wintypes
+    from concurrent.futures import ThreadPoolExecutor
+    from src.capture import win32_window as windows
+
+    kernel32 = ctypes.WinDLL("kernel32")
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel32.GetProcessHandleCount.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
+
+    def handle_count():
+        count = wintypes.DWORD()
+        assert kernel32.GetProcessHandleCount(kernel32.GetCurrentProcess(), ctypes.byref(count))
+        return count.value
+
+    def check():
+        windows.attach_default_desktop()
+        before = handle_count()
+        for _ in range(128):
+            windows.attach_default_desktop()
+        # An unrelated background handle can be opened during the sample.
+        assert handle_count() <= before + 2
+
+    # Use a fresh thread just like the producer. Threads with Qt windows
+    # can reject desktop attachment, hiding the leak on the GUI thread.
+    with ThreadPoolExecutor(1) as pool:
+        pool.submit(check).result(timeout=5)
+
+
+@pytest.mark.windows
+def test_alternate_desktop_releases_unused_and_shares_attached_handle(monkeypatch):
+    from unittest.mock import Mock, call
+    from src.capture import win32_window as windows
+
+    api = Mock()
+    api.GetThreadDesktop.return_value = 100
+    api.GetUserObjectInformationW.return_value = False
+    api.OpenDesktopW.side_effect = [200, 201]
+    api.SetThreadDesktop.side_effect = [False, True, True]
+    monkeypatch.setattr(windows, "_desktop_api", lambda: api)
+    monkeypatch.setattr(windows, "_owned_default", None)
+    for _ in range(3):
+        windows.attach_default_desktop()
+    assert api.OpenDesktopW.call_count == 2
+    assert api.SetThreadDesktop.call_args_list == [call(200), call(201), call(201)]
+    api.CloseDesktop.assert_called_once_with(200)
+
+
+@pytest.mark.windows
 def test_native_bitmap_pixels_and_cleanup(monkeypatch):
     import ctypes
     import win32con
@@ -27,8 +76,18 @@ def test_native_bitmap_pixels_and_cleanup(monkeypatch):
 
         monkeypatch.setattr(windows, "_print_window", draw)
         capture = windows.WindowsCapturer()
-        proc = ctypes.windll.kernel32.GetCurrentProcess()
+        proc = ctypes.c_void_p(ctypes.windll.kernel32.GetCurrentProcess())
+        # Windows can recycle the two deleted brushes in draw(). Compare
+        # repeated captures after priming that per-process cache.
+        assert capture._grab_print_window(hwnd, width, height) is not None
+        used.clear()
         before = ctypes.windll.user32.GetGuiResources(proc, 0)
+        # Validate the 64-bit process handle with a non-cached live object.
+        probe_dc = win32gui.CreateCompatibleDC(0)
+        try:
+            assert ctypes.windll.user32.GetGuiResources(proc, 0) > before
+        finally:
+            win32gui.DeleteDC(probe_dc)
         for _ in range(12):
             frame = capture._grab_print_window(hwnd, width, height)
             assert frame is not None and frame.shape == (height, width, 3)
@@ -38,7 +97,7 @@ def test_native_bitmap_pixels_and_cleanup(monkeypatch):
         assert used == [(hwnd, 3)] * 12
         monkeypatch.setattr(windows, "_print_window", lambda *_: False)
         assert capture._grab_print_window(hwnd, width, height) is None
-        assert ctypes.windll.user32.GetGuiResources(proc, 0) <= before + 1
+        assert ctypes.windll.user32.GetGuiResources(proc, 0) <= before
     finally:
         win32gui.DestroyWindow(hwnd)
 

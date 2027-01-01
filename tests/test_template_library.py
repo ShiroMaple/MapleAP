@@ -74,6 +74,93 @@ def _make_oversized_header_png(width: int, height: int) -> bytes:
     return b"\x89PNG\r\n\x1a\n" + _png_chunk(b"IHDR", ihdr) + _png_chunk(b"IEND", b"")
 
 
+def test_pet_hunger_is_local_verified_and_explicitly_selected(tmp_path):
+    root, user = tmp_path / "release", tmp_path / "local"
+    lib = TemplateLibrary(root, user_root=user)
+    data = np.arange(64, dtype=np.uint8).reshape((8, 8))
+    first, second = map(_make_png_bytes, (data, data[:, ::-1]))
+    lib.add_pose("mscw", "item", "pig", "Coin", first)
+    lib.set_status("mscw", "item", "pig", "verified", evidence="drop")
+    row = lib.add_pose("mscw", "pet_hungry", "pig", "Pig", first)
+    one = row["poses"][0]["sha256"]
+    assert lib.active_pet_hunger("mscw") is None
+    assert not [e for e in lib.entries("classic_cn") if e["kind"] == "pet_hungry"]
+    with pytest.raises(ValueError):
+        lib.set_active_pet_hunger("mscw", "pig", one)
+    with pytest.raises(ValueError):
+        lib.set_status("classic_cn", "pet_hungry", "pig", "verified", evidence="other")
+    with pytest.raises(ValueError):
+        lib.set_status("mscw", "pet_hungry", "pig", "verified")
+    lib.set_status("mscw", "pet_hungry", "pig", "verified", evidence="local replay")
+    assert lib.active_pet_hunger("mscw") is None
+    with pytest.raises(ValueError):
+        lib.set_active_pet_hunger("mscw", "pig", "0" * 64)
+    lib.set_active_pet_hunger("mscw", "pig", one)
+    assert TemplateLibrary(root, user_root=user).active_pet_hunger("mscw") == first
+    assert lib.active_pet_hunger("classic_cn") is None
+    # A duplicate save is a no-op. A distinct pose revokes the selection.
+    lib.add_pose("mscw", "pet_hungry", "pig", "Pig", first)
+    assert lib.active_pet_hunger("mscw") == first
+    row = lib.add_pose("mscw", "pet_hungry", "pig", "Pig", second)
+    assert row["status"] == "candidate" and lib.active_pet_hunger("mscw") is None
+    lib.set_status("mscw", "pet_hungry", "pig", "verified", evidence="both poses")
+    lib.set_active_pet_hunger("mscw", "pig", row["poses"][1]["sha256"])
+    assert lib.active_pet_hunger("mscw") == second
+    lib.add_pose("mscw", "pet_hungry", "cat", "Cat", first)
+    lib.set_status("mscw", "pet_hungry", "cat", "verified", evidence="cat")
+    lib.set_active_pet_hunger("mscw", "cat", one)
+    assert lib.active_pet_hunger("mscw") == first
+    lib.set_status("mscw", "pet_hungry", "cat", "disabled")
+    assert lib.active_pet_hunger("mscw") is None
+
+
+def test_pet_hunger_rejects_mask_uniform_and_changed_assets(tmp_path):
+    user = tmp_path / "local"
+    lib = TemplateLibrary(tmp_path / "release", user_root=user)
+    for png in (_make_monster_png(), _make_item_png(), _make_png_bytes(np.arange(4, dtype=np.uint8).reshape(2, 2))):
+        with pytest.raises(ValueError):
+            lib.add_pose("mscw", "pet_hungry", "cat", "Cat", png)
+    image = _make_png_bytes(np.arange(64, dtype=np.uint8).reshape((8, 8)))
+    digest = lib.add_pose("mscw", "pet_hungry", "cat", "Cat", image)["poses"][0]["sha256"]
+    lib.set_status("mscw", "pet_hungry", "cat", "verified", evidence="checked")
+    lib.set_active_pet_hunger("mscw", "cat", digest)
+    index = user / "index.json"
+    saved = index.read_bytes()
+    for field, value in (("active_sha256", "f" * 64), ("verified_sha256", "a" * 64), ("status", "candidate")):
+        doc = json.loads(saved)
+        doc["entries"][0]["profiles"]["mscw"][field] = value
+        index.write_text(json.dumps(doc), encoding="utf8")
+        with pytest.raises(ValueError):
+            lib.active_pet_hunger("mscw")
+    index.write_bytes(saved)
+    (user / "objects" / f"{digest}.png").write_bytes(_make_item_png())
+    with pytest.raises(ValueError, match="digest"):
+        lib.active_pet_hunger("mscw")
+    damaged = lib.entries("mscw")[0]
+    assert damaged["error"] and not damaged["poses"] and damaged["active_sha256"] == digest
+    lib.set_active_pet_hunger("mscw", "cat", None)
+    assert lib.active_pet_hunger("mscw") is None
+
+
+def test_pet_archive_transfers_evidence_without_enabling_input(tmp_path):
+    from src.core.profile_archive import ProfileArchive
+    path = "config/local_templates"
+    old, new = tmp_path / "old", tmp_path / "new"
+    source = TemplateLibrary(tmp_path / "release", user_root=old / path)
+    target = TemplateLibrary(tmp_path / "release", user_root=new / path)
+    image = _make_png_bytes(np.arange(64, dtype=np.uint8).reshape((8, 8)))
+    digest = source.add_pose("mscw", "pet_hungry", "cat", "Cat", image)["poses"][0]["sha256"]
+    source.set_status("mscw", "pet_hungry", "cat", "verified", evidence="checked")
+    source.set_active_pet_hunger("mscw", "cat", digest)
+    importer = ProfileArchive(new)
+    assert importer.apply(old)["written"] == 2
+    assert target.entries("mscw")[0]["evidence"] == "checked"
+    assert target.active_pet_hunger("mscw") is None
+    target.set_active_pet_hunger("mscw", "cat", digest)
+    assert importer.apply(old, overwrite=True)["written"] == 0
+    assert target.active_pet_hunger("mscw") == image
+
+
 def test_init_does_not_touch_filesystem_or_import_missing_assets_root(tmp_path):
     root = tmp_path / "missing_release"
     user_root = tmp_path / "missing_user"

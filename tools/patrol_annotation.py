@@ -28,25 +28,28 @@ class AnnotationArgs:
     job: str
     character: str
     floor_strategy: str
+    identity_job: str | None = None
 
 
 def parse_args(argv: Sequence[str]) -> AnnotationArgs:
-    """Strictly parse the four required ``--flag value`` pairs after ``--annotate-only``."""
+    """Accept the four target fields and an optional verified identity job."""
     tokens = list(argv)
-    if len(tokens) != len(_REQUIRED_FLAGS) * 2 or any(not isinstance(t, str) for t in tokens):
+    if len(tokens) not in (8, 10) or any(not isinstance(t, str) for t in tokens):
         raise ValueError(
-            "参数错误，只接受 --profile <p> --job <j> --character <c> --floor-strategy <same|paired>"
+            "参数错误，只接受 --profile <p> --job <j> --character <c> --floor-strategy <same|paired> [--identity-job <j>]"
         )
     parsed: dict[str, str] = {}
     for idx in range(0, len(tokens), 2):
         flag, value = tokens[idx], tokens[idx + 1]
-        if flag not in _REQUIRED_FLAGS:
+        if flag not in _REQUIRED_FLAGS and flag != "--identity-job":
             raise ValueError(f"不允许的标注参数: {flag}")
         if flag in parsed:
             raise ValueError(f"重复的标注参数: {flag}")
         if not value or value != value.strip() or value.startswith("-"):
             raise ValueError(f"标注参数 {flag} 的值无效: {value!r}")
         parsed[flag] = value
+    if not set(_REQUIRED_FLAGS).issubset(parsed):
+        raise ValueError("缺少标注目标参数")
     strategy = parsed["--floor-strategy"]
     if strategy not in _STRATEGIES:
         raise ValueError(f"--floor-strategy 仅支持 same 或 paired，收到: {strategy!r}")
@@ -55,6 +58,7 @@ def parse_args(argv: Sequence[str]) -> AnnotationArgs:
         job=parsed["--job"],
         character=parsed["--character"],
         floor_strategy=strategy,
+        identity_job=parsed.get("--identity-job"),
     )
 
 
@@ -71,8 +75,8 @@ def _load_annotation_config(args: AnnotationArgs) -> tuple[dict[str, Any], dict[
     if not isinstance(profile, dict):
         raise ValueError(f"Invalid profile configuration: {args.profile}")
 
-    from src.decision.loadout import resolve
-    profile = resolve(profile, args.job, args.character, execute=False)
+    from src.decision.loadout import resolve, with_identity_job
+    profile = resolve(with_identity_job(profile, args.identity_job), args.job, args.character, execute=False)
     loadout = profile["loadout"]
 
     from tools.patrol_setup import route_settings

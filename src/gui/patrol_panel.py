@@ -9,22 +9,24 @@ from pathlib import Path
 from typing import Any
 import weakref
 
-import yaml
-
 from src.core.config import config
 from src.core.player_samples import read_portrait
 from src.core.game_profiles import calibration_id
 from src.core.event_bus import event_bus
 from src.core.i18n import LanguageChangedEvent, tr
+from src.core.keys import canonical_key_name
 from src.decision import loadout
 from src.decision.runtime_bindings import (
     _conflict_key,
     apply_runtime_bindings,
     normalize_binding_key,
     profile_hotkeys,
+    pet_template_source,
 )
 from src.gui.hotkey_button import HotkeyButton, format_hotkey_badge
-from src.gui.patrol_form import PatrolForm
+from src.gui.patrol_form import CombatSelector, PatrolDefaults, PatrolForm
+from src.gui.patrol_health import HealthPauseControl
+from src.safety.health_pause import HealthPause
 from src.gui.patrol_job_picker import PatrolJobPicker
 from src.gui.patrol_theme import MOON, authority_style, console_style
 from src.gui.patrol_options import (
@@ -59,20 +61,23 @@ from src.gui.qt_compat import (
 )
 from src.gui.theme import MIN_UI_FONT_PX, make_ui_font
 
-_DEFAULT_HP_PCT: float = 50.0
-_DEFAULT_MP_PCT: float = 50.0
-_DEFAULT_RECORD_MODE: str = "final_tail"
 
 
 @dataclass(frozen=True)
 class _JobKeyMeta:
     primary_opt: AttackKeyOption | None
     jump_throw_opt: AttackKeyOption | None
+    skill_opt: AttackKeyOption | None
     basic_opt: AttackKeyOption | None
     jump_basic_opt: AttackKeyOption | None
     blocked_only_keys: frozenset[str]
     fixed_reserved: dict[str, str]
     loot_key: str | None
+
+    @property
+    def skill_pair(self):
+        return (self.skill_opt is not None and self.jump_throw_opt is not None
+                and _base_key(self.skill_opt) == _base_key(self.jump_throw_opt))
 
 
 @dataclass
@@ -81,6 +86,8 @@ class _JobKeyState:
     attack_binding: str = ""
     low_trigger: str = ""
     high_trigger: str = ""
+    hp_key: str = ""
+    mp_key: str = ""
     pet_food_enabled: bool = True
     pet_food_key: str = ""
 
@@ -111,6 +118,8 @@ class _EnvTabWidgets:
     lbl_hint: QLabel
     cb_loot: QCheckBox | None = None
     cb_return: QCheckBox | None = None
+    lbl_return_priority: QLabel | None = None
+    spin_return_priority: QSpinBox | None = None
     btn_edit_bounds: QPushButton | None = None
     lbl_atlas: QLabel | None = None
     edit_atlas: QLineEdit | None = None
@@ -125,7 +134,7 @@ def _base_key(opt: AttackKeyOption | None) -> str:
 
 
 def _norm_key(value: Any) -> str:
-    return value.strip().lower() if isinstance(value, str) else ""
+    return canonical_key_name(value) if isinstance(value, str) else ""
 
 
 def _make_divider() -> QFrame:
@@ -184,17 +193,7 @@ def _buff_display_name(buff_id: str) -> str:
     return buff_id if translated == key else str(translated)
 
 
-def _read_yaml_mapping(path: Path) -> dict[str, Any]:
-    if not path.is_file():
-        return {}
-    try:
-        data = yaml.safe_load(path.read_text(encoding="utf-8"))
-    except (OSError, yaml.YAMLError):
-        return {}
-    return data if isinstance(data, dict) else {}
-
-
-def _build_job_key_meta(profile_name: str, base_kb: dict[str, Any], job: JobSpec) -> _JobKeyMeta:
+def _build_job_key_meta(base_kb: dict[str, Any], job: JobSpec) -> _JobKeyMeta:
     non_alias = [opt for opt in job.attack_keys if not opt.is_alias]
     default_opt = job.find_attack(job.default_attack_key)
     jump_throw_opt = next((o for o in non_alias if o.mode == "jump_throw" and o.status != "blocked"), None)
@@ -215,21 +214,17 @@ def _build_job_key_meta(profile_name: str, base_kb: dict[str, Any], job: JobSpec
 
     fixed_reserved: dict[str, str] = {}
     if not job.error and job.character:
-        char_path = loadout.ROOT / "config" / "profiles" / calibration_id(profile_name) / "characters" / f"{job.character}.yaml"
-        char_data = _read_yaml_mapping(char_path)
-        char_kb = char_data.get("keybindings") if isinstance(char_data.get("keybindings"), dict) else {}
         for field_name in ("left", "right", "up", "down"):
             key = _norm_key(base_kb.get(field_name))
             if key:
                 fixed_reserved[key] = "patrol_controls.key_role_move"
-        for field_name in ("jump", "potion_hp", "potion_mp"):
-            key = _norm_key(job.capabilities.jump_key if field_name == "jump" else char_kb.get(field_name) or base_kb.get(field_name))
-            if key:
-                fixed_reserved[key] = "patrol_controls.key_role_move"
+        if key := _norm_key(job.capabilities.jump_key):
+            fixed_reserved[key] = "patrol_controls.key_role_move"
 
     return _JobKeyMeta(
         primary_opt=primary_opt,
         jump_throw_opt=jump_throw_opt,
+        skill_opt=skill_opt,
         basic_opt=basic_opt,
         jump_basic_opt=jump_basic_opt,
         blocked_only_keys=blocked_only,
@@ -243,30 +238,30 @@ class PatrolPanel(QFrame):
 
     annotation_requested = Signal(str)
     atlas_changed = Signal(str)
+    live_changed = Signal()
+    job_changed = Signal()
+    pet_template_requested = Signal()
 
     def __init__(self, profile: str, parent=None, *, client_controls=None) -> None:
         super().__init__(parent)
         self._profile = profile
         self._syncing = False
         self._session_locked = False
+        self._controls_locked = False
         self._allow_map = False
         self._display_identity = None
+        self.skill_override = ""
+        self._skill_owner = None
+        self.preferences = None
+        self.pending_job = ""
+        self.pending_jobs = ()
         self.client_controls = client_controls
-        if client_controls is not None:
-            # The client supplies just its fields. Never construct a second panel
-            # with unrelated job loadouts or persist those settings for this client.
-            layout = QVBoxLayout(self)
-            layout.setContentsMargins(0, 0, 0, 0)
-            layout.addWidget(client_controls)
-            self.form = client_controls.form
-            self.top_bar, self.common_bar = self.form.top_bar, self.form.common_bar
-            self.env_tabs = self.form.routes
-            self.spin_seconds = client_controls.seconds
-            self._build_authority()
-            self.retranslate_ui()
-            return
+        self.combat_mode = (client_controls.combat_mode if client_controls is not None
+                            else CombatSelector(self, parent))
+        self.defaults = client_controls.defaults if client_controls is not None else PatrolDefaults.read(profile)
         self._spec: ProfilePatrolSpec = load_profile_spec(profile)
         self.preset_characters = {j.job: j.character for j in self._spec.jobs if not j.error}
+        self._preset_caps = {j.job: j.capabilities for j in self._spec.jobs}
         self._predict_attacks = True
         self._one_shot = False
 
@@ -280,9 +275,14 @@ class PatrolPanel(QFrame):
             except (ValueError, OSError):
                 base_kb = {}
 
+        identity = base_data.get("vision", {}).get("player_identity", {})
+        allowed = identity.get("local_calibration", {}).get("jobs", ())
+        self.pending_jobs = tuple(j for j in identity.get("job_labels", {})
+                                  if j in allowed and self._spec.find_job(j) is None)
+        self._pet_sources = {j.job: j.capabilities.pet_source for j in self._spec.jobs}
         self._reserved_keys = set(profile_hotkeys(base_data).values())
         self._key_meta: dict[str, _JobKeyMeta] = {
-            job.job: _build_job_key_meta(self._profile, base_kb, job) for job in self._spec.jobs
+            job.job: _build_job_key_meta(base_kb, job) for job in self._spec.jobs
         }
         self._key_state: dict[str, _JobKeyState] = {}
         for job in self._spec.jobs:
@@ -292,8 +292,9 @@ class PatrolPanel(QFrame):
                 pet_food_enabled=bool(job.capabilities.has_pet_food and job.capabilities.pet_food_key),
             )
         self._key_errors: dict[str, str] = {}
+        self._pause_by_job: dict[str, HealthPause] = {}
         self._supply_by_job: dict[str, tuple[float, float]] = {
-            job.job: (_DEFAULT_HP_PCT, _DEFAULT_MP_PCT) for job in self._spec.jobs
+            job.job: self.defaults.supply for job in self._spec.jobs
         }
         self._env_state: dict[str, dict[str, Any]] = {
             "stationary": {"loot": False, "return": False},
@@ -314,6 +315,7 @@ class PatrolPanel(QFrame):
         self.setFont(make_ui_font(pixel_size=MIN_UI_FONT_PX))
 
         self._build_ui()
+        self._watch_live_controls()
         if parent is None:
             # A standalone panel has no desktop to supply control metrics or a palette.
             self.setPalette(MOON.palette())
@@ -338,6 +340,36 @@ class PatrolPanel(QFrame):
 
         self._lang_handler = _on_lang
         event_bus.subscribe(LanguageChangedEvent, self._lang_handler)
+        if client_controls is not None:
+            client_controls.bind(self)
+
+    def attach_vitals(self, dashboard):
+        for widget in (self.lbl_hp, self.lbl_mp, self.supply_divider):
+            widget.hide()
+        self.health_pause.concise = False
+        self.health_pause.translate()
+        self.form.top.addWidget(self.health_pause)
+        dashboard.hp.bind_threshold(self.spin_hp, self.hk_hp)
+        dashboard.mp.bind_threshold(self.spin_mp, self.hk_mp)
+
+    def _watch_live_controls(self):
+        def edited(*_):
+            if self._session_locked and not self._controls_locked and not self._syncing:
+                self.live_changed.emit()
+
+        for box in self.findChildren(QCheckBox):
+            if box is not self.cb_timer:
+                box.toggled.connect(edited)
+        for spin in self.findChildren(QDoubleSpinBox):
+            spin.valueChanged.connect(edited)
+        self._env_widgets["stationary"].spin_return_priority.valueChanged.connect(edited)
+        for key in self.findChildren(HotkeyButton):
+            key.hotkey_changed.connect(edited)
+        self.btn_pet_food_reset.clicked.connect(edited)
+        for page in self._job_widgets.values():
+            for button in (page.btn_attack_reset, page.btn_low_reset, page.btn_high_reset):
+                if button:
+                    button.clicked.connect(edited)
 
     def _build_authority(self) -> None:
         base_font = make_ui_font(pixel_size=MIN_UI_FONT_PX)
@@ -392,6 +424,11 @@ class PatrolPanel(QFrame):
         self.spin_mp.setSuffix(" %")
         self.spin_mp.valueChanged.connect(self._on_supply_changed)
 
+        self.hk_hp = HotkeyButton("patrol.hp_key", parent=self)
+        self.hk_mp = HotkeyButton("patrol.mp_key", parent=self)
+        self.hk_hp.hotkey_changed.connect(self._on_potion_key)
+        self.hk_mp.hotkey_changed.connect(self._on_potion_key)
+
         self.cb_timer = QCheckBox()
         self.cb_timer.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.cb_timer.setChecked(False)
@@ -410,7 +447,7 @@ class PatrolPanel(QFrame):
         self.combo_record.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
         for mode_id in RECORD_MODES:
             self.combo_record.addItem(mode_id, mode_id)
-        default_rec_idx = self.combo_record.findData(_DEFAULT_RECORD_MODE)
+        default_rec_idx = self.combo_record.findData(self.defaults.record_mode)
         if default_rec_idx >= 0:
             self.combo_record.setCurrentIndex(default_rec_idx)
         _set_combo_item_enabled(self.combo_record, self.combo_record.findData("strikes"), False)
@@ -419,9 +456,12 @@ class PatrolPanel(QFrame):
 
         top.addWidget(self.lbl_hp)
         top.addWidget(self.spin_hp)
+        top.addWidget(self.hk_hp)
         top.addWidget(self.lbl_mp)
         top.addWidget(self.spin_mp)
-        top.addWidget(_make_divider())
+        top.addWidget(self.hk_mp)
+        self.supply_divider = _make_divider()
+        top.addWidget(self.supply_divider)
         top.addWidget(self.cb_timer)
         top.addWidget(self.spin_seconds)
         top.addWidget(_make_divider())
@@ -432,13 +472,15 @@ class PatrolPanel(QFrame):
         self.combo_record.currentIndexChanged.connect(self._record_warning)
         top.addWidget(self.lbl_disk)
         top.addStretch(1)
+        self.health_pause = HealthPauseControl(self.defaults.health, self.spin_hp.value, self._check_town_key)
+        self.health_pause.changed.connect(self._on_pause_changed)
         top.addWidget(self.run_mode_box)
 
         self.common_bar, common = self.form.common_bar, self.form.common
 
         self.cb_candidates = QCheckBox()
         self.cb_candidates.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.cb_candidates.setChecked(True)
+        self.cb_candidates.setChecked(self.defaults.include_candidates)
         self.cb_skip_turn = QCheckBox()
         self.cb_skip_turn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.cb_skip_turn.setChecked(True)
@@ -476,6 +518,10 @@ class PatrolPanel(QFrame):
         common.addWidget(self.hk_pet_food)
         common.addWidget(self.btn_pet_food_reset)
         common.addWidget(self.lbl_pet_food_note)
+        self.pet_template = QPushButton()
+        self.pet_template.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.pet_template.clicked.connect(self.pet_template_requested.emit)
+        common.addWidget(self.pet_template)
         common.addStretch(1)
 
         self.job_card, job_card_layout = self.form.job_card, self.form.job
@@ -486,15 +532,15 @@ class PatrolPanel(QFrame):
         self.lbl_job_picker = QLabel()
         self.lbl_job_picker.setProperty("role", "muted")
         self.job_picker = PatrolJobPicker(self.job_card)
-        self.job_picker.set_jobs(self._spec.jobs, unavailable_reason=self._spec.error or "")
-        self.job_picker.job_selected.connect(self.select_job)
+        self.job_picker.set_jobs(self._spec.jobs, pending_jobs=self.pending_jobs, unavailable_reason=self._spec.error or "")
+        self.job_picker.job_selected.connect(self._choose_skill)
+        self.job_picker.automatic_requested.connect(self._auto_skill)
         self.lbl_char = QLabel()
-        self.lbl_stop_line = QLabel()
-        self.lbl_stop_line.setProperty("role", "muted")
+        self.health_pause.concise = True
         job_head.addWidget(self.lbl_job_picker)
         job_head.addWidget(self.job_picker)
         job_head.addWidget(self.lbl_char)
-        job_head.addWidget(self.lbl_stop_line)
+        job_head.addWidget(self.health_pause)
         job_head.addStretch(1)
         job_card_layout.addLayout(job_head)
 
@@ -517,6 +563,11 @@ class PatrolPanel(QFrame):
             self.job_tabs.addWidget(empty_page)
         self.job_tabs.currentChanged.connect(self._on_job_tab_changed)
         job_card_layout.addWidget(self.job_tabs, 1)
+        self.pending_note = QLabel()
+        self.pending_note.setWordWrap(True)
+        self.pending_note.setProperty("role", "muted")
+        self.pending_note.hide()
+        job_card_layout.addWidget(self.pending_note, 1)
 
         self.env_tabs = self.form.routes
         for mode in ENV_MODES:
@@ -549,7 +600,7 @@ class PatrolPanel(QFrame):
         key_row.addWidget(btn_attack_reset)
 
         cb_jump_basic: QCheckBox | None = None
-        if meta.basic_opt is not None:
+        if meta.basic_opt is not None or meta.skill_pair:
             cb_jump_basic = QCheckBox()
             cb_jump_basic.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             cb_jump_basic.setVisible(False)
@@ -658,6 +709,7 @@ class PatrolPanel(QFrame):
         layout.setSpacing(5)
 
         cb_loot = cb_return = btn_edit_bounds = None
+        lbl_return_priority = spin_return_priority = None
         lbl_atlas = edit_atlas = btn_browse = btn_clear = None
 
         if mode == "stationary":
@@ -671,6 +723,15 @@ class PatrolPanel(QFrame):
             cb_return.toggled.connect(lambda checked: self._on_env_flag("stationary", "return", checked))
             row1.addWidget(cb_loot)
             row1.addWidget(cb_return)
+            lbl_return_priority = QLabel()
+            spin_return_priority = QSpinBox()
+            spin_return_priority.setFixedWidth(88)
+            spin_return_priority.setSuffix(" px")
+            spin_return_priority.setKeyboardTracking(False)
+            spin_return_priority.valueChanged.connect(self._on_return_priority)
+            lbl_return_priority.setBuddy(spin_return_priority)
+            row1.addWidget(lbl_return_priority)
+            row1.addWidget(spin_return_priority)
             row1.addStretch(1)
             layout.addLayout(row1)
         elif mode in ("same", "paired"):
@@ -715,6 +776,8 @@ class PatrolPanel(QFrame):
             lbl_hint=lbl_hint,
             cb_loot=cb_loot,
             cb_return=cb_return,
+            lbl_return_priority=lbl_return_priority,
+            spin_return_priority=spin_return_priority,
             btn_edit_bounds=btn_edit_bounds,
             lbl_atlas=lbl_atlas,
             edit_atlas=edit_atlas,
@@ -732,7 +795,7 @@ class PatrolPanel(QFrame):
                 self.env_tabs.setCurrentIndex(self._env_order.index("same"))
             active = self._active_job()
             default_execute = bool(
-                active is not None and not active.error and active.calibration_status == "verified"
+                self.defaults.execute and active is not None and not active.error and self._can_execute(active)
             )
             if default_execute:
                 self.radio_execute.setChecked(True)
@@ -749,6 +812,8 @@ class PatrolPanel(QFrame):
         self._on_run_mode_changed(True)
 
     def _active_job(self) -> JobSpec | None:
+        if self.pending_job:
+            return None
         idx = self.job_tabs.currentIndex()
         if 0 <= idx < len(self._job_order):
             return self._spec.find_job(self._job_order[idx])
@@ -777,6 +842,33 @@ class PatrolPanel(QFrame):
         state = self._key_state[job.job]
         return state.pet_food_key or job.capabilities.pet_food_key
 
+    def replace_key_layout(self, profile_data):
+        """Switch key suggestions and overrides, preserving job, safety and route settings."""
+        if self._session_locked or self.client_controls is None:
+            raise ValueError("Layout change unavailable")
+        kb = profile_data["keybindings"]
+        attack = kb["attack"]
+        jobs = []
+        for job in self._spec.jobs:
+            caps = replace(job.capabilities, jump_key=kb["jump"])
+            # Preserve each logical ground / jump choice when the output key changes.
+            options = tuple(replace(o, key=("jump+" if o.key.startswith("jump+") else "") + attack)
+                            for o in job.attack_keys)
+            primary = next(o.key for o, old in zip(options, job.attack_keys) if old.key == job.default_attack_key)
+            updated = replace(job, default_attack_key=primary, capabilities=caps, attack_keys=options)
+            jobs.append(updated)
+            self._key_meta[job.job] = _build_job_key_meta(kb, updated)
+            self._key_state[job.job] = _JobKeyState(
+                logical_key=primary, pet_food_enabled=self._key_state[job.job].pet_food_enabled)
+            spin = self._job_widgets[job.job].spin_reach
+            prior = spin.blockSignals(True)
+            spin.setValue(job.default_reach_x)
+            spin.blockSignals(prior)
+        self._key_errors.clear()
+        self._spec = replace(self._spec, jobs=tuple(jobs))
+        self._sync_mode_constraints()
+        self._refresh_hints()
+
     def _reset_job(self, job):
         self._before_stationary.pop(job.job, None)
         self._key_errors.pop(job.job, None)
@@ -786,7 +878,8 @@ class PatrolPanel(QFrame):
             logical_key=primary.key if primary is not None else job.default_attack_key,
             pet_food_enabled=bool(job.capabilities.has_pet_food and job.capabilities.pet_food_key),
         )
-        self._supply_by_job[job.job] = (_DEFAULT_HP_PCT, _DEFAULT_MP_PCT)
+        self._pause_by_job.pop(job.job, None)
+        self._supply_by_job[job.job] = self.defaults.supply
         self._by_job[job.job] = {
             "stationary": {"loot": False, "return": False},
             "same": {"platform_atlas": ""},
@@ -797,14 +890,21 @@ class PatrolPanel(QFrame):
             jw = self._job_widgets[job.job]
             jw.spin_reach.setValue(job.default_reach_x)
             for cb in jw.buff_checks.values():
-                cb.setChecked(True)
+                cb.setChecked(not job.identity_job)
+
+    def sample_characters(self):
+        """A skill preset without a bundled avatar needs a same-profile local plate."""
+        return {**dict.fromkeys(self.pending_jobs), **self.preset_characters,
+                **{j.job: None for j in self._spec.jobs if j.local_preset and not j.error}}
 
     def bind_character(self, identity, preferences=None) -> bool:
         """Keep the original job preset. Bind only a verified, same-profile character."""
-        if self._session_locked or not identity.matched or identity.job not in self.preset_characters:
+        if self._session_locked or not identity.matched or identity.job not in self.sample_characters():
             return False
-        job = self._spec.find_job(identity.job)
-        if identity.character != self.preset_characters[identity.job]:
+        skill = self.skill_for(identity)
+        if skill not in self.preset_characters:
+            return False
+        if identity.character != self.sample_characters().get(identity.job):
             try:
                 portrait = read_portrait(calibration_id(self._profile), identity.character)
                 if ((portrait.album.job, portrait.album.name) != (identity.job, identity.name)
@@ -814,17 +914,38 @@ class PatrolPanel(QFrame):
                     portrait.path(role)
             except (OSError, ValueError):
                 return False
-        if job.character != identity.character:
+        actual = identity.job if identity.job != skill else None
+        return self.bind_profile_character(skill, identity.character, preferences, identity_job=actual)
+
+    def bind_profile_character(self, job_id, character, preferences, *, identity_job=None):
+        job = self._spec.find_job(job_id)
+        if not job or self._session_locked or not character:
+            return False
+        if job.character != character or job.identity_job != identity_job:
             if preferences and not preferences.flush():
                 return False
-            updated = replace(job, character=identity.character)
+            caps = job.capabilities if self.client_controls is not None else self._preset_caps[job_id]
+            if identity_job:
+                caps = replace(caps, exit_strategy="release", exit_hide_key=None)
+            updated = replace(job, character=character, identity_job=identity_job, capabilities=caps)
             self._spec = replace(self._spec, jobs=tuple(
                 updated if j.job == job.job else j for j in self._spec.jobs))
             # Reset exactly one character. Do not carry a previous avatar's
             # triggers, supplies or saved map into the new identity.
             prev_sync, self._syncing = self._syncing, True
             try:
-                self._reset_job(updated)
+                if ((self.client_controls is None and not job.local_preset)
+                        or job.character != self.preset_characters[job_id]):
+                    self._reset_job(updated)
+                elif identity_job:
+                    # An unbound draft can supply trigger keys, but its
+                    # potion thresholds, emergency action and automatic buffs
+                    # don't belong to this character. Saved settings for this
+                    # exact character/preset are restored below, then validated.
+                    self._supply_by_job[job_id] = self.defaults.supply
+                    self._pause_by_job.pop(job_id, None)
+                    for cb in self._job_widgets[job_id].buff_checks.values():
+                        cb.setChecked(False)
                 if self._active_job() == updated:
                     self._env_state = self._by_job[job.job]
             finally:
@@ -832,18 +953,67 @@ class PatrolPanel(QFrame):
             if preferences:
                 preferences.restore()
             self._on_job_tab_changed(self.job_tabs.currentIndex())
-        return self.select_job(identity.job)
+        return self.select_job(job_id)
+
+    def _choose_skill(self, job_id):
+        if not self.select_job(job_id):
+            return
+        self.skill_override = job_id if job_id in self.preset_characters else ""
+        self._skill_owner = None
+        if self.skill_override:
+            self._bind_choice()
+
+    def _auto_skill(self):
+        if self._session_locked:
+            return
+        self.skill_override = ""
+        self._skill_owner = None
+        self._bind_choice()
+
+    def _bind_choice(self):
+        who = self._display_identity
+        if who and who.job and who.name:
+            if self.client_controls is not None:
+                self.client_controls.identify_job(who)
+            elif who.matched and (self.skill_override or who.job in self.preset_characters):
+                self.bind_character(who, self.preferences)
+            elif not self.skill_override:
+                self.select_job(who.job)
+        self._refresh_hints()
+        self.job_changed.emit()
+
+    def skill_for(self, who):
+        # Only an explicit picker action overrides the HUD. A fresh scan of the
+        # same character (including after F8) must not undo that choice.
+        if self.skill_override and who.job and who.name:
+            owner = (who.job, who.name)
+            if self._skill_owner is not None and self._skill_owner != owner:
+                self.skill_override = ""
+                self._skill_owner = None
+            else:
+                self._skill_owner = owner
+        return self.skill_override or who.job
 
     def select_job(self, job_id: str) -> bool:
-        """Select a configured, unlocked job by ID; return True if switched or already active."""
+        """Select an unlocked identity or preset. Only presets have executable controls."""
         if self._session_locked or self._spec.error or not isinstance(job_id, str):
             return False
+        if job_id in self.pending_jobs:
+            self.pending_job = job_id
+            self.job_picker.set_current_job(job_id)
+            self._sync_mode_constraints()
+            self._refresh_hints()
+            self.job_changed.emit()
+            return True
         job = self._spec.find_job(job_id)
         if job is None or job.error or job_id not in self._job_order:
             return False
         idx = self._job_order.index(job_id)
         if self.job_tabs.currentIndex() == idx:
-            self.job_picker.set_current_job(job_id)
+            if self.pending_job:
+                self._on_job_tab_changed(idx)
+            else:
+                self.job_picker.set_current_job(job_id)
             return True
         self.job_tabs.setCurrentIndex(idx)
         return self.job_tabs.currentIndex() == idx
@@ -852,13 +1022,46 @@ class PatrolPanel(QFrame):
         job = self._active_job()
         if job is None:
             return
-        hp, mp = self._supply_by_job.get(job.job, (_DEFAULT_HP_PCT, _DEFAULT_MP_PCT))
+        hp, mp = self._supply_by_job.get(job.job, self.defaults.supply)
         self._syncing = True
         try:
+            hide_key = None if job.error or job.calibration_status != "verified" else job.capabilities.exit_hide_key
+            self.health_pause.calibrate_hide = None
+            local = getattr(self.client_controls, "hide_calibration", None)
+            if local and not job.error and not job.identity_job:
+                hide_key, self.health_pause.calibrate_hide = local(job)
+            self.health_pause.restore(self._pause_by_job.get(job.job), hide_key)
             self.spin_hp.setValue(hp)
             self.spin_mp.setValue(mp)
         finally:
             self._syncing = False
+
+    def _can_execute(self, job):
+        return job.local_preset or job.calibration_status == "verified" or (
+            self.client_controls is not None and self.client_controls.can_verify(job)
+        )
+
+    def _check_town_key(self, choice):
+        if self.client_controls is not None:
+            return self.client_controls.check_town_key(choice)
+        from src.decision.runtime_bindings import BINDING_FIELDS
+        from src.safety.health_pause import validate_mscw_exit
+        selection = replace(self._selection(), hp_stop_action="town", town_key=choice.town_key,
+                            hp_stop_pct=choice.percent)
+        raw = loadout.with_identity_job(config.profile_data(selection.profile), self._active_job().identity_job)
+        profile = loadout.describe(raw, selection.job, selection.character,
+                                   attack_key=selection.attack_key)
+        profile = apply_runtime_bindings(profile, **{name: getattr(selection, name) or None
+                                                    for name in BINDING_FIELDS})
+        validate_mscw_exit(profile, selection)
+
+    def _on_pause_changed(self, *_):
+        if self._syncing:
+            return
+        job = self._active_job()
+        if job and not job.error:
+            self._pause_by_job[job.job] = self.health_pause.read()
+            self._refresh_hints()
 
     def _on_supply_changed(self, _value: float) -> None:
         if self._syncing:
@@ -873,11 +1076,9 @@ class PatrolPanel(QFrame):
         self.run_mode_box.setProperty("executeArmed", execute)
         self.run_mode_box.style().unpolish(self.run_mode_box)
         self.run_mode_box.style().polish(self.run_mode_box)
-        if self.client_controls is not None:
-            return
         _set_combo_item_enabled(self.combo_record, self.combo_record.findData("strikes"), execute)
         if not execute and self.combo_record.currentData() == "strikes":
-            fallback = self.combo_record.findData(_DEFAULT_RECORD_MODE)
+            fallback = self.combo_record.findData(self.defaults.record_mode)
             self.combo_record.setCurrentIndex(max(0, fallback))
         if not self._syncing:
             self._refresh_hints()
@@ -885,6 +1086,7 @@ class PatrolPanel(QFrame):
     def _on_job_tab_changed(self, _index: int) -> None:
         if self._syncing:
             return
+        self.pending_job = ""
         job = self._active_job()
         if job is not None:
             self.job_picker.set_current_job(job.job)
@@ -893,6 +1095,7 @@ class PatrolPanel(QFrame):
         self._sync_supply_for_active_job()
         self._sync_mode_constraints()
         self._refresh_hints()
+        self.job_changed.emit()
 
     def _on_env_tab_changed(self, _index: int) -> None:
         if self._syncing:
@@ -912,7 +1115,15 @@ class PatrolPanel(QFrame):
         if self._syncing:
             return
         self._env_state[mode][field] = bool(checked)
+        if mode == "stationary" and field == "return":
+            ew = self._env_widgets[mode]
+            ew.spin_return_priority.setEnabled(checked)
+            ew.lbl_return_priority.setEnabled(checked)
         self._refresh_hints()
+
+    def _on_return_priority(self, value: int) -> None:
+        if not self._syncing:
+            self._env_state["stationary"]["return_priority_px"] = value
 
     def _on_timer_toggled(self, checked: bool) -> None:
         if self._syncing:
@@ -923,6 +1134,29 @@ class PatrolPanel(QFrame):
     def _record_warning(self) -> None:
         self.lbl_disk.setVisible(not self.cb_timer.isChecked() and self.combo_record.currentData() == "full")
 
+    def _potion_key(self, job: JobSpec, field: str) -> str:
+        return getattr(self._key_state[job.job], field) or getattr(job.capabilities, field) or ""
+
+    def _on_potion_key(self, path: str, new_key: str) -> None:
+        job = self._active_job()
+        if self._syncing or self._controls_locked or not job:
+            return
+        field = path.split(".")[-1]
+        button = self.hk_hp if field == "hp_key" else self.hk_mp
+        norm = _norm_key(new_key)
+        previous = self._potion_key(job, field)
+        if not norm:
+            button.set_key_name(previous)
+            return
+        if conflict := self._find_key_conflict(job, norm, exclude=field):
+            self._reject_key_edit(job, button, previous, str(tr(
+                "patrol_controls.key_conflict_err", key=format_hotkey_badge(norm), other=conflict)))
+            return
+        setattr(self._key_state[job.job], field, "" if norm == getattr(job.capabilities, field) else norm)
+        self._key_errors.pop(job.job, None)
+        self._sync_key_controls()
+        self._refresh_hints()
+
     def _find_key_conflict(self, job: JobSpec, candidate: str, *, exclude: str) -> str | None:
         norm = _norm_key(candidate)
         if not norm:
@@ -930,8 +1164,15 @@ class PatrolPanel(QFrame):
         meta = self._key_meta[job.job]
         caps = job.capabilities
 
+        for field, metric in (("hp_key", "HP"), ("mp_key", "MP")):
+            key = self._potion_key(job, field)
+            if field != exclude and key and _conflict_key(key) == _conflict_key(norm):
+                return metric
         if norm in self._reserved_keys:
             return str(tr("patrol_controls.key_role_stop"))
+        pause = self._pause_by_job.get(job.job, self.defaults.health)
+        if exclude != "town" and pause.enabled and pause.action == "town" and _conflict_key(norm) == _conflict_key(pause.town_key):
+            return str(tr("patrol_panel.hp_scroll"))
         if meta.loot_key and norm == meta.loot_key:
             return str(tr("patrol_controls.key_role_loot"))
         if norm in meta.fixed_reserved:
@@ -966,7 +1207,7 @@ class PatrolPanel(QFrame):
         self._refresh_hints()
 
     def _on_attack_hotkey_changed(self, job_id: str, new_key: str) -> None:
-        if self._syncing or self._session_locked:
+        if self._syncing or self._controls_locked:
             return
         job = self._spec.find_job(job_id)
         if job is None or job.error:
@@ -993,7 +1234,7 @@ class PatrolPanel(QFrame):
             return
 
         if basic_base and norm == basic_base:
-            if is_active_stationary and job.capabilities.supports_stationary:
+            if is_active_stationary and job.capabilities.attack_strategy == "throw":
                 self._reject_key_edit(
                     job,
                     jw.hk_attack,
@@ -1040,7 +1281,7 @@ class PatrolPanel(QFrame):
         self._refresh_hints()
 
     def _reset_attack_key(self, job_id: str) -> None:
-        if self._syncing or self._session_locked:
+        if self._syncing or self._controls_locked:
             return
         job = self._spec.find_job(job_id)
         meta = self._key_meta.get(job_id)
@@ -1054,25 +1295,25 @@ class PatrolPanel(QFrame):
         self._refresh_hints()
 
     def _on_jump_basic_toggled(self, job_id: str, checked: bool) -> None:
-        if self._syncing or self._session_locked:
+        if self._syncing or self._controls_locked:
             return
         job = self._spec.find_job(job_id)
         meta = self._key_meta.get(job_id)
-        if job is None or meta is None or meta.basic_opt is None:
-            return
-        if self._active_job() is job and self._active_mode() == "stationary":
+        if job is None or meta is None:
             return
         state = self._key_state[job_id]
-        if checked and meta.jump_basic_opt is not None:
-            state.logical_key = meta.jump_basic_opt.key
+        if meta.skill_pair and job.find_attack(state.logical_key) in (meta.skill_opt, meta.jump_throw_opt):
+            state.logical_key = (meta.jump_throw_opt if checked else meta.skill_opt).key
         else:
-            state.logical_key = meta.basic_opt.key
+            if meta.basic_opt is None or (self._active_job() is job and self._active_mode() == "stationary"):
+                return
+            state.logical_key = (meta.jump_basic_opt if checked and meta.jump_basic_opt else meta.basic_opt).key
         self._key_errors.pop(job_id, None)
         self._sync_mode_constraints(preserve_atlas_draft=True)
         self._refresh_hints()
 
     def _on_trigger_hotkey_changed(self, job_id: str, which: str, new_key: str) -> None:
-        if self._syncing or self._session_locked:
+        if self._syncing or self._controls_locked:
             return
         job = self._spec.find_job(job_id)
         if job is None or not job.capabilities.has_jump_macros:
@@ -1109,7 +1350,7 @@ class PatrolPanel(QFrame):
         self._refresh_hints()
 
     def _reset_trigger_key(self, job_id: str, which: str) -> None:
-        if self._syncing or self._session_locked:
+        if self._syncing or self._controls_locked:
             return
         state = self._key_state.get(job_id)
         if state is None:
@@ -1123,7 +1364,7 @@ class PatrolPanel(QFrame):
         self._refresh_hints()
 
     def _on_pet_food_toggled(self, checked: bool) -> None:
-        if self._syncing or self._session_locked:
+        if self._syncing or self._controls_locked:
             return
         job = self._active_job()
         if job is None or not (job.capabilities.has_pet_food and job.capabilities.pet_food_key):
@@ -1132,11 +1373,35 @@ class PatrolPanel(QFrame):
             if other.capabilities.has_pet_food:
                 self._key_state[other.job].pet_food_enabled = bool(checked)
         self._key_errors.pop(job.job, None)
-        self._sync_key_controls()
+        if checked and not self._session_locked:
+            self.refresh_pet_sources()
+        else:
+            self._sync_key_controls()
         self._refresh_hints()
+        if checked and self.cb_pet_food.isVisible():
+            pos = self.cb_pet_food.mapToGlobal(self.cb_pet_food.rect().bottomLeft())
+            QtWidgets.QToolTip.showText(pos, self.pet_template.toolTip(), self.cb_pet_food)
+
+    def refresh_pet_sources(self):
+        """Refresh only after edits, never in the live frame or UI update loop."""
+        if self.client_controls is not None:
+            source = self.client_controls.pet_source()
+            self._pet_sources = {j.job: source for j in self._spec.jobs}
+            self._sync_key_controls()
+            return
+        for job in self._spec.jobs:
+            if job.error or not job.capabilities.has_pet_food:
+                continue
+            try:
+                raw = loadout.with_identity_job(config.profile_data(self._profile), job.identity_job)
+                resolved = loadout.describe(raw, job.job, job.character)
+                self._pet_sources[job.job] = pet_template_source(resolved)
+            except (ValueError, OSError, KeyError, TypeError):
+                self._pet_sources[job.job] = "none"
+        self._sync_key_controls()
 
     def _on_pet_food_hotkey_changed(self, _path: str, new_key: str) -> None:
-        if self._syncing or self._session_locked:
+        if self._syncing or self._controls_locked:
             return
         job = self._active_job()
         if job is None or not (job.capabilities.has_pet_food and job.capabilities.pet_food_key):
@@ -1162,7 +1427,7 @@ class PatrolPanel(QFrame):
         self._refresh_hints()
 
     def _reset_pet_food_key(self) -> None:
-        if self._syncing or self._session_locked:
+        if self._syncing or self._controls_locked:
             return
         job = self._active_job()
         if job is None or not job.capabilities.has_pet_food:
@@ -1212,7 +1477,7 @@ class PatrolPanel(QFrame):
         )
 
     def _on_predict_toggled(self, checked: bool) -> None:
-        if self._syncing or not self._can_predict() or self._session_locked:
+        if self._syncing or not self._can_predict() or self._controls_locked:
             return
         self._predict_attacks = bool(checked)
         if not checked:
@@ -1221,7 +1486,7 @@ class PatrolPanel(QFrame):
         self._refresh_hints()
 
     def _on_one_shot_toggled(self, checked: bool) -> None:
-        if self._syncing or not self._can_predict() or not self._predict_attacks or self._session_locked:
+        if self._syncing or not self._can_predict() or not self._predict_attacks or self._controls_locked:
             return
         self._one_shot = bool(checked)
         self._refresh_hints()
@@ -1292,15 +1557,14 @@ class PatrolPanel(QFrame):
         if chosen:
             self._commit_atlas_value(chosen)
 
-    def set_session_locked(self, locked: bool, *, allow_map: bool = False) -> None:
-        """Lock parameter editing during a run, optionally keeping current-page map controls active."""
-        self._session_locked = bool(locked)
-        if self.client_controls is not None:
-            self.client_controls.setEnabled(not locked)
-            # The dashboard owns the selector widget after reparenting.
-            self.run_mode_box.setEnabled(not locked)
+    def set_session_locked(self, locked: bool, *, allow_map: bool = False, allow_live: bool = False) -> None:
+        """Freeze authority, job, duration, recording and route independently of live controls."""
+        state = (bool(locked), bool(locked and allow_map), bool(locked and not allow_live))
+        if state == (self._session_locked, self._allow_map, self._controls_locked):
             return
-        self._allow_map = bool(allow_map) if self._session_locked else False
+        self._session_locked, self._allow_map, self._controls_locked = state
+        self.combat_mode.setEnabled(not self._session_locked)
+        self.health_pause.setEnabled(not self._session_locked and bool(self._spec.jobs))
         self._sync_mode_constraints(preserve_atlas_draft=self._session_locked and self._allow_map)
         self._refresh_hints()
 
@@ -1310,17 +1574,31 @@ class PatrolPanel(QFrame):
         try:
             active_job = self._active_job()
             active_mode = self._active_mode()
-            locked = self._session_locked
+            locked = self._controls_locked
+
+            for field, button in (("hp_key", self.hk_hp), ("mp_key", self.hk_mp)):
+                key = self._potion_key(active_job, field) if active_job else ""
+                button.setEnabled(bool(key) and not locked)
+                if button.key_name != key:
+                    button.set_key_name(key)
 
             # Shared pet food controls reflect active job capability without overwriting saved state.
             caps = active_job.capabilities if active_job is not None and not active_job.error else None
             pet_ok = bool(caps is not None and caps.has_pet_food and caps.pet_food_key)
+            self.pet_template.setVisible(pet_ok and self._key_state[active_job.job].pet_food_enabled)
+            self.pet_template.setEnabled(not self._session_locked)
             if pet_ok and active_job is not None and caps is not None:
                 pstate = self._key_state[active_job.job]
                 eff_pet = self._effective_pet_food_key(active_job)
                 self.cb_pet_food.setEnabled(not locked)
                 self.cb_pet_food.setChecked(pstate.pet_food_enabled)
-                self.cb_pet_food.setToolTip(str(tr("patrol_controls.pet_food_tip")))
+                source = self._pet_sources[active_job.job]
+                self.pet_template.setText(str(tr("patrol_controls.pet_source_" + source)))
+                hint = str(tr("patrol_controls.pet_hint_" + source))
+                if self._session_locked:
+                    hint += " " + str(tr("patrol_controls.pet_after_stop"))
+                self.pet_template.setToolTip(hint)
+                self.cb_pet_food.setToolTip(hint)
                 self.hk_pet_food.setEnabled(not locked)
                 self.hk_pet_food.set_key_name(eff_pet)
                 self.hk_pet_food.setToolTip(
@@ -1385,12 +1663,13 @@ class PatrolPanel(QFrame):
                 )
 
                 if jw.cb_jump_basic is not None:
+                    skill_pair = meta.skill_pair and opt in (meta.skill_opt, meta.jump_throw_opt)
                     show_jump_cb = bool(
-                        not is_stationary and opt is not None and opt.mode in ("basic", "jump_basic")
+                        skill_pair or (not is_stationary and opt is not None and opt.mode in ("basic", "jump_basic"))
                     )
                     jw.cb_jump_basic.setVisible(show_jump_cb)
-                    jw.cb_jump_basic.setEnabled(not locked and show_jump_cb and meta.jump_basic_opt is not None)
-                    jw.cb_jump_basic.setChecked(bool(opt is not None and opt.mode == "jump_basic"))
+                    jw.cb_jump_basic.setEnabled(not locked and show_jump_cb and (skill_pair or meta.jump_basic_opt is not None))
+                    jw.cb_jump_basic.setChecked(bool(opt is not None and opt.mode in ("jump_basic", "jump_throw")))
 
                 if jw.hk_low_trigger is not None and jw.hk_high_trigger is not None:
                     low_def, high_def = job.capabilities.jump_macro_triggers
@@ -1429,17 +1708,26 @@ class PatrolPanel(QFrame):
         allow_map = locked and self._allow_map
         self._syncing = True
         try:
-            self.top_bar.setEnabled(has_jobs and not locked)
-            self.common_bar.setEnabled(has_jobs and not locked)
-            self.run_mode_box.setEnabled(has_jobs and not locked)
+            pending = bool(self.pending_job)
+            self.job_tabs.setVisible(not pending)
+            self.pending_note.setVisible(pending)
+            self.health_pause.setVisible(not pending)
+            editable = has_jobs and not self._controls_locked and not pending
+            self.top_bar.setEnabled(editable)
+            self.spin_hp.setEnabled(editable)
+            self.spin_mp.setEnabled(editable)
+            self.cb_timer.setEnabled(not locked)
+            self.combo_record.setEnabled(not locked)
+            self.common_bar.setEnabled(editable)
+            self.run_mode_box.setEnabled(has_jobs and not pending and not locked)
             self.job_picker.setEnabled(has_jobs and not locked)
             self.job_card.setEnabled(True)
-            self.job_tabs.setEnabled(not locked)
-            self.env_tabs.setEnabled(has_jobs and (not locked or allow_map))
+            self.job_tabs.setEnabled(editable)
+            self.env_tabs.setEnabled(has_jobs and (editable or allow_map))
             self.env_tabs.tabBar().setEnabled(has_jobs and not locked)
             self.spin_seconds.setEnabled(bool(self.cb_timer.isChecked()) and has_jobs and not locked)
 
-            is_verified = bool(job is not None and not job.error and job.calibration_status == "verified")
+            is_verified = bool(job is not None and not job.error and self._can_execute(job))
             self.radio_execute.setEnabled(has_jobs and not locked and is_verified)
             if has_jobs and not is_verified and self.radio_execute.isChecked():
                 self.radio_read_only.setChecked(True)
@@ -1448,8 +1736,11 @@ class PatrolPanel(QFrame):
                 self.run_mode_box.style().polish(self.run_mode_box)
                 _set_combo_item_enabled(self.combo_record, self.combo_record.findData("strikes"), False)
                 if self.combo_record.currentData() == "strikes":
-                    self.combo_record.setCurrentIndex(max(0, self.combo_record.findData(_DEFAULT_RECORD_MODE)))
+                    self.combo_record.setCurrentIndex(max(0, self.combo_record.findData(self.defaults.record_mode)))
 
+            if pending:
+                self._sync_key_controls()
+                return
             for idx, mode in enumerate(self._env_order):
                 enabled = bool(job is not None and not job.error and job.capabilities.supports_mode(mode))
                 self.env_tabs.setTabEnabled(idx, enabled)
@@ -1470,7 +1761,8 @@ class PatrolPanel(QFrame):
                 is_active_stationary = job is not None and j.job == job.job and active_mode == "stationary"
                 if is_active_stationary and j.capabilities.supports_stationary:
                     current = j.find_attack(state.logical_key)
-                    if current is not None and current.mode != "jump_throw" and meta.jump_throw_opt is not None:
+                    if (current is not None and current.mode != "jump_throw" and meta.jump_throw_opt is not None
+                            and not (meta.skill_pair and current == meta.skill_opt)):
                         self._before_stationary[j.job] = (state.logical_key, state.attack_binding)
                         state.logical_key = meta.jump_throw_opt.key
                         state.attack_binding = ""
@@ -1485,9 +1777,9 @@ class PatrolPanel(QFrame):
                 and caps.supports_predict_attacks
             )
             predict_on = self._predict_attacks if can_predict else False
-            self.cb_predict.setEnabled(can_predict and not locked)
+            self.cb_predict.setEnabled(can_predict and editable)
             self.cb_predict.setChecked(predict_on)
-            self.cb_one_shot.setEnabled(can_predict and predict_on and not locked)
+            self.cb_one_shot.setEnabled(can_predict and predict_on and editable)
             self.cb_one_shot.setChecked(self._one_shot if (can_predict and predict_on) else False)
             self.lbl_predict_scope.setText(
                 str(tr("patrol_panel.predict_scope_stationary" if active_mode == "stationary" else "patrol_panel.predict_scope"))
@@ -1497,10 +1789,18 @@ class PatrolPanel(QFrame):
             if st_w.cb_loot is not None and st_w.cb_return is not None:
                 st_ok = bool(caps and caps.supports_stationary)
                 loot_ok = bool(st_ok and caps.has_stationary_loot and not caps.loot_key_error)
-                st_w.cb_loot.setEnabled(loot_ok and not locked)
+                st_w.cb_loot.setEnabled(loot_ok and editable)
                 st_w.cb_loot.setChecked(bool(self._env_state["stationary"]["loot"]) if loot_ok else False)
-                st_w.cb_return.setEnabled(st_ok and not locked)
+                st_w.cb_return.setEnabled(st_ok and editable)
                 st_w.cb_return.setChecked(bool(self._env_state["stationary"]["return"]) if st_ok else False)
+                limits = caps.return_priority if st_ok else None
+                for widget in (st_w.spin_return_priority, st_w.lbl_return_priority):
+                    widget.setVisible(limits is not None)
+                    widget.setEnabled(editable and st_w.cb_return.isChecked())
+                if limits:
+                    low, high, default = limits
+                    st_w.spin_return_priority.setRange(low, high)
+                    st_w.spin_return_priority.setValue(self._env_state["stationary"].get("return_priority_px", default))
 
             for mode in ("same", "paired", "auto"):
                 ew = self._env_widgets[mode]
@@ -1548,13 +1848,23 @@ class PatrolPanel(QFrame):
 
     def set_identity(self, identity) -> None:
         self._display_identity = identity
-        if self.client_controls is None:
-            self._refresh_hints()
+        self._refresh_hints()
 
     def _refresh_hints(self) -> None:
+        if self.pending_job:
+            who = self._display_identity
+            same = who and who.job == self.pending_job
+            verified = same and who.matched
+            name = who.name if same and who.name else tr("patrol_controls.await_identity")
+            self._set_label_role(self.lbl_char, "badge_ok" if verified else "badge_warn")
+            self.lbl_char.setText(f"{tr('patrol_panel.character_label')} · {name}")
+            self.lbl_char.setToolTip(str(tr("patrol_ui.sample_actions_pending")))
+            self.pending_note.setText(str(tr("patrol_ui.sample_verified_only" if verified
+                                            else "patrol_ui.sample_identity_only")))
+            return
         if not self._spec.jobs:
             self.lbl_char.setText("")
-            self.lbl_stop_line.setText("")
+            self.health_pause.setEnabled(False)
             if hasattr(self, "lbl_unavailable"):
                 self.lbl_unavailable.setText(str(tr("patrol_ui.no_profile_assets")))
                 self.lbl_unavailable.setToolTip(self._spec.error or "")
@@ -1569,19 +1879,26 @@ class PatrolPanel(QFrame):
             role = (
                 "badge_ok"
                 if active_job.calibration_status == "verified"
-                else ("badge_warn" if active_job.calibration_status == "provisional" else "badge_err")
+                else ("badge_warn" if self.client_controls is not None or active_job.local_preset
+                      or active_job.calibration_status == "provisional" else "badge_err")
             )
             identity = self._display_identity
-            name = identity.name if identity and identity.character == active_job.character else ""
-            if identity and identity.name and not identity.character and identity.job == active_job.job:
-                name = tr("patrol_ui.sample_pending")
+            name = identity.name if identity and getattr(identity, "character", None) == active_job.character else ""
+            if identity and self.client_controls is not None:
+                name = identity.name
+            elif (identity and identity.name and not getattr(identity, "character", None)
+                  and getattr(identity, "job", None) == active_job.job):
+                name = (f"{identity.name} · {tr('patrol_ui.sample_pending')}" if active_job.local_preset
+                        else tr("patrol_ui.sample_pending"))
                 role = "badge_warn"
             self._set_label_role(self.lbl_char, role)
-            self.lbl_char.setText(f"{tr('patrol_panel.character_label')} · {name or tr('patrol_controls.await_identity')}")
+            caption = tr("patrol_panel.character_label")
+            observed_job = getattr(identity, "job", None)
+            if name and observed_job and observed_job != active_job.job:
+                caption = getattr(identity, "job_text", None) or observed_job
+            self.lbl_char.setText(f"{caption} · {name or tr('patrol_controls.await_identity')}")
             self.lbl_char.setToolTip(active_job.character)
-            self.lbl_stop_line.setText(
-                "" if active_job.error else str(tr("patrol_panel.stop_line", hp=active_job.hp_stop_pct))
-            )
+            self.health_pause.setEnabled(not active_job.error and not self._session_locked)
 
         for job in self._spec.jobs:
             jw = self._job_widgets[job.job]
@@ -1623,7 +1940,7 @@ class PatrolPanel(QFrame):
             if job.capabilities.has_jump_macros:
                 eff_low, eff_high = self._effective_triggers(job)
                 low_b, high_b = format_hotkey_badge(eff_low), format_hotkey_badge(eff_high)
-                if opt is not None and opt.mode in ("jump_throw", "jump_basic"):
+                if self.client_controls is not None or (opt is not None and opt.mode in ("jump_throw", "jump_basic")):
                     note_key = "patrol_controls.macro_exec_note" if execute else "patrol_controls.macro_readonly_note"
                 else:
                     note_key = "patrol_controls.macro_inactive_note"
@@ -1634,7 +1951,9 @@ class PatrolPanel(QFrame):
             if key_err := self._key_errors.get(job.job):
                 jw.lbl_hint.setText(key_err)
                 self._set_label_role(jw.lbl_hint, "error")
-            elif is_this_active and active_mode == "stationary" and opt is not None and opt.mode != "jump_throw":
+            elif (is_this_active and active_mode == "stationary" and opt is not None
+                  and job.capabilities.attack_strategy == "throw"
+                  and opt.mode != "jump_throw" and self.client_controls is None):
                 jw.lbl_hint.setText(str(tr("patrol_panel.attack_stationary_err")))
                 self._set_label_role(jw.lbl_hint, "error")
             elif opt is not None and opt.status == "blocked":
@@ -1652,11 +1971,14 @@ class PatrolPanel(QFrame):
                     str(tr("patrol_panel.reach_close_throw_err", min=job.capabilities.close_throw_min_reach))
                 )
                 self._set_label_role(jw.lbl_hint, "error")
+            elif is_this_active and 0.0 < hp_val <= self.health_pause.read().cutoff:
+                jw.lbl_hint.setText(str(tr("patrol_panel.hp_stop_warn", hp=hp_val, stop=self.health_pause.read().cutoff)))
+                self._set_label_role(jw.lbl_hint, "warn")
+            elif self.client_controls is not None:
+                jw.lbl_hint.setText(summary)
+                self._set_label_role(jw.lbl_hint, "muted")
             elif opt is not None and opt.status == "trial":
                 jw.lbl_hint.setText(f"{tr('patrol_panel.attack_trial_warn')}{sep}{summary}")
-                self._set_label_role(jw.lbl_hint, "warn")
-            elif is_this_active and 0.0 < hp_val <= job.hp_stop_pct:
-                jw.lbl_hint.setText(str(tr("patrol_panel.hp_stop_warn", hp=hp_val, stop=job.hp_stop_pct)))
                 self._set_label_role(jw.lbl_hint, "warn")
             elif is_this_active and job.calibration_status != "verified":
                 jw.lbl_hint.setText(f"{tr('patrol_controls.run_mode_read_only_lock_hint')}{sep}{summary}")
@@ -1698,7 +2020,8 @@ class PatrolPanel(QFrame):
             )
             self._set_label_role(st_w.lbl_hint, "error")
         else:
-            st_w.lbl_hint.setText(str(tr("patrol_panel.stationary_hint")))
+            hint = "stationary_priority_hint" if st_w.cb_return.isChecked() else "stationary_hint"
+            st_w.lbl_hint.setText(str(tr("patrol_panel." + hint)))
             self._set_label_role(st_w.lbl_hint, "muted")
 
         same_w = self._env_widgets["same"]
@@ -1727,15 +2050,14 @@ class PatrolPanel(QFrame):
 
     def retranslate_ui(self) -> None:
         """Retranslate all visible labels and tooltips without resetting any selections."""
+        self.combat_mode.translate()
         self.radio_read_only.setText(str(tr("patrol_panel.run_read_only")))
         self.radio_read_only.setToolTip(str(tr("patrol_panel.run_read_only_tip")))
         self.radio_execute.setText(str(tr("patrol_panel.run_execute")))
         self.radio_execute.setToolTip(str(tr("patrol_panel.run_execute_tip")))
-        if self.client_controls is not None:
-            self.client_controls.translate()
-            return
         self._syncing = True
         try:
+            self.health_pause.translate()
             self.lbl_hp.setText(str(tr("patrol_panel.hp_label")))
             self.lbl_mp.setText(str(tr("patrol_panel.mp_label")))
             pct_tip = str(tr("patrol_panel.pct_tip"))
@@ -1817,6 +2139,9 @@ class PatrolPanel(QFrame):
                 if ew.cb_return is not None:
                     ew.cb_return.setText(str(tr("patrol_panel.stationary_return_cb")))
                     ew.cb_return.setToolTip(str(tr("patrol_panel.stationary_return_tip")))
+                    ew.lbl_return_priority.setText(str(tr("patrol_panel.stationary_return_priority")))
+                    for widget in (ew.spin_return_priority, ew.lbl_return_priority):
+                        widget.setToolTip(str(tr("patrol_panel.stationary_return_priority_tip")))
                 if ew.btn_edit_bounds is not None:
                     draw_key = f"patrol_panel.draw_{mode}"
                     ew.btn_edit_bounds.setText(str(tr(draw_key)))
@@ -1859,6 +2184,7 @@ class PatrolPanel(QFrame):
             "--profile", self._profile,
             "--job", job.job,
             "--character", job.character,
+            *(["--identity-job", job.identity_job] if job.identity_job else []),
             "--floor-strategy", mode,
         ]
 
@@ -1867,7 +2193,7 @@ class PatrolPanel(QFrame):
             raise ValueError(self._spec.error or f"Profile {self._profile!r} has no V0.15 loadouts")
         job = self._active_job()
         if job is None:
-            raise ValueError("No active job selected")
+            raise ValueError(str(tr("patrol_ui.sample_actions_pending")) if self.pending_job else "No active job selected")
         if job.error:
             raise ValueError(job.error)
         jw = self._job_widgets[job.job]
@@ -1876,7 +2202,7 @@ class PatrolPanel(QFrame):
         caps = job.capabilities
         attack_opt = job.find_attack(kstate.logical_key)
         attack_key = attack_opt.key if attack_opt is not None else kstate.logical_key
-        record_mode = str(self.combo_record.currentData() or _DEFAULT_RECORD_MODE)
+        record_mode = str(self.combo_record.currentData() or self.defaults.record_mode)
         state = self._env_state[mode]
 
         if mode == "stationary":
@@ -1902,10 +2228,11 @@ class PatrolPanel(QFrame):
             if buff.name in jw.buff_checks and not jw.buff_checks[buff.name].isChecked()
         )
         pet_supported = bool(caps.has_pet_food and caps.pet_food_key)
-        no_pet_food = bool(pet_supported and not kstate.pet_food_enabled and not caps.shared_pet)
-        pet_food_rebind = kstate.pet_food_key if (pet_supported and kstate.pet_food_enabled) else ""
+        feed = pet_supported and kstate.pet_food_enabled and self._pet_sources[job.job] != "none"
+        no_pet_food = bool(pet_supported and not feed and not caps.shared_pet)
+        pet_food_rebind = kstate.pet_food_key if feed else ""
 
-        if caps.shared_pet and kstate.pet_food_enabled:
+        if caps.shared_pet and feed:
             pet_food_rebind = self._effective_pet_food_key(job)
 
         # Manual triggers belong to the character. The automatic attack can
@@ -1920,7 +2247,10 @@ class PatrolPanel(QFrame):
             "pet_food_key": pet_food_rebind,
             "low_trigger": low_rebind,
             "high_trigger": high_rebind,
+            "hp_key": kstate.hp_key,
+            "mp_key": kstate.mp_key,
         }
+        safety = self.health_pause.read()
         kwargs: dict[str, Any] = dict(
             profile=self._profile,
             job=job.job,
@@ -1928,6 +2258,9 @@ class PatrolPanel(QFrame):
             attack_key=attack_key,
             mode=mode,
             seconds=int(self.spin_seconds.value()),
+            hp_stop_pct=safety.cutoff,
+            hp_stop_action=safety.action if safety.enabled else "stop",
+            town_key=safety.town_key if safety.enabled and safety.action == "town" else None,
             hp_pct=float(self.spin_hp.value()),
             mp_pct=float(self.spin_mp.value()),
             attack_reach=float(jw.spin_reach.value()),
@@ -1940,6 +2273,7 @@ class PatrolPanel(QFrame):
             platform_atlas=platform_atlas,
             stationary_loot=stationary_loot,
             stationary_return=stationary_return,
+            stationary_return_priority_px=state.get("return_priority_px") if stationary_return else None,
             disabled_buffs=disabled_buffs,
             no_pet_food=no_pet_food,
             timer_enabled=bool(self.cb_timer.isChecked()),
@@ -1949,7 +2283,17 @@ class PatrolPanel(QFrame):
 
     def arguments(self) -> list[str]:
         """Build strictly validated trial_v15 CLI arguments without --scene or --output."""
-        return build_arguments(self._spec, self._selection())
+        if self._profile == "classic_cn":
+            raise ValueError(str(tr("patrol_ui.identity_pending")))
+        selection = self._selection()
+        combat = self.combat_mode.currentData()
+        if combat == "target":
+            return build_arguments(self._spec, selection)
+        if combat == "timed" and selection.mode == "stationary":
+            raise ValueError(str(tr("patrol_ui.cn_mode_timed_stationary")))
+        selection = replace(selection, predict_attacks=False, one_shot=False,
+                            jump_macros=selection.jump_macros and combat != "walk")
+        return [*build_arguments(self._spec, selection), "--combat", combat]
 
     def _effective_logical_and_binding(self, job_id: str) -> tuple[str, str]:
         if job_id in self._before_stationary:
@@ -1996,15 +2340,20 @@ class PatrolPanel(QFrame):
             "attack_binding": eff_base,
             "low_trigger": _norm_key(low_def),
             "high_trigger": _norm_key(high_def),
+            "hp_key": _norm_key(caps.hp_key),
+            "mp_key": _norm_key(caps.mp_key),
             "pet_food_key": _norm_key(pet_def),
         }
         cur_overrides = {
             "attack_binding": "" if cur_attack_binding == eff_base else _norm_key(cur_attack_binding),
             "low_trigger": _norm_key(current_state.low_trigger),
             "high_trigger": _norm_key(current_state.high_trigger),
+            "hp_key": current_state.hp_key,
+            "mp_key": current_state.mp_key,
             "pet_food_key": _norm_key(current_state.pet_food_key),
         }
         present_slots = {"attack_binding"}
+        present_slots.update(k for k in ("hp_key", "mp_key") if defaults[k])
         if caps.has_jump_macros:
             present_slots.update(("low_trigger", "high_trigger"))
         if pet_supported:
@@ -2034,7 +2383,7 @@ class PatrolPanel(QFrame):
                 other_fixed.add(_conflict_key(_base_key(opt_ref)))
 
         overrides = dict(cur_overrides)
-        for field in ("attack_binding", "low_trigger", "high_trigger", "pet_food_key"):
+        for field in defaults:
             if field not in raw:
                 continue
             val = raw[field]
@@ -2071,7 +2420,7 @@ class PatrolPanel(QFrame):
             overrides[field] = canon
 
         # Resolve pairwise conflicts among active slots (supports clean swaps like C<->V).
-        for _ in range(5):
+        for _ in range(len(defaults) + 1):
             groups: dict[str, list[str]] = {}
             for slot in sorted(present_slots):
                 eff_key = overrides[slot] or defaults[slot]
@@ -2094,15 +2443,14 @@ class PatrolPanel(QFrame):
         # Final authoritative validation through runtime_bindings (detached copy only).
         active_overrides = {
             field: (overrides[field] or None)
-            for field in ("attack_binding", "low_trigger", "high_trigger", "pet_food_key")
+            for field in defaults
         }
-        if any(v is not None for v in active_overrides.values()) and base_profile:
+        if self.client_controls is None and any(v is not None for v in active_overrides.values()) and base_profile:
             try:
-                resolved = loadout.resolve(
-                    base_profile,
+                resolved = loadout.describe(
+                    loadout.with_identity_job(base_profile, job.identity_job),
                     job.job,
                     job.character,
-                    execute=False,
                     attack_key=eff_logical,
                 )
                 apply_runtime_bindings(resolved, **active_overrides)
@@ -2111,7 +2459,7 @@ class PatrolPanel(QFrame):
                 for field in active_overrides:
                     overrides[field] = ""
 
-        for field in ("attack_binding", "low_trigger", "high_trigger", "pet_food_key"):
+        for field in defaults:
             if field in raw:
                 out[field] = overrides[field] if field in present_slots else ""
 
@@ -2139,7 +2487,7 @@ class PatrolPanel(QFrame):
 
         active_job = self._active_job()
         record_data = self.combo_record.currentData()
-        record_mode = str(record_data) if record_data in RECORD_MODES else _DEFAULT_RECORD_MODE
+        record_mode = str(record_data) if record_data in RECORD_MODES else self.defaults.record_mode
         common = {
             "record_mode": record_mode,
             "timer_enabled": bool(self.cb_timer.isChecked()),
@@ -2158,7 +2506,7 @@ class PatrolPanel(QFrame):
                 continue
             jw = self._job_widgets[job.job]
             state = self._key_state[job.job]
-            hp, mp = self._supply_by_job.get(job.job, (_DEFAULT_HP_PCT, _DEFAULT_MP_PCT))
+            hp, mp = self._supply_by_job.get(job.job, self.defaults.supply)
             env = self._by_job[job.job]
             logical_key, attack_binding = self._effective_logical_and_binding(job.job)
             buffs = {name: bool(cb.isChecked()) for name, cb in jw.buff_checks.items()}
@@ -2169,6 +2517,8 @@ class PatrolPanel(QFrame):
                 "stationary": {
                     "loot": bool(env["stationary"]["loot"]),
                     "return": bool(env["stationary"]["return"]),
+                    **({"return_priority_px": env["stationary"]["return_priority_px"]}
+                       if "return_priority_px" in env["stationary"] else {}),
                 },
                 "same": {
                     "platform_atlas": str(env["same"]["platform_atlas"]),
@@ -2180,9 +2530,12 @@ class PatrolPanel(QFrame):
                 "attack_binding": attack_binding,
                 "low_trigger": state.low_trigger,
                 "high_trigger": state.high_trigger,
+                "hp_key": state.hp_key,
+                "mp_key": state.mp_key,
                 "pet_food_key": state.pet_food_key,
                 "attack_reach": float(jw.spin_reach.value()),
             }
+            prefs.update(self._pause_by_job.get(job.job, self.defaults.health).fields())
             # Preserve active job's supply spin values strictly from its dict.
             if active_job is job:
                 prefs["hp_pct"] = float(self.spin_hp.value())
@@ -2294,7 +2647,7 @@ class PatrolPanel(QFrame):
 
                     raw_prefs = entry.get("prefs")
                     if isinstance(raw_prefs, Mapping):
-                        hp, mp = self._supply_by_job.get(job.job, (_DEFAULT_HP_PCT, _DEFAULT_MP_PCT))
+                        hp, mp = self._supply_by_job.get(job.job, self.defaults.supply)
                         if "hp_pct" in raw_prefs:
                             val = raw_prefs["hp_pct"]
                             if not isinstance(val, bool) and type(val) in (int, float) and isfinite(float(val)) and 0.0 <= float(val) <= 100.0:
@@ -2308,6 +2661,13 @@ class PatrolPanel(QFrame):
                             else:
                                 warnings.append(f"{job.job}: ignored invalid mp_pct {val!r}")
                         self._supply_by_job[job.job] = (hp, mp)
+
+                        pause = HealthPause.read(raw_prefs)
+                        if pause is not None:
+                            self._pause_by_job[job.job] = pause
+                        elif "hp_stop_pct" in raw_prefs or "hp_stop_enabled" in raw_prefs:
+                            self._pause_by_job.pop(job.job, None)
+                            warnings.append(f"{job.job}: ignored invalid HP pause option")
 
                         raw_buffs = raw_prefs.get("buffs")
                         if isinstance(raw_buffs, Mapping):
@@ -2334,6 +2694,13 @@ class PatrolPanel(QFrame):
                                     env["stationary"]["return"] = val
                                 elif type(val) is not bool:
                                     warnings.append(f"{job.job}: ignored invalid stationary.return {val!r}")
+                            if "return_priority_px" in raw_st:
+                                val = raw_st["return_priority_px"]
+                                limits = caps.return_priority
+                                if limits and type(val) is int and limits[0] <= val <= limits[1]:
+                                    env["stationary"]["return_priority_px"] = val
+                                else:
+                                    warnings.append(f"{job.job}: ignored invalid stationary.return_priority_px {val!r}")
 
                         raw_same = raw_prefs.get("same")
                         if isinstance(raw_same, Mapping) and "platform_atlas" in raw_same:
@@ -2372,6 +2739,9 @@ class PatrolPanel(QFrame):
                             state.low_trigger = valid_layout["low_trigger"]
                         if "high_trigger" in valid_layout:
                             state.high_trigger = valid_layout["high_trigger"]
+                        for key in ("hp_key", "mp_key"):
+                            if key in valid_layout:
+                                setattr(state, key, valid_layout[key])
                         if "pet_food_key" in valid_layout:
                             state.pet_food_key = valid_layout["pet_food_key"]
                         if "attack_reach" in valid_layout:
@@ -2402,10 +2772,10 @@ class PatrolPanel(QFrame):
             self._one_shot = False
             self.cb_timer.setChecked(False)
             self.spin_seconds.setValue(self._spec.default_seconds or 120)
-            rec_idx = self.combo_record.findData(_DEFAULT_RECORD_MODE)
+            rec_idx = self.combo_record.findData(self.defaults.record_mode)
             if rec_idx >= 0:
                 self.combo_record.setCurrentIndex(rec_idx)
-            self.cb_candidates.setChecked(True)
+            self.cb_candidates.setChecked(self.defaults.include_candidates)
             self.cb_skip_turn.setChecked(True)
             if "same" in self._env_order:
                 self.env_tabs.setCurrentIndex(self._env_order.index("same"))

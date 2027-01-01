@@ -14,6 +14,8 @@ Covers macOS and fake-Windows paths without real windows, screen capture, or key
 from __future__ import annotations
 
 import copy
+import json
+from functools import partial
 from pathlib import Path
 import sys
 import threading
@@ -412,6 +414,118 @@ def test_focus_event_wakes_immediately_and_waiting_reasons_are_reported(monkeypa
     assert not t.is_alive()
 
 
+@pytest.mark.parametrize("prior", ["fresh", "buff", "handoff"])
+@pytest.mark.parametrize("record", [False, True])
+def test_windows_held_low_ten_jumps_on_manual_actuator(monkeypatch, prior, tmp_path, record):
+    """Run the actual C/V poller, lockouts, guarded sequence and feedback on virtual time."""
+    windows = {42: {"pid": 100, "title": "MapleStory", "visible": True, "iconic": False}}
+    rec = _install_fake_windows(monkeypatch, windows)
+    for flag in ("is_running", "lie_detector_active", "is_paused"):
+        monkeypatch.setattr(context, flag, False)
+    monkeypatch.setattr(pa, "ProfileWarningStrategy", lambda _: SimpleNamespace(waiting=False, poll=lambda f: (False, 0.)))
+    monkeypatch.setattr(pa, "AppearanceWatch", lambda _: SimpleNamespace(hit=None, poll=lambda f, t: False))
+    monkeypatch.setattr(pa, "HealthBarReader", lambda: object())
+    monkeypatch.setattr(pa.V10Pipeline, "read_vitals", staticmethod(lambda h, f: (90., 80.)))
+    monkeypatch.setattr(pa, "announce_stop", lambda *_: None)
+    now = [100.]
+    monkeypatch.setattr(pa, "monotonic", lambda: now[0])
+    monkeypatch.setattr(pa, "perf_counter", lambda: now[0] + 500.)
+    delays = [25, 16, 34, 22, 28, 15, 35, 20, 30, 25]
+    samples = iter([*delays, 25])  # The eleventh plan must be dropped on release.
+    monkeypatch.setattr(pa, "ManualJumpRunner", partial(mj.ManualJumpRunner, delay_sampler=lambda _: next(samples)))
+    observed = []
+    raw = pp.create_input()
+    down = raw.key_down
+
+    def stamp(key):
+        observed.append((key, pa.perf_counter()))
+        down(key)
+
+    monkeypatch.setattr(raw, "key_down", stamp)
+    monkeypatch.setattr(pp, "create_input", lambda: raw)
+    resume = None
+    lockout = 0. if prior == "fresh" else .4
+    disabled = ("--disable-buff", "haste", "--disable-buff", "booster")
+    if prior == "buff":
+        timers = BuffTimers({"haste": 300., "booster": 100.})
+        for name in ("haste", "booster"):
+            timers.sent(name, 99.6, .8)
+        resume = pa.make_support("mscw_classic", "assassin", "assassin_main", 42, 100, timers, None)
+        disabled = ()
+    elif prior == "handoff":
+        resume = pa.make_support("mscw_classic", "assassin", "assassin_main", 42, 100, None, 99.6)
+    obs = _FakeObserver(resume_support=resume)
+
+    class SimulatedState(pa._ManualState):
+        def __init__(self, initial_last_cast):
+            super().__init__(initial_last_cast)
+            self.interrupt.wait = self.tick
+
+        def tick(self, dt):
+            now[0] += max(dt, 1e-6)
+            self.mark_focused_safe(now[0])  # A fresh safe observation throughout.
+            rec["key_states"][0x43] = 100.008 <= now[0] < 106.55 + lockout
+            if now[0] >= 107.3 + lockout:  # stay released beyond the next possible repeat
+                obs.set_stop("paused")
+            return False
+
+    class VirtualThread(threading.Thread):
+        def start(self):
+            # Freeze the capture loop while the real actuator consumes virtual frames.
+            super().start()
+            self.join(timeout=5.)
+            assert not self.is_alive()
+
+    monkeypatch.setattr(pa, "_ManualState", SimulatedState)
+    monkeypatch.setattr(pa, "Thread", VirtualThread)
+    flags = []
+    if record:
+        monkeypatch.setattr("tools.manual_review.get_runtime_root", lambda: str(tmp_path))
+        segment = "manual_20270101_031500_123456"
+        flags = ["--record-mode", "full", "--record-id", segment]
+    pa.run_manual(_base_argv("--jump-macros", *disabled, *flags, mode="--execute"), observer=obs)
+    assert obs.of_kind("final")[0]["reason"] == "paused"
+    feedback = obs.of_kind("macro_feedback")
+    cfg = next(ev for ev in feedback if ev["status"] == "config")
+    assert (cfg["manual_low_repeat_sec"], cfg["repeat_sec"]) == (.70, .80)
+    fired = [ev for ev in feedback if ev["status"] == "fired"]
+    assert [ev["delay_ms"] for ev in fired] == delays
+    assert obs.of_kind("assist") == [{"sent": "macro_normal"}] * 10
+    assert [c for c in rec["calls"] if c[0] != "release_all"] == [
+        ("down", "alt"), ("down", "a"), ("up", "a"), ("up", "alt"),
+    ] * 10
+    assert not rec["held"]
+    jumps = [t for key, t in observed if key == "alt"]
+    casts = [t for key, t in observed if key == "a"]
+    assert jumps[0] == pytest.approx(600. + max(.008, lockout), abs=.0011)
+    if prior != "fresh":
+        assert next(ev for ev in feedback if ev["status"] == "rejected")["reason"] == (
+            "buff_lockout" if prior == "buff" else "cooldown")
+    assert jumps == [ev["jump_press_time"] for ev in fired]
+    assert casts == [ev["attack_press_time"] for ev in fired]
+    assert obs.of_kind("final")[0]["support"]["last_cast"] == pytest.approx(casts[-1] - 500.)
+    if record:
+        # VirtualThread holds the capture loop after its first frame. Verify
+        # all later receipts survive shutdown in the capture clock domain.
+        path = tmp_path / "build/v015/gui/assassin_main" / segment / "trial.json"
+        log = json.loads(path.read_text(encoding="utf8"))
+        assert log["stats"]["saved"] == 1
+        assert [a["press_time"] for a in log["pending_actions"]] == pytest.approx(
+            [t - 500. for t in casts])
+        assert [a["jump_press_time"] for a in log["pending_actions"]] == pytest.approx(
+            [t - 500. for t in jumps])
+    assert "attack_floor" not in fired[0]
+    for i in range(1, 10):
+        assert casts[i] >= fired[i]["attack_floor"] == casts[i-1] + .70
+        # Allow a 1 ms actuator sleep and a virtual microsecond tick.
+        assert casts[i] - casts[i-1] == pytest.approx(.70, abs=.00101)
+        assert jumps[i] - jumps[i-1] == pytest.approx(.70 + (delays[i-1] - delays[i]) / 1000, abs=.00101)
+    assert (jumps[-1] - jumps[0]) / 9 == pytest.approx(.70, abs=.001)
+    print("manual simulated keys", len(casts),
+          "jump intervals ms", [round((b-a)*1000, 3) for a, b in zip(jumps, jumps[1:])],
+          "attack intervals ms", [round((b-a)*1000, 3) for a, b in zip(casts, casts[1:])])
+
+
 def test_windows_livepath_triggers_cv_and_reports_unfocused_then_fired(monkeypatch):
     windows = {
         42: {"pid": 100, "title": "MapleStory", "visible": True, "iconic": False},
@@ -494,6 +608,39 @@ def test_windows_synthetic_echo_after_macro_does_not_overwrite_last_cast(monkeyp
     obs = _FakeObserver(
         resume_support=pa.make_support("mscw_classic", "assassin", "assassin_main", 42, 100, prev, now - 5.0)
     )
+    # Model a single, observed echo 15 ms into the guard. Sleeping 15 ms
+    # on the test thread can otherwise hold Alt beyond the guard under load.
+    local = threading.local()
+    echo_seen = threading.Event()
+    echo_times = []
+    forward, build_reader = obs.event, pa._build_activity_reader
+
+    def clock():
+        local.last = getattr(local, "frozen", time.monotonic())
+        return local.last
+
+    def event(kind, **payload):
+        if kind == "assist" and payload.get("sent") == "macro_normal":
+            local.frozen = local.last + .015
+            echo_times.append(local.frozen)
+            rec["key_states"][0x43] = False
+            rec["key_states"][0x12] = True
+        forward(kind, **payload)
+
+    def instrument_reader(*args, **kw):
+        read = build_reader(*args, **kw)
+
+        def poll():
+            busy = read()
+            if busy and getattr(local, "frozen", None) is not None:
+                echo_seen.set()
+            return busy
+
+        return poll
+
+    monkeypatch.setattr(pa, "monotonic", clock)
+    monkeypatch.setattr(pa, "_build_activity_reader", instrument_reader)
+    monkeypatch.setattr(obs, "event", event)
     t = threading.Thread(
         target=lambda: pa.run_manual(_base_argv("--jump-macros", mode="--execute"), observer=obs),
         daemon=True,
@@ -508,10 +655,8 @@ def test_windows_synthetic_echo_after_macro_does_not_overwrite_last_cast(monkeyp
         # Simulate synthetic alt key echo lingering right after macro finishes
         rec["key_states"][0x43] = True
         assert _wait_until(lambda: obs.of_kind("assist") == [{"sent": "macro_normal"}], timeout=2.0)
-        rec["key_states"][0x43] = False
-        rec["key_states"][0x12] = True  # synthetic VK_MENU echo within _ECHO_GUARD_SEC
-        echo_started = time.monotonic()
-        time.sleep(0.015)
+        assert echo_seen.wait(timeout=2.0)
+        echo_started, = echo_times
         rec["key_states"][0x12] = False
     finally:
         obs.set_stop("paused")
@@ -647,7 +792,8 @@ def test_manual_jump_standalone_resolves_special_triggers_and_vk_zero(monkeypatc
     )
     fake_cap_mod = sys.modules["src.capture.macos"]
     monkeypatch.setattr(mj, "initial_capture", lambda *_a, **_kw: np.zeros((FRAME_H, FRAME_W, 3), dtype=np.uint8))
-    monkeypatch.setattr(mj, "ProfileWarningStrategy", lambda _c: SimpleNamespace(poll=lambda _f: (False, 0.0)))
+    monkeypatch.setattr(mj, "ProfileWarningStrategy", lambda _c: SimpleNamespace(
+        waiting=False, poll=lambda _f: (False, 0.0), invalidate=lambda: None))
     monkeypatch.setattr(mj, "AppearanceWatch", lambda _p: SimpleNamespace(hit=None, poll=lambda _f, _t: False))
     monkeypatch.setattr(mj, "HealthBarReader", lambda: object())
     monkeypatch.setattr(mj.V10Pipeline, "read_vitals", staticmethod(lambda _h, _f: (90.0, 80.0)))

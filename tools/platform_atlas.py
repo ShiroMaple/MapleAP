@@ -190,6 +190,17 @@ def _cmd_html(args: argparse.Namespace) -> int:
         initial_atlas = json.loads(Path(args.atlas).read_text(encoding="utf-8"))
     if args.image:
         canvas = _load_image_file(Path(args.image))
+        if args.profile == "classic_cn" and args.map_id == "auto":
+            from src.core.config import config
+            from tools.classic_atlas import reference
+
+            if args.stitch_meta:
+                raise ValueError("国服自动识别地图编号须使用单张原始截图。")
+            canvas, args.map_id = reference(config.profile_data(args.profile), canvas)
+            if initial_atlas and initial_atlas.get("map_id") != args.map_id:
+                raise ValueError("已有标注与当前国服地图不一致。")
+            if args.size and _parse_size_arg(args.size) != canvas.shape[1::-1]:
+                raise ValueError("国服原图与指定尺寸不一致。")
         if args.size:
             size = _parse_size_arg(args.size)
         elif initial_atlas and "size" in initial_atlas:
@@ -230,7 +241,16 @@ def _cmd_html(args: argparse.Namespace) -> int:
 
 def _cmd_check(args: argparse.Namespace) -> int:
     size = _parse_size_arg(args.size)
-    atlas = PlatformAtlas.load(args.atlas, args.profile, size, config_path=args.config)
+    cn = args.profile == "classic_cn" and not args.config
+    if cn:
+        from src.core.config import config
+        from tools.classic_atlas import load, reference
+        profile = config.profile_data(args.profile)
+        atlas = load(args.atlas, profile)
+        if size != atlas.size:
+            raise ValueError("国服地图与指定尺寸不一致。")
+    else:
+        atlas = PlatformAtlas.load(args.atlas, args.profile, size, config_path=args.config)
     print(
         f"atlas ok: map_id={atlas.map_id} profile={atlas.profile} "
         f"size={atlas.size} canvas={atlas.canvas_size} "
@@ -248,6 +268,10 @@ def _cmd_check(args: argparse.Namespace) -> int:
         imgs, ids = _resolve_images(args)
         counts = {"ok": 0, "lost": 0, "ambiguous": 0}
         for fid, img in zip(ids, imgs):
+            if cn:
+                img, map_id = reference(profile, img)
+                if map_id != atlas.map_id:
+                    raise ValueError("国服截图与标注地图编号不一致。")
             res = atlas.locate(img)
             counts[res["status"]] += 1
             print(
@@ -276,7 +300,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_html = sub.add_parser("html", help="Generate standalone offline HTML annotator.")
     p_html.add_argument("--profile", required=True)
-    p_html.add_argument("--map-id", required=True)
+    p_html.add_argument("--map-id", required=True, help="Use auto with --profile classic_cn --image for the HUD map ID.")
     p_html.add_argument("--image", help="Existing reference/stitched image path.")
     p_html.add_argument("--stitch-meta", help="Optional stitch.json metadata.")
     p_html.add_argument("--size", help="Frame size WIDTHxHEIGHT (defaults to image or stitch.json).")
@@ -449,6 +473,15 @@ _HTML_TEMPLATE = """<!doctype html>
   const zoomLabel = document.getElementById('zoom-label');
   const showSeams = document.getElementById('show-seams');
   const metaMapId = document.getElementById('meta-map-id');
+  const singleCN = state.profile === 'classic_cn';
+  if (singleCN) {
+    metaMapId.readOnly = true;
+    document.getElementById('mode-link').hidden = true;
+    document.getElementById('mode-pan').textContent = '3 平移查看';
+    document.getElementById('lk-body').closest('.card').hidden = true;
+    document.getElementById('lm-body').closest('.card').querySelector('.hint').textContent =
+      '请在人物两侧分别框选固定地形纹理。避开人物、怪物、小地图、状态栏和远景。';
+  }
 
   let mode = 'landmark';
   let zoom = 1.0;
@@ -861,6 +894,8 @@ _HTML_TEMPLATE = """<!doctype html>
   function validateBeforeExport() {
     state.map_id = metaMapId.value.trim();
     if (!state.map_id) return 'map_id 不能为空';
+    if (singleCN && (!state.platforms.length || state.links.length || state.landmarks.length < 2))
+      return '国服请至少框选两个分开的固定地标，再标出脚下水平平台。';
     const lmIds = new Set();
     for (const lm of state.landmarks) {
       if (!lm.id || lmIds.has(lm.id)) return '地标 ID 为空或重复: ' + lm.id;
@@ -914,6 +949,8 @@ _HTML_TEMPLATE = """<!doctype html>
     try {
       const data = JSON.parse(await file.text());
       if (data.profile !== state.profile) throw new Error('profile 不匹配: ' + data.profile);
+      if (singleCN && (data.map_id !== state.map_id || data.links?.length))
+        throw new Error('请导入同一国服地图的单平台标注。');
       if (JSON.stringify(data.size) !== JSON.stringify(state.size)) throw new Error('size 不匹配');
       if (JSON.stringify(data.canvas_size) !== JSON.stringify(state.canvas_size)) throw new Error('canvas_size 不匹配');
       snapshot();

@@ -130,6 +130,7 @@ def test_assassin_manual_config_uses_yaml_triggers_delays_and_repeat_sec():
     assert cfg["hold_ms"] == job["jump_combo"]["hold_ms"]
     assert cfg["repeat_sec"] == pytest.approx(0.8)
     assert cfg["repeat_sec"] == pytest.approx(job["repeat_sec"])
+    assert cfg["manual_low_repeat_sec"] == job["combat"]["attack_cooldown_sec"] == .70
 
     # Auto mode must not accept manual high trigger key.
     with pytest.raises(ValueError, match="Unsupported attack key"):
@@ -145,6 +146,130 @@ def test_assassin_manual_config_uses_yaml_triggers_delays_and_repeat_sec():
     bad["loadout"]["job"]["repeat_sec"] = 0.5
     with pytest.raises(ValueError, match="repeat_sec"):
         manual_jump_config(bad)
+
+
+@pytest.mark.parametrize("invalid", [.699, float("inf"), float("nan"), True, "0.70"])
+def test_manual_low_setting_cannot_bypass_attack_floor(invalid):
+    profile = _manual_profile()
+    profile["loadout"]["job"]["manual_low_repeat_sec"] = invalid
+    with pytest.raises(ValueError, match="manual_low_repeat_sec"):
+        manual_jump_config(profile)
+
+
+@pytest.mark.parametrize("interrupt", ["release", "high", "blocked"])
+def test_interrupted_low_chain_drops_plan_and_keeps_shared_lockout(interrupt):
+    cfg = manual_jump_config(_manual_profile())
+    keys, now, blocked = Mock(), [1.], [False]
+    sampler = Mock(side_effect=lambda combo: combo["delay_ms"])
+
+    def create():
+        return ManualJumpRunner(keys, cfg, lambda: blocked[0], lambda s: now.__setitem__(0, now[0]+s),
+                                clock=lambda: now[0], delay_sampler=sampler, held_repeats=True)
+
+    runner = create()
+    _, attack = runner.fire("normal")
+    assert attack == pytest.approx(1.025)
+    for _ in range(4):
+        assert runner.trigger_due("normal") == pytest.approx(1.7)
+    assert sampler.call_count == 2
+    keys.reset_mock()
+    lockout = attack + cfg["repeat_sec"]
+    if interrupt == "release":
+        runner.trigger_due(None)
+    elif interrupt == "high":
+        assert runner.trigger_due("high") == lockout
+    else:
+        blocked[0] = True
+        assert runner.fire("normal") == (False, None)
+        blocked[0] = False
+    now[0] = 1.71
+    mode = "high" if interrupt == "high" else "normal"
+    assert runner.trigger_due(mode) == lockout
+    assert runner.fire(mode) == (True, None)
+    assert runner.last_outcome["status"] == "cooldown"
+    assert not keys.mock_calls
+    now[0] = lockout
+    _, cast = runner.fire(mode)
+    assert cast == pytest.approx(lockout + (.325 if mode == "high" else .025))
+    assert sampler.call_count == 3
+    if mode == "high":
+        assert runner.trigger_due("normal") == cast + cfg["repeat_sec"]
+
+
+@pytest.mark.parametrize("opt_in,configured", [(False, True), (True, False)])
+def test_legacy_and_patrol_deadlines_are_unchanged(opt_in, configured):
+    profile = _manual_profile()
+    if not configured:
+        profile["loadout"]["job"].pop("manual_low_repeat_sec")
+    cfg = manual_jump_config(profile)
+    now = [1.]
+    runner = ManualJumpRunner(Mock(), cfg, lambda: False, lambda s: now.__setitem__(0, now[0]+s),
+                              clock=lambda: now[0], delay_sampler=lambda c: 25, held_repeats=opt_in)
+    _, cast = runner.fire("normal")
+    assert runner.trigger_due("normal") == cast + .8
+    now[0] = cast + .70
+    assert runner.fire("normal") == (True, None)
+
+
+def test_held_low_anchors_to_delayed_key_down_and_never_catches_up():
+    cfg = manual_jump_config(_manual_profile())
+    keys, now, pressed = Mock(), [10.], []
+
+    def key_down(key):
+        if key == cfg["attack_key"]:
+            now[0] += .009 if not pressed else 0.  # first input backend slower
+            pressed.append(now[0])
+
+    keys.key_down.side_effect = key_down
+    runner = ManualJumpRunner(keys, cfg, lambda: False, lambda s: now.__setitem__(0, now[0]+s),
+                              clock=lambda: now[0], delay_sampler=lambda c: 25, held_repeats=True)
+    assert runner.fire("normal")[1] == pressed[0] == pytest.approx(10.034)
+    now[0] = runner.trigger_due("normal")
+    assert runner.fire("normal")[1] == pressed[1] >= pressed[0] + .70
+    now[0] += 3.  # actuator resumed late, issue just one fresh sequence
+    assert runner.fire("normal")[1] == pressed[2]
+    assert runner.fire("normal") == (True, None)
+    assert len(pressed) == 3
+    assert runner.trigger_due("normal") == pytest.approx(pressed[-1] + .70 - .025)
+
+
+@pytest.mark.parametrize("interruption", ["timeout", "stop", "early_wake", "reentry"])
+def test_held_low_rechecks_before_attack_and_releases(interruption):
+    keys, now, blocked = Mock(), [1.], [False]
+    cfg = manual_jump_config(_manual_profile())
+
+    def wait(seconds):
+        now[0] += seconds
+
+    runner = ManualJumpRunner(keys, cfg, lambda: blocked[0], wait, clock=lambda: now[0],
+                              delay_sampler=lambda c: 25, held_repeats=True)
+    _, cast = runner.fire("normal")
+    now[0] = runner.trigger_due("normal")
+    keys.reset_mock()
+
+    def interrupt(seconds):
+        runner.wait = wait
+        if interruption == "timeout":
+            now[0] += .12
+        elif interruption == "stop":
+            blocked[0] = True
+        elif interruption == "early_wake":
+            now[0] += seconds / 2
+        else:
+            assert runner.fire("high") == (True, None)
+            assert runner.last_outcome["status"] == "busy"
+            wait(seconds)
+
+    runner.wait = interrupt
+    keep, attack = runner.fire("normal")
+    if interruption in ("early_wake", "reentry"):
+        assert keep and attack >= cast + .7
+        assert keys.mock_calls == [call.key_down("alt"), call.key_down("a"), call.key_up("a"), call.key_up("alt")]
+    else:
+        assert keep == (interruption == "timeout") and attack is None
+        assert runner.last_outcome["stage"] == ("timeout" if keep else "before_attack")
+        assert runner.fire("normal")[1] is None
+        assert keys.mock_calls == [call.key_down("alt"), call.key_up("alt")]
 
 
 @pytest.mark.parametrize("bad_high,field", [

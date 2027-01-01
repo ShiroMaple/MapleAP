@@ -8,6 +8,14 @@ import pytest
 from src.version import __version__ as APP_VERSION
 
 
+@pytest.fixture(scope="session", autouse=True)
+def isolate_runtime_snapshots(tmp_path_factory):
+    # A simulated worker must never appear in a player's live monitor.
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("MAPLEAP_TELEMETRY_DIR", str(tmp_path_factory.mktemp("observations")))
+        yield
+
+
 @pytest.fixture(scope="session")
 def qapp():
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -35,6 +43,11 @@ def trial_cli(monkeypatch, tmp_path, request):
     monkeypatch.setattr(runner.config, "user_path", runner.config.user_path)
 
     def invoke(name, *extra, baseline=False, extra_flags=()):
+        # The CLI fixtures install a simulated Quartz window. Select that
+        # adapter on Windows too so tests can never look up the user's game.
+        from tools import patrol_platform
+        if "src.capture.macos" in sys.modules and not hasattr(sys.modules["src.capture.macos"], "__file__"):
+            monkeypatch.setattr(patrol_platform, "is_windows", lambda: False)
         output = tmp_path / name
         args = ["trial", "--profile", "mscw_classic", *extra, *extra_flags]
         if "--check-loadout" not in args:

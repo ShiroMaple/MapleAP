@@ -769,6 +769,10 @@ class OccludedMatcher:
                                borderType=cv2.BORDER_CONSTANT)[:rx.shape[0], :rx.shape[1]]
             denom = np.maximum(np.sqrt(np.maximum(ie, 0.0)), 1e-4) * p.coarse_energy
             score_map = (rx + ry) / denom
+            # A flat window has no gradient correlation. FFT round-off in
+            # TM_CCORR can otherwise outrank a real peak and waste the entire
+            # verification budget on empty background (observed on Windows).
+            score_map[ie <= 0] = 0.
 
             if min_bottom:
                 # Filter out peaks whose lowest possible member foot sits above min_bottom.

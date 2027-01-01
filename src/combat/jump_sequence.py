@@ -116,6 +116,7 @@ def run_jump_sequence(
     before_jump: Optional[Callable[[], bool]] = None,
     before_attack: Optional[Callable[[], bool]] = None,
     timeout_ms: Optional[float] = None,
+    confirm_attack_time: bool = False,
 ) -> JumpSequenceResult:
     """Execute one complete jump-throw sequence using the staged primitive."""
     if not _finite_number(delay_ms) or delay_ms < 0:
@@ -139,6 +140,10 @@ def run_jump_sequence(
         if timeout_ms is not None and now - start > timeout_ms / 1000:
             return JumpSequenceResult(False, "timeout", jump_press_time=start, delay_ms=delay_ms)
         attack_at = seq.press_attack(now)
+        if confirm_attack_time:
+            # A guarded input backend can spend time verifying focus inside
+            # key_down. Start a strict repeat interval only after it returns.
+            attack_at = clock()
         seq.hold(hold_ms / 1000, wait)
         return JumpSequenceResult(
             True,

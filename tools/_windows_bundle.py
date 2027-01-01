@@ -25,13 +25,20 @@ def _read_text(project: Path, name: str) -> str:
     return path.read_text(encoding="utf-8")
 
 
-def _files(exe: Path, project: Path, assets: Path, manifest: dict) -> dict[str, bytes | Path]:
+def _files(exe: Path, project: Path, assets: Path, manifest: dict, version: str) -> dict[str, bytes | Path]:
     # Never walk release/ or a player's existing portable installation.
     files: dict[str, bytes | Path] = {"MSAP.exe": exe}
     for name, profile in _LAUNCHERS.items():
         cmd = '@echo off\r\ncd /d "%~dp0"\r\nstart "" "%~dp0MSAP.exe" --profile ' + profile + "\r\n"
         files[name] = cmd.encode("ascii")
-    files["使用说明.md"] = _read_text(project, "V019_INTEGRATION.md").encode("utf-8")
+    guide = _read_text(project, "V019_INTEGRATION.md")
+    # Stamp the title only. Historical release notes must keep their own versions.
+    guide = re.sub(r"^# MapleAP(?: V\d+\.\d+\.\d+)? · Windows x64 ", f"# MapleAP V{version} · Windows x64 ", guide)
+    files["使用说明.md"] = guide.encode("utf-8")
+    parity = _read_text(project, "VERSION_PARITY.md")
+    # Offline CLI and source links in the developer guide are not portable files.
+    files["VERSION_PARITY.md"] = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", parity).encode("utf-8")
+    files["EFFICIENCY.md"] = _read_text(project, "EFFICIENCY.md").encode("utf-8")
     files["TEMPLATE_MANAGER.md"] = _read_text(project, "TEMPLATE_MANAGER.md").encode("utf-8")
     evidence = _read_text(project, "MONSTER_EVIDENCE.md")
     # These files are embedded in the program, not loose config files.
@@ -74,7 +81,7 @@ def windows_bundle(exe: Path, project: Path, version: str, *, verify_only: bool 
         staging = Path(scratch)
         assets = staging / "assets"
         manifest = build_assets(assets, project=project)
-        files = _files(exe, project, assets, manifest)
+        files = _files(exe, project, assets, manifest, version)
         archive = output if verify_only else staging / output.name
         if not verify_only:
             with ZipFile(archive, "x", compression=ZIP_DEFLATED, compresslevel=5) as bundle:

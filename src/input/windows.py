@@ -11,6 +11,7 @@ import threading
 import time
 from typing import Callable, Dict, Optional, Set, Tuple
 
+from src.core.keys import canonical_key_name
 from src.input.base import BaseInput
 from src.input.humanizer import Humanizer
 
@@ -121,7 +122,7 @@ def resolve_vk(scan_code: int, is_extended: bool) -> int:
 
 def key_name_to_vk(key_name: str) -> int:
     """Resolve a human-readable key name (e.g. 'f8') into a Windows Virtual Key code."""
-    norm = key_name.lower().strip()
+    norm = canonical_key_name(key_name)
     if norm not in SCAN_CODES:
         return 0
     scan_code, is_extended = SCAN_CODES[norm]
@@ -137,7 +138,7 @@ _GENERIC_MODIFIER_VK_ALIASES: Dict[str, Set[int]] = {
 
 def key_name_to_vks(key_name: str) -> Set[int]:
     """Resolve a key name into all matching Windows VK codes (handling generic Left/Right modifiers)."""
-    norm = key_name.lower().strip()
+    norm = canonical_key_name(key_name)
     if not norm:
         return set()
     if norm in _GENERIC_MODIFIER_VK_ALIASES:
@@ -278,14 +279,14 @@ class WindowsDirectInput(BaseInput):
 
     def is_key_held(self, key: str) -> bool:
         with self._lock:
-            return key.lower().strip() in self._held_keys
+            return canonical_key_name(key) in self._held_keys
 
     def key_down(self, key: str) -> None:
         self.try_key_down(key)
 
     def try_key_down(self, key: str) -> bool:
         """True means Windows queued the event. It cannot prove the game acted on it."""
-        norm_key = key.lower().strip()
+        norm_key = canonical_key_name(key)
         if norm_key not in SCAN_CODES:
             logger.warning(f"Unmapped key: '{key}'")
             return False
@@ -301,7 +302,7 @@ class WindowsDirectInput(BaseInput):
         self.try_key_up(key)
 
     def try_key_up(self, key: str) -> bool:
-        norm_key = key.lower().strip()
+        norm_key = canonical_key_name(key)
         if norm_key not in SCAN_CODES:
             return False
 
@@ -315,7 +316,7 @@ class WindowsDirectInput(BaseInput):
     def press(self, key: str, down_time: Optional[float] = None, precise: bool = False) -> None:
         if self._is_input_blocked():
             return
-        norm_key = key.lower().strip()
+        norm_key = canonical_key_name(key)
         if precise:
             duration = Humanizer.get_precise_duration(down_time or 0.05)
         else:
@@ -394,7 +395,7 @@ class BackgroundWindowInput(BaseInput):
     def key_down(self, key: str) -> None:
         if self._is_input_blocked():
             return
-        norm_key = key.lower().strip()
+        norm_key = canonical_key_name(key)
         if norm_key not in SCAN_CODES:
             return
         scan_code, is_extended = SCAN_CODES[norm_key]
@@ -403,7 +404,7 @@ class BackgroundWindowInput(BaseInput):
             self._held_keys.add(norm_key)
 
     def key_up(self, key: str) -> None:
-        norm_key = key.lower().strip()
+        norm_key = canonical_key_name(key)
         if norm_key not in SCAN_CODES:
             return
         scan_code, is_extended = SCAN_CODES[norm_key]
@@ -414,7 +415,7 @@ class BackgroundWindowInput(BaseInput):
     def press(self, key: str, down_time: Optional[float] = None, precise: bool = False) -> None:
         if self._is_input_blocked():
             return
-        norm_key = key.lower().strip()
+        norm_key = canonical_key_name(key)
         duration = Humanizer.get_precise_duration(down_time or 0.05) if precise else Humanizer.get_down_time(down_time)
         self.key_down(norm_key)
         if self._is_input_blocked():

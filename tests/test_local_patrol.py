@@ -137,8 +137,18 @@ def test_no_fallback_to_entire_minimap_or_unsafe_recovery(scene):
     assert not actions
     for _ in range(75):
         tick()
-    assert ctx.is_paused
+    # The exhausted goal is held locally. A global manual pause would
+    # prevent the two new progress observations from ever reaching it.
+    assert not ctx.is_paused
+    trial = ctx.get_decision_analysis()["grinding_trial"]
+    assert (trial["action"], trial["reason"]) == ("hold", "recovery_limit_reached")
     assert actions[-1][1] == "release"
+    count = len(actions)
+    tick(x=55)
+    assert ctx.get_decision_analysis()["grinding_trial"]["reason"] == "recovery_confirming"
+    assert len(actions) == count
+    tick(x=55)
+    assert ctx.get_decision_analysis()["grinding_trial"]["action"] == "move"
 
 
 @pytest.mark.parametrize("sample, expected", [

@@ -33,7 +33,7 @@ from src.decision.patrol_bounds import (
 )
 
 class EditorCancelled(RuntimeError):
-    """The player cancelled or closed the browser before saving."""
+    """The player cancelled or closed the editor before saving."""
 
 
 _HTML_PATH = Path(__file__).resolve().with_name("patrol_bounds.html")
@@ -47,6 +47,7 @@ _ALLOWED_SAVE_KEYS = frozenset({
     "patrol_left",
     "patrol_right",
     "height_tolerance",
+    "review",
 })
 _OPTIONAL_SETTING_DEFAULTS = (
     ("turn_margin_px", None, False),
@@ -59,7 +60,27 @@ _OPTIONAL_SETTING_DEFAULTS = (
 
 
 def _is_finite_number(value: Any) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(float(value))
+    try:
+        return type(value) in (int, float) and math.isfinite(value)
+    except OverflowError:
+        return False
+
+
+def _manual_draft(player_x: float, width: int, min_width: float) -> dict[str, float]:
+    """Preserve the old editor's centered drag handles. Never a platform estimate."""
+    # The initial workspace spans 40 display units or the requested minimum.
+    # Keeping the calculation here makes the old client fallback unambiguous.
+    half = max(20.0, min_width / 2)
+    left = max(0.0, math.floor((player_x - half) * 2 + 0.5) / 2)
+    right = min(width, left + 2 * half)
+    if right - left < min_width:
+        left = max(0.0, right - min_width)
+        right = min(width, left + min_width)
+    if player_x < left:
+        left = math.floor(player_x * 2) / 2
+    if player_x > right:
+        right = min(width, math.ceil(player_x * 2) / 2)
+    return {k: math.floor(v * 100 + 0.5) / 100 for k, v in (("left", left), ("right", right))}
 
 
 def _require_setting(
@@ -454,7 +475,80 @@ class LoopbackSessionBase:
             thread.join(timeout=2.0)
 
 
-class PatrolBoundsEditorSession(LoopbackSessionBase):
+class BoundsReview:
+    """Pure editor payload and endpoint checks shared with the native dialog."""
+
+    def _build_state_payload(self) -> dict[str, Any]:
+        # Standalone tools need no GUI configuration. Fall back to browser locale.
+        i18n = getattr(sys.modules.get("src.core.i18n"), "i18n", None)
+        return {
+            "ok": True,
+            "language": getattr(i18n, "current_language", None),
+            "review_id": self._review_id,
+            "draft": dict(self._draft) if self.initial_bounds is None else None,
+            "profile": self.profile_name,
+            "character": self.character,
+            "width": self.width,
+            "height": self.height,
+            "player": {"x": self.player_x, "y": self.player_y},
+            "settings": self.editor_settings,
+            "suggestion": self.suggestion,
+            "initial_bounds": (
+                _serialize_bounds(self.initial_bounds) if self.initial_bounds else None
+            ),
+            "image_data_url": self.image_data_url,
+        }
+
+    def _reviewed(self, data: Mapping[str, Any], height: float) -> bool:
+        """Bind each selected endpoint to this edit session and its actual value."""
+        if "review" not in data:
+            # Legacy callers explicitly supply coordinates. Never accept untouched
+            # draft handles, nor an implicit first selection from the new helper.
+            if self.initial_bounds is not None:
+                return True
+            return self.suggestion is None and all(
+                data[side] != self._draft[side] for side in ("left", "right")
+            )
+        review = data["review"]
+        if (not isinstance(review, dict) or set(review) != {"id", "left", "right", "y"}
+                or review["id"] != self._review_id or not _is_finite_number(review["y"])
+                or review["y"] != height):
+            return False
+        for side in ("left", "right"):
+            choice = review[side]
+            if (not isinstance(choice, dict) or set(choice) != {"value", "source"}
+                    or not _is_finite_number(choice["value"]) or choice["value"] != data[side]):
+                return False
+            source = choice["source"]
+            if source == "manual":
+                continue
+            if source == "saved" and self.initial_bounds is not None and height == self.platform_y:
+                expected = getattr(self.initial_bounds, side)
+            elif source == "suggestion" and self.suggestion and self.suggestion["bounds"] and height == self.player_y:
+                expected = self.suggestion["bounds"][side]
+            else:
+                return False
+            if data[side] != expected:
+                return False
+        return True
+
+    def candidate(self, data):
+        if not isinstance(data, dict) or "review" not in data or set(data) - _ALLOWED_SAVE_KEYS:
+            raise ValueError("请确认两侧的平台边界。")
+        height = data.get("y", self.player_y)
+        if not _is_finite_number(height) or height not in (self.platform_y, self.player_y):
+            raise ValueError("平台高度只能使用已保存的基准或当前黄点高度")
+        if not all(_is_finite_number(data.get(k)) for k in ("left", "right", "tolerance")):
+            raise ValueError("请检查边界和容差。")
+        if not self._reviewed(data, height):
+            raise ValueError("请重新核对左右两侧的平台边界")
+        candidate = Bounds(data["left"], data["right"], height, data["tolerance"],
+                           data.get("patrol_left"), data.get("patrol_right"), data.get("height_tolerance"))
+        validate_bounds(self.sample, candidate, self.settings)
+        return candidate
+
+
+class PatrolBoundsEditorSession(BoundsReview, LoopbackSessionBase):
     """Short-lived loopback HTTP server hosting one interactive edit session."""
 
     def __init__(
@@ -470,6 +564,7 @@ class PatrolBoundsEditorSession(LoopbackSessionBase):
         self.character = character
         self.sample = sample
         self.settings = dict(settings) if isinstance(settings, Mapping) else {}
+        suggestion_config = self.settings.pop("editor_suggestion", None)
         self.editor_settings = _build_editor_settings_payload(self.settings)
 
         if sample is None or getattr(sample, "crop", None) is None or sample.crop.ndim != 3:
@@ -483,6 +578,16 @@ class PatrolBoundsEditorSession(LoopbackSessionBase):
             raise ValueError("角色小地图坐标超出范围")
 
         self.initial_bounds = load_bounds(profile_name, character, sample, self.settings)
+        self._review_id = secrets.token_hex(12)
+        self._draft = _manual_draft(self.player_x, self.width, self.editor_settings["min_width_px"])
+        self.suggestion = None
+        if suggestion_config:
+            from src.vision.patrol_suggestion import suggest_patrol_bounds
+            proposed = suggest_patrol_bounds(profile_name, sample, self.settings, suggestion_config)
+            self.suggestion = {
+                "reason": proposed.reason, "path": proposed.path,
+                "bounds": _serialize_bounds(proposed.bounds) if proposed.bounds else None,
+            }
         self.platform_y = self.initial_bounds.y if self.initial_bounds else self.player_y
         self.image_data_url = _encode_png_data_url(sample.crop)
         self._saved_bounds: Optional[Bounds] = None
@@ -514,21 +619,6 @@ class PatrolBoundsEditorSession(LoopbackSessionBase):
                 self._done.set()
             return True
 
-    def _build_state_payload(self) -> dict[str, Any]:
-        return {
-            "ok": True,
-            "profile": self.profile_name,
-            "character": self.character,
-            "width": self.width,
-            "height": self.height,
-            "player": {"x": self.player_x, "y": self.player_y},
-            "settings": self.editor_settings,
-            "initial_bounds": (
-                _serialize_bounds(self.initial_bounds) if self.initial_bounds else None
-            ),
-            "image_data_url": self.image_data_url,
-        }
-
     def _handle_save(self, handler: BaseHTTPRequestHandler, data: dict[str, Any]) -> None:
         unknown_keys = set(data.keys()) - _ALLOWED_SAVE_KEYS
         if unknown_keys:
@@ -543,6 +633,9 @@ class PatrolBoundsEditorSession(LoopbackSessionBase):
             handler._send_json(400, {"ok": False, "error": "平台高度只能使用已保存的基准或当前黄点高度"})
             return
 
+        if not self._reviewed(data, height):
+            handler._send_json(400, {"ok": False, "error": "请重新核对左右两侧的平台边界"})
+            return
         has_pl = "patrol_left" in data and data["patrol_left"] is not None
         has_pr = "patrol_right" in data and data["patrol_right"] is not None
         if has_pl != has_pr:

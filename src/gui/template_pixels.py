@@ -89,6 +89,37 @@ def encode_pose(sprite: np.ndarray) -> bytes:
     return data.tobytes()
 
 
+def hunger_crop(sprite: np.ndarray) -> np.ndarray:
+    """Preserve the entire native ROI. PetFeed does not support alpha masking."""
+    if min(sprite.shape[:2]) < 3 or not np.all(sprite[..., 3] == 255):
+        raise ValueError("Select an opaque pet rectangle at least 3 × 3")
+    gray = cv2.cvtColor(sprite, cv2.COLOR_BGRA2GRAY)
+    if not gray.std():
+        raise ValueError("Select a non-uniform pet rectangle")
+    return gray
+
+
+def encode_hunger(sprite: np.ndarray) -> bytes:
+    hunger_crop(sprite)
+    ok, data = cv2.imencode(".png", sprite[..., :3])
+    if not ok:
+        raise ValueError("PNG encoding failed")
+    return data.tobytes()
+
+
+def match_hunger(frame: np.ndarray, sprite: np.ndarray) -> tuple[float, tuple[int, int, int, int]]:
+    """Preview the same grayscale correlation and mirror used by PetFeed."""
+    tile = hunger_crop(sprite)
+    h, w = tile.shape
+    if h > frame.shape[0] or w > frame.shape[1]:
+        raise ValueError("Template exceeds frame dimensions")
+    canvas = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+    values = [cv2.minMaxLoc(cv2.matchTemplate(canvas, pose, cv2.TM_CCOEFF_NORMED))
+              for pose in (tile, tile[:, ::-1])]
+    _, score, _, (x, y) = max(values, key=lambda result: result[1])
+    return score, (x, y, w, h)
+
+
 def thumbnail(sprite: np.ndarray, side: int = 32) -> np.ndarray:
     """Aspect-preserving, premultiplied thumbnail for transparent comparisons."""
     img = foreground(sprite)

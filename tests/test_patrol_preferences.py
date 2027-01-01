@@ -5,18 +5,15 @@ from copy import deepcopy
 import json
 import os
 from pathlib import Path
-import shutil
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
-import yaml
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from src.core.config import config
 from src.core.i18n import i18n
-from src.decision import loadout, recovery_v132, v09, v10, v111, v112, v131, v132
 from src.gui import patrol_panel as patrol_panel_mod
 from src.gui import patrol_preferences as prefs_mod
 from src.gui.patrol_panel import PatrolPanel
@@ -43,63 +40,6 @@ def _commit_atlas(panel: PatrolPanel, text: str) -> None:
     edit.editingFinished.emit()
 
 
-def _rewrite_profile_refs(obj: object, old: str, new: str) -> object:
-    if isinstance(obj, dict):
-        return {k: _rewrite_profile_refs(v, old, new) for k, v in obj.items()}
-    if isinstance(obj, list):
-        return [_rewrite_profile_refs(v, old, new) for v in obj]
-    if isinstance(obj, str):
-        return obj.replace(old, new)
-    return obj
-
-
-def _clone_profile_as(monkeypatch, tmp_path: Path, profile_names: list[str]) -> Path:
-    """Create temporary copies of mscw_classic under alternate profile names without touching repo files."""
-    repo_root = Path(loadout.ROOT)
-    fake_root = tmp_path / "repo"
-    profiles_dir = fake_root / "config" / "profiles"
-    assets_dir = fake_root / "assets" / "templates" / "profiles"
-    profiles_dir.mkdir(parents=True, exist_ok=True)
-    assets_dir.mkdir(parents=True, exist_ok=True)
-
-    src_profile_yaml = yaml.safe_load((repo_root / "config" / "profiles" / "mscw.yaml").read_text(encoding="utf-8"))
-    src_profile_dir = repo_root / "config" / "profiles" / "mscw_classic"
-    src_assets_dir = repo_root / "assets" / "templates" / "profiles" / "mscw_classic"
-
-    profile_paths: dict[str, Path] = {}
-    for name in profile_names:
-        data = _rewrite_profile_refs(deepcopy(src_profile_yaml), "mscw_classic", name)
-        if name == "classic_cn":
-            data["game_version"] = name
-        if name == "mscw_modern":
-            continue
-        yaml_path = profiles_dir / f"{name}.yaml"
-        yaml_path.write_text(yaml.safe_dump(data, allow_unicode=True), encoding="utf-8")
-        profile_paths[name] = yaml_path
-
-        dst_dir = profiles_dir / name
-        shutil.copytree(src_profile_dir, dst_dir, dirs_exist_ok=True)
-        for sub_yaml in dst_dir.rglob("*.yaml"):
-            raw = yaml.safe_load(sub_yaml.read_text(encoding="utf-8"))
-            if isinstance(raw, dict):
-                updated = _rewrite_profile_refs(raw, "mscw_classic", name)
-                sub_yaml.write_text(yaml.safe_dump(updated, allow_unicode=True), encoding="utf-8")
-
-        dst_assets = assets_dir / name
-        if src_assets_dir.is_dir():
-            shutil.copytree(src_assets_dir, dst_assets, dirs_exist_ok=True)
-
-    shutil.copytree(repo_root / "config/layouts", fake_root / "config/layouts")
-    profile_paths["mscw_modern"] = profile_paths["mscw_classic"]
-    orig_find = config._find_profile_path
-    orig_list = config.list_profiles
-    for mod in (loadout, v09, v10, v111, v112, v131, v132, recovery_v132):
-        monkeypatch.setattr(mod, "ROOT", fake_root)
-    monkeypatch.setattr(config, "_find_profile_path", lambda n: str(profile_paths[n]) if n in profile_paths else orig_find(n))
-    monkeypatch.setattr(config, "list_profiles", lambda: sorted(set(orig_list()) | set(profile_paths)))
-    return fake_root
-
-
 def _read_json(path: Path) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
 
@@ -121,7 +61,7 @@ def test_default_path_uses_runtime_root_and_no_global_config_writes(qapp, monkey
     assert default_preferences_path() == tmp_path / "runtime" / "config" / "patrol_preferences.json"
     assert resolve_profile_layout("mscw_classic") == ("mscw", "classic")
     assert resolve_profile_layout("mscw_modern") == ("mscw", "modern")
-    assert resolve_profile_layout("classic_cn") == ("classic_cn", "default")
+    assert resolve_profile_layout("classic_cn") == ("classic_cn", "classic")
     assert resolve_profile_layout("mscw_classic", layout="custom") == ("mscw", "custom")
 
     orig_user = config.user_path
@@ -146,6 +86,49 @@ def test_default_path_uses_runtime_root_and_no_global_config_writes(qapp, monkey
         spy_switch.assert_not_called()
     finally:
         panel.close()
+
+
+def test_stationary_priority_roundtrip_and_live_change_does_not_reload(qapp, tmp_path):
+    from src.gui.patrol_state import Round
+
+    path = tmp_path / "preferences.json"
+    panel = PatrolPanel("mscw_classic")
+    try:
+        prefs = PatrolPreferences(panel, path=path)
+        assert panel.select_job("assassin")
+        panel.env_tabs.setCurrentIndex(panel._env_order.index("stationary"))
+        controls = panel._env_widgets["stationary"]
+        spin = controls.spin_return_priority
+        assert (spin.minimum(), spin.maximum(), spin.value()) == (26, 420, 64)
+        assert not spin.isEnabled()
+        controls.cb_return.setChecked(True)
+        assert spin.isEnabled()
+        initial = Round.prepare("mscw_classic", panel.arguments())
+        panel.set_session_locked(True, allow_live=True)
+        edits = []
+        panel.live_changed.connect(lambda: edits.append(True))
+        spin.setValue(85)
+        assert edits
+        updated = Round.prepare("mscw_classic", panel.arguments())
+        assert not initial.requires_reload(updated)
+        assert updated.live_settings().stationary_return_priority_px == 85
+        assert "--stationary-return-priority-px" not in updated.manual_arguments()
+        assert prefs.flush()
+    finally:
+        panel.close()
+
+    other = PatrolPanel("mscw_classic")
+    try:
+        assert PatrolPreferences(other, path=path).restore()
+        controls = other._env_widgets["stationary"]
+        assert controls.spin_return_priority.value() == 85
+        args = other.arguments()
+        assert args[args.index("--stationary-return-priority-px") + 1] == "85"
+        controls.cb_return.setChecked(False)
+        assert "--stationary-return-priority-px" not in other.arguments()
+        assert not controls.spin_return_priority.isEnabled()
+    finally:
+        other.close()
 
 
 def test_roundtrip_all_user_settings_and_ignore_auth_identity_runtime(qapp, tmp_path):
@@ -179,6 +162,10 @@ def test_roundtrip_all_user_settings_and_ignore_auth_identity_runtime(qapp, tmp_
         # Assassin character + layout settings.
         panel.spin_hp.setValue(72)
         panel.spin_mp.setValue(38)
+        panel.set_session_locked(True, allow_live=True)
+        _press_key(panel.hk_hp, Qt.Key.Key_R, "r")
+        _press_key(panel.hk_mp, Qt.Key.Key_T, "t")
+        panel.set_session_locked(False)
         as_w.buff_checks["haste"].setChecked(False)
         as_w.spin_reach.setValue(360)
 
@@ -232,6 +219,8 @@ def test_roundtrip_all_user_settings_and_ignore_auth_identity_runtime(qapp, tmp_
             "attack_binding": "x",
             "attack_reach": 360.0,
             "high_trigger": "g",
+            "hp_key": "r",
+            "mp_key": "t",
             "logical_key": "ctrl",
             "low_trigger": "f",
             "pet_food_key": "6",
@@ -277,6 +266,7 @@ def test_roundtrip_all_user_settings_and_ignore_auth_identity_runtime(qapp, tmp_
         as_w2 = panel2._job_widgets["assassin"]
         assert panel2.spin_hp.value() == 72.0
         assert panel2.spin_mp.value() == 38.0
+        assert (panel2.hk_hp.key_name, panel2.hk_mp.key_name) == ("r", "t")
         assert as_w2.buff_checks["haste"].isChecked() is False
         assert as_w2.buff_checks["booster"].isChecked() is True
         assert as_w2.spin_reach.value() == 360.0
@@ -338,7 +328,8 @@ def test_debounce_autosave_and_reset_buttons(qapp, tmp_path):
 
 def test_isolation_across_characters_layouts_and_clients(qapp, monkeypatch, tmp_path):
     prefs_path = tmp_path / "isolated.json"
-    _clone_profile_as(monkeypatch, tmp_path, ["mscw_classic", "mscw_modern", "classic_cn"])
+    # Load each client's own shipped profile and keep every write in the temporary store.
+    monkeypatch.setattr(config, "user_path", str(tmp_path / "user.yaml"))
 
     # 1. mscw_classic: configure assassin and magician independently.
     p_classic = PatrolPanel("mscw_classic")
@@ -400,6 +391,8 @@ def test_isolation_across_characters_layouts_and_clients(qapp, monkeypatch, tmp_
         prefs_cn = PatrolPreferences(p_cn, path=prefs_path, debounce_ms=500)
         assert prefs_cn.restore() is True
         assert p_cn.select_job("assassin") is True
+        with pytest.raises(ValueError):
+            p_cn.arguments()
         as_w = p_cn._job_widgets["assassin"]
         assert p_cn.cb_timer.isChecked() is True
         assert p_cn.spin_seconds.value() == 240
@@ -457,15 +450,14 @@ def test_empty_unconfigured_profiles_do_not_crash_or_clobber_common(qapp, tmp_pa
     finally:
         p_classic.close()
 
-    for empty_name in ("classic_cn",):
-        panel = PatrolPanel(empty_name)
-        try:
-            prefs = PatrolPreferences(panel, path=prefs_path)
-            assert prefs.restore() is True
-            assert prefs.flush() is True
-            assert prefs.reset() is False
-        finally:
-            panel.close()
+    panel = PatrolPanel("missing_profile")
+    try:
+        prefs = PatrolPreferences(panel, path=prefs_path)
+        assert prefs.restore() is True
+        assert prefs.flush() is True
+        assert prefs.reset() is False
+    finally:
+        panel.close()
 
     saved = _read_json(prefs_path)
     assert saved["common"]["timer_enabled"] is True
@@ -774,3 +766,29 @@ def test_min_font_and_existing_panel_smoke(qapp):
         assert "magician" in exported["jobs"]
     finally:
         panel.close()
+
+
+def test_safety_exit_roundtrip_and_reset(qapp, tmp_path):
+    from src.safety.health_pause import HealthPause
+    path = tmp_path / "config" / "patrol_preferences.json"
+    first = PatrolPanel("mscw_classic")
+    second = PatrolPanel("mscw_classic")
+    try:
+        stored = PatrolPreferences(first, path=path)
+        choice = HealthPause(True, 15, "town", "7")
+        first.health_pause.apply(choice)
+        assert stored.flush()
+        loaded = PatrolPreferences(second, path=path)
+        assert loaded.restore() and second.health_pause.read() == choice
+        assert loaded.reset()
+        assert second.health_pause.read() == HealthPause(True, 10, town_key="=")
+        assert stored.restore() and first.health_pause.read() == HealthPause(True, 10, town_key="=")
+        # Legacy stop-only preferences kept no binding. Preserve the action and threshold.
+        second.health_pause.restore(HealthPause(False, 16))
+        assert second.health_pause.read() == HealthPause(False, 16, "stop", "=")
+        assert second.health_pause.read().arguments() == ["--no-hp-stop"]
+        assert HealthPause.read({"hp_stop_enabled": False, "hp_stop_pct": 0}) is None
+        assert HealthPause.read({"hp_stop_enabled": True, "hp_stop_pct": 10, "hp_stop_action": "town"}) is None
+    finally:
+        first.close()
+        second.close()

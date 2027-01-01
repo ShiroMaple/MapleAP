@@ -56,15 +56,18 @@ def run_diagnostics() -> None:
     print(f"✅ Python Runtime: {sys.version.split()[0]} ({sys.platform})")
 
     # 2. Capture & Window
-    from src.capture import create_capturer
     from src.core.config import config
-    capturer = create_capturer()
-    target_title = config.get("window.title", "MapleStory Worlds")
-    hwnd = capturer.find_window(target_title)
-    if hwnd:
-        print(f"✅ Game Window Found: '{target_title}' (HWND: {hwnd})")
+    offline = os.environ.get("MSAP_OFFLINE_DIAGNOSTICS") == "1"
+    if offline:
+        print("Offline diagnostics. Window lookup and input initialization skipped.")
     else:
-        print(f"⚠️ Game Window '{target_title}' not currently detected (launch game to test live capture)")
+        from src.capture import create_capturer
+        target_title = config.get("window.title")
+        hwnd = create_capturer().find_window(target_title) if target_title else None
+        if hwnd:
+            print(f"✅ Game Window Found: '{target_title}' (HWND: {hwnd})")
+        else:
+            print("⚠️ Configured game window not detected.")
 
     # 3. ONNX Model
     model_cfg = config.get("vision.detection.model_path", "assets/models/mob_yolov8n.onnx")
@@ -79,9 +82,10 @@ def run_diagnostics() -> None:
         print(f"❌ ONNX Model Missing: {model_path}")
 
     # 4. Input Simulation
-    from src.input import create_input_controller
-    input_ctrl = create_input_controller()
-    print(f"✅ Input Controller: {input_ctrl.__class__.__name__}")
+    if not offline:
+        from src.input import create_input_controller
+        input_ctrl = create_input_controller()
+        print(f"✅ Input Controller: {input_ctrl.__class__.__name__}")
 
     # 5. Routine and CommandBook
     from src.combat.loader import CommandBookLoader
@@ -165,6 +169,9 @@ def run_cli_mode(routine_path: str | None, job_name: str | None) -> None:
 
 def main() -> int:
     bootstrap_sys_paths()
+    if sys.argv[1:2] == ["--offline-performance"]:
+        from src.core.patrol_performance import offline_main
+        return offline_main(sys.argv[2:])
     if sys.argv[1:2] == ["--patrol-worker"]:
         from tools.patrol_worker import main as run_worker
         del sys.argv[1]

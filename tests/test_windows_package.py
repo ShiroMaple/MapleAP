@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import json
 import os
 from pathlib import Path
 import shutil
@@ -59,7 +60,7 @@ def test_msap_datas_keep_game_assets_external():
     verify_desktop_data(files, ROOT)
     assert not any(entry.startswith(("assets/", "config/maps/")) for entry in files)
     assert not any(entry.endswith(("config_user.yaml", ".pyc", ".tmp")) for entry in files)
-    assert {"tools/patrol_bounds.html", "tools/paired_editor.html"} <= files
+    assert {"tools/patrol_bounds.html", "tools/paired_editor.html"}.isdisjoint(files)
     assert {"config/profiles/classic_cn.yaml", "config/profiles/mscw.yaml"} <= files
     assert {"config/profiles/mscw_classic.yaml", "config/profiles/mscw_modern.yaml"}.isdisjoint(files)
     assert {"resources/command_books/default.py", "resources/routines/sample.csv"} <= files
@@ -114,6 +115,16 @@ def test_msap_spec_hiddenimports_excludes_and_flags(tmp_path):
     excludes = set(_literal_kw(analysis, "excludes"))
 
     assert "tools.trial_v127" in hiddenimports
+    assert {"tools.manual_review", "src.core.manual_recording"} <= hiddenimports
+    assert {"src.telemetry.runtime", "src.telemetry.effectiveness", "src.core.load_budget",
+            "src.decision.player_evidence"} <= hiddenimports
+    assert {"mcp", "tools.mapleap_mcp", "src.telemetry.reader", "tools.replay_patrol",
+            "src.replay.pixels", "src.replay.compare", "src.replay.records", "src.replay.suite"} <= excludes
+    assert not hiddenimports.intersection(excludes)
+    assert {"src.replay.review_source", "src.replay.run_review", "src.replay.incidents",
+            "src.gui.patrol_review", "src.gui.patrol_evidence"} <= hiddenimports
+    assert {"src.earnings.activity", "src.earnings.session", "src.earnings.offline",
+            "src.earnings.wallet", "src.gui.patrol_efficiency_history", "src.replay.verdicts"} <= hiddenimports
     assert {"tools.trial_v15", "tools.patrol_worker", "tools.patrol_annotation",
             "tools.patrol_platform", "tools.patrol_winpipe", "tools.patrol_assist"} <= hiddenimports
     assert "win32ui" not in hiddenimports
@@ -217,8 +228,18 @@ def test_windows_workflow_contract():
     assert data["permissions"] == {"contents": "read"}
 
     jobs = data["jobs"]
-    assert len(jobs) == 1
-    job = next(iter(jobs.values()))
+    assert set(jobs) == {"read-only-observer", "build-windows-msap"}
+    observer = jobs["read-only-observer"]
+    assert observer["runs-on"] == "windows-latest"
+    mcp_commands = "\n".join(str(s.get("run", "")) for s in observer["steps"])
+    assert all(item in mcp_commands for item in (
+        "requirements-mcp.txt", "tests/test_mcp_stdio.py", "tests/test_effectiveness.py",
+        "tools/build_mapleap_mcp.py"))
+    assert "requirements.txt" not in mcp_commands
+    mcp_upload = next(s for s in observer["steps"] if str(s.get("uses", "")).startswith("actions/upload-artifact@"))
+    assert mcp_upload["with"]["path"] == "release/MapleAP-MCP.exe"
+    assert mcp_upload["with"]["if-no-files-found"] == "error"
+    job = jobs["build-windows-msap"]
     assert job["runs-on"] == "windows-latest"
 
     steps = job["steps"]
@@ -238,6 +259,8 @@ def test_windows_workflow_contract():
     assert upload["with"]["path"] == "release/MapleAP-v*-Windows-x64.zip"
     assert "tests/test_windows_bundle.py" in all_runs and "--verify-only" in all_runs
     assert "tests/test_classic_console_v191.py" in all_runs
+    assert "tests/test_replay_pixels.py" in all_runs and "tests/test_supply_confirmation.py" in all_runs
+    assert "tests/test_player_evidence.py" in all_runs and "requirements-mcp.txt" not in all_runs
     assert upload["with"]["if-no-files-found"] == "error"
 
 
@@ -266,6 +289,11 @@ def test_built_msap_exe_contents_and_headless_diagnostics(tmp_path):
     toc_norm = {k.replace("\\", "/").lower() for k in carch.toc.keys()}
     pyz = carch.open_embedded_archive("PYZ.pyz")
     pyz_lower = {k.lower() for k in pyz.toc.keys()}
+    for excluded in ("mcp", "tools.mapleap_mcp", "src.telemetry.reader", "tools.replay_patrol",
+                     "src.replay.pixels", "src.replay.compare", "src.replay.records", "src.replay.suite"):
+        assert not any(mod == excluded or mod.startswith(excluded + ".") for mod in pyz_lower)
+    assert {"src.replay.review_source", "src.replay.run_review", "src.replay.incidents",
+            "src.gui.patrol_review", "src.gui.patrol_evidence"} <= pyz_lower
 
     for mod in ("src.decision.single_platform", "tools.trial_v127", "benchmarks.mobs.v11.protocol"):
         assert mod in pyz_lower or any(k.startswith(mod + ".") for k in pyz_lower), f"Missing PYZ module: {mod}"
@@ -283,6 +311,7 @@ def test_built_msap_exe_contents_and_headless_diagnostics(tmp_path):
 
     env = dict(os.environ)
     env["MSAP_SKIP_ELEVATION"] = "1"
+    env["MSAP_OFFLINE_DIAGNOSTICS"] = "1"
     env["PYTHONIOENCODING"] = "utf-8"
     env["QT_QPA_PLATFORM"] = "offscreen"
     env.pop("MSAP_ASSETS_DIR", None)
@@ -346,3 +375,15 @@ def test_built_msap_exe_contents_and_headless_diagnostics(tmp_path):
     success = next(line for line in log.splitlines() if f"Desktop check passed: MSAP v{__version__}," in line)
     assert "magician" in success and "assassin" in success
     assert not (run_dir / "config" / "config_user.yaml").exists()
+    # Verify redirected stdio also works in a windowed PyInstaller child.
+    check = subprocess.run(
+        [str(copied_exe), "--offline-performance"], cwd=run_dir, env=env,
+        input=b'{"source":null,"samples":3}\n', capture_output=True, timeout=120, check=True,
+        creationflags=subprocess.CREATE_NO_WINDOW,
+    )
+    packets = [json.loads(line) for line in check.stdout.splitlines()]
+    assert packets[0] == {"progress": [0, 9]} and packets[-2] == {"progress": [9, 9]}
+    report = packets[-1]["report"]
+    assert report["isolated"] and set(report["results"]) == {"balanced", "low", "performance"}
+    assert all(group["n"] == 3 and set(group["stages"]) == {"match", "preview", "encode"}
+               for group in report["results"].values())

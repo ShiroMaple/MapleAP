@@ -56,8 +56,16 @@ def test_switch_between_two_clients_and_real_layouts(qapp, isolated, monkeypatch
             assert Round.prepare(modern.profile, modern.panel.arguments()).trigger == attack
         desktop.select("classic_cn")
         cn = desktop.window
-        assert cn.layout_box.isHidden() and cn.capture.isEnabled()
+        assert cn.layout_box.isVisible() and cn.layout_box.count() == 2
+        assert cn.layout_box.currentData() == "classic" and cn.capture.isEnabled()
+        # Offscreen desktops have a populated form but no authorized entry.
         assert not cn._available and not cn.run.isEnabled() and cn.panel.isVisible()
+        assert cn.panel.select_job("assassin") and cn.panel.spin_hp.value() == 50
+        assert cn.classic.attack_key.key_name == "a"
+        cn.layout_box.setCurrentIndex(cn.layout_box.findData("modern"))
+        cn._switch_layout()
+        assert cn.profile == "classic_cn" and cn.classic.attack_key.key_name == "q"
+        assert cn.panel.spin_hp.value() == 50
         assert cn.mode_switch.isVisible() and cn.panel.radio_read_only.isChecked()
         assert not cn.panel.radio_execute.isEnabled()
         cn.profile_box.setCurrentIndex(0)
@@ -77,7 +85,7 @@ def test_layout_errors_never_fall_back_to_classic(isolated):
     layer.parent.mkdir(parents=True)
     data = yaml.safe_load(Path("config/layouts/mscw/modern.yaml").read_text())
     profile = config.profile_data("mscw")
-    for bad in (dict(attack="a"), dict(attack="f8"), dict(left=None)):
+    for bad in (dict(attack="a"), dict(attack="f7"), dict(attack="f8"), dict(left=None)):
         edited = deepcopy(data)
         edited["keybindings"].update(bad)
         layer.write_text(yaml.safe_dump(edited))
@@ -89,7 +97,10 @@ def test_layout_errors_never_fall_back_to_classic(isolated):
 def test_drafts_do_not_autocalibrate_or_cross_clients(isolated):
     cn = config.profile_data("classic_cn")
     identity = PlayerIdentity("飞侠", "Alice甲", "thief")
-    assert character_draft("classic_cn", identity, cn, root=isolated) == {"attack": "ctrl"}
+    assert character_draft("classic_cn", identity, cn, root=isolated) == {
+        "attack": "a", "jump": "alt", "potion_hp": "shift", "potion_mp": "end"}
+    with pytest.raises(ValueError):
+        character_draft("classic_cn", identity, cn, bindings={"attack": "F7"}, root=isolated)
     assert character_draft("mscw", identity, cn, root=isolated) is None
     with pytest.raises(ValueError):
         character_draft("classic_cn", identity, cn, bindings={"jump": "ctrl", "attack": "ctrl"}, root=isolated)
@@ -145,12 +156,20 @@ def test_standalone_assets_runtime_and_local_candidate(isolated, monkeypatch):
 
 
 def test_empty_install_allows_template_editor_but_no_patrol(qapp, isolated, monkeypatch):
+    from src.gui.qt_compat import QtCore
+
     monkeypatch.setenv("MSAP_ASSETS_DIR", str(isolated / "missing"))
     window = PatrolWindow("mscw_classic")
     try:
         assert window._asset_error and not window.run.isEnabled() and window.templates.isEnabled()
-        window.open_manager()
-        assert not window._manager.entries
-        window._manager.close()
+        window.show()
+        for _ in range(2):
+            window.templates.click()
+            qapp.processEvents()
+            assert not window._manager.entries
+            window._manager.close_button.click()
+            qapp.sendPostedEvents(None, QtCore.QEvent.Type.DeferredDelete)
+            assert window._manager is None and window.isVisible()
+            assert not window.transport.busy
     finally:
         window.close()

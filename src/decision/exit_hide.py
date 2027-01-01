@@ -1,4 +1,4 @@
-"""Single fail-closed stealth key tap after a safe patrol stop."""
+"""A guarded exit tap after releasing all previous input."""
 from __future__ import annotations
 
 from concurrent.futures import Future, TimeoutError as FutureTimeout
@@ -174,17 +174,26 @@ def run_exit_hide(
     sleeper=sleep,
     buff=None,
     _rescued=False,
+    _low_hp_identity=None,
+    integrated=False,
 ) -> dict:
     """Wait briefly for attack recovery after key release, re-check safety, then tap once."""
     stop_reason = getattr(executor, "reason", None)
     if not execute:
         return _result(cfg, stop_reason, "read_only")
+    if integrated and stop_reason in ("stale_result", "expired", "stale_capture", "capture_gap", "stalled"):
+        return _result(cfg, stop_reason, f"stop_reason:{stop_reason}")
     # Patrol faults invalidate navigation, not fresh, stationary safety actions.
     navigation = isinstance(stop_reason, str) and stop_reason.startswith(("patrol_bounds_", "home_return_"))
     rescue = buff is not None and stop_reason in (
         "health", "hp_potion_depleted", "mp_potion_depleted", "stale_capture", "capture_gap", "stalled",
     )
-    if not (navigation or rescue or stop_reason in SAFE_STOP_REASONS):
+    # Explicit health actions are independent of the old navigation fallback.
+    # They require a second, still-low HP reading AND a matched character.
+    health_exit = _low_hp_identity is not None
+    if health_exit and stop_reason != "health":
+        return _result(cfg, stop_reason, f"stop_reason:{stop_reason}")
+    if not (health_exit or navigation or rescue or stop_reason in SAFE_STOP_REASONS):
         return _result(cfg, stop_reason, f"stop_reason:{stop_reason}")
     if errors:
         return _result(cfg, stop_reason, "loop_error")
@@ -201,7 +210,7 @@ def run_exit_hide(
     if _is_input_blocked(keys):
         return _result(cfg, stop_reason, "input_blocked")
     hp_min = getattr(executor, "hp_min", None)
-    if not _is_number(hp_min) or not 0 < float(hp_min) < 100:
+    if not _is_number(hp_min) or not 0 <= float(hp_min) < 100:
         return _result(cfg, stop_reason, "invalid_hp_threshold")
     hp_min = float(hp_min)
 
@@ -269,6 +278,8 @@ def run_exit_hide(
     target_frame = frame
     target_grabbed_at = grabbed_at
     if now - grabbed_at > cfg["max_frame_age_sec"]:
+        if health_exit and not isinstance(warning, ProfileWarningStrategy):
+            return _result(cfg, stop_reason, "stale_frame", waited_ms=waited_ms)
         target_frame, target_grabbed_at, cap_err = _grab_fresh(cap, window, clock)
         if cap_err:
             return _result(cfg, stop_reason, cap_err, waited_ms=waited_ms)
@@ -289,8 +300,18 @@ def run_exit_hide(
     hp_err, hp_val = _check_hp(read_hp, target_frame, hp_min)
     potion = (getattr(executor, "supply_keys", None) or {}).get("potion_hp") if buff else None
     low = hp_err == "health_unsafe" and hp_val is not None and 0 < hp_val <= hp_min
-    heal = low and potion and not _rescued and stop_reason != "hp_potion_depleted"
-    if hp_err and not (low and buff):
+    # A health action must never send a potion or a second action implicitly.
+    heal = not health_exit and low and potion and not _rescued and stop_reason != "hp_potion_depleted"
+    if health_exit:
+        if not low:
+            return _result(cfg, stop_reason, hp_err or "health_recovered", waited_ms=waited_ms, hp=hp_val)
+        try:
+            matches = _low_hp_identity(target_frame)
+        except Exception:
+            return _result(cfg, stop_reason, "identity_error", waited_ms=waited_ms, hp=hp_val)
+        if matches is not True:
+            return _result(cfg, stop_reason, "identity_mismatch", waited_ms=waited_ms, hp=hp_val)
+    elif hp_err and (integrated or not (low and buff)):
         return _result(cfg, stop_reason, hp_err, waited_ms=waited_ms, hp=hp_val)
 
     if buff:
@@ -313,8 +334,22 @@ def run_exit_hide(
     press_sec = Humanizer.get_down_time(cfg["press_sec"])
     pressed = False
     interrupted = False
+    if health_exit or integrated:
+        if _held_keys_present(keys) or cap.hwnd != window:
+            return _result(cfg, stop_reason, "interlock", waited_ms=waited_ms, hp=hp_val)
+        if not 0 <= clock() - target_grabbed_at <= cfg["max_frame_age_sec"]:
+            return _result(cfg, stop_reason, "stale_frame", waited_ms=waited_ms, hp=hp_val)
     try:
-        keys.key_down(key)
+        # A rejected native dispatch is not a key press. A successful one
+        # only means the operating system received it, not that the item worked.
+        if health_exit and hasattr(type(keys), "try_key_down"):
+            if not keys.try_key_down(key):
+                return _result(cfg, stop_reason, "input_rejected", attempted=True,
+                               waited_ms=waited_ms, hp=hp_val)
+        elif health_exit and hasattr(type(keys), "checked_key_down"):
+            keys.checked_key_down(key)
+        else:
+            keys.key_down(key)
         pressed = True
         hold_until = clock() + press_sec
         while True:
@@ -332,6 +367,9 @@ def run_exit_hide(
     finally:
         if pressed:
             keys.key_up(key)
+            if health_exit and _held_keys_present(keys):
+                keys.release_all()
+                interrupted = True
 
     if heal:
         if interrupted:

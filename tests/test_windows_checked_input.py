@@ -1,11 +1,24 @@
 """Test the Windows delivery contract without calling the OS input function."""
 import sys
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 
 @unittest.skipUnless(sys.platform == "win32", "Requires the Windows API declarations")
 class TestCheckedInput(unittest.TestCase):
+    def test_equals_uses_main_row_and_aliases_release_the_same_key(self):
+        from src.input import windows
+
+        controller = windows.WindowsDirectInput()
+        with patch.object(controller, "_send_key_event", return_value=True) as send:
+            self.assertTrue(controller.try_key_down("equals"))
+            self.assertTrue(controller.is_key_held("="))
+            self.assertTrue(controller.try_key_up("＝"))
+            self.assertFalse(controller.is_key_held("equal"))
+        self.assertEqual(send.mock_calls, [
+            call(0x0D, False, is_up=False), call(0x0D, False, is_up=True),
+        ])
+
     def test_queued_not_assumed(self):
         from src.input import windows
 

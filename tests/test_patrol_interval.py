@@ -10,11 +10,14 @@ from tests.test_bounded_patrol import SETTINGS, _FakeReader, _sample, _make_pipe
 from tests.test_v14 import make_pipe, visible_tick
 
 
-def interval(left=18.5, right=49.5, height=7):
+def interval(left=18.5, right=49.5, height=7, *, registered=False):
     bounds = SimpleNamespace(left=6, right=62, y=105.5, tolerance=2,
                              patrol_left=left, patrol_right=right, height_tolerance=height)
     start = _sample(34, 105.5)
-    return BoundedPatrol(_FakeReader([start]), start, bounds,
+    reader = _FakeReader([start])
+    reader.is_route_map = registered
+    reader.trace = {"reason": "ok"}
+    return BoundedPatrol(reader, start, bounds,
                          dict(SETTINGS, max_height_tolerance_px=20, idle_width_px=400, pickup_lock_sec=.35))
 
 
@@ -97,6 +100,49 @@ def test_local_edge_brakes_without_completing_marked_leg():
         _run_frame(pb, pipe, row, None, at)
         assert row.get("patrol_reached") == (None if at == 1 else "right")
     assert visible_tick(pipe, 2.1)["action"] == "left"
+
+
+@pytest.mark.parametrize("blocked", ["left", "right"])
+def test_registered_sweep_can_reverse_after_repeated_local_edge_without_claiming_endpoint(blocked):
+    pipe = make_pipe("same")
+    pb = pipe.patrol_bounds = interval(registered=True)
+    pipe.search.sweep_target = pb.endpoint = blocked
+    pipe.visible_targets = Mock(return_value=[])
+    pipe.search.drops.detect = Mock(return_value=[])
+    opposite = "right" if blocked == "left" else "left"
+    near = int(pipe.search.buffer) - 1
+    edges = {blocked: 500 + (near if blocked == "right" else -near)}
+    for i in range(pipe.search.options["edge_frames"]):
+        at = 1. + .05 * i
+        row = visible_tick(pipe, at, **edges)
+        row.update(camera={"view": "stable"}, phase="combat", mobs=0)
+        _run_frame(pb, pipe, row, None, at)
+        assert (row["action"], row["reason"]) == ("pause", "edge_guard")
+        assert "patrol_reached" not in row and not pipe.search.visited
+        if not row.get("local_edge"):
+            assert pb.endpoint == blocked
+    assert row["patrol_redirect"]["next_side"] == opposite
+    assert pipe.search.sweep_target == pb.endpoint == opposite
+    clear = visible_tick(pipe, 1.5, **edges)
+    clear.update(camera={"view": "stable"}, phase="combat")
+    _run_frame(pb, pipe, clear, None, 1.5)
+    assert clear["action"] == opposite and clear["reason"] == "explore"
+
+
+@pytest.mark.parametrize("missing", ["space", "support", "target", "off_layer", "supply"])
+def test_registered_sweep_will_not_turn_blindly(missing):
+    pb, pipe = interval(registered=True), _make_pipe()
+    pipe.floor_strategy = "same"
+    pipe.search.buffer = 195
+    pipe.search.sweep_target = pb.endpoint = "left"
+    if missing == "off_layer":
+        pb.reader.set_next(_sample(34, 119))
+    row = _row("pause", "edge_guard", local_edge="left", x=655,
+               left=None if missing == "support" else 479, right=810 if missing == "space" else 925,
+               mobs=int(missing == "target"), supply="potion_hp" if missing == "supply" else None)
+    _run_frame(pb, pipe, row, None, 1.)
+    assert pb.endpoint == "left" and "patrol_redirect" not in row
+    assert row["action"] == "pause"
 
 
 def test_steep_walk_and_lease_require_fresh_connected_surface(monkeypatch):

@@ -110,7 +110,11 @@ def test_migrated_export_requires_modern_layout(tmp_path: Path):
 
     _touch(root, "config/layouts/mscw/modern.yaml")
     _touch(root, "config/layouts/mscw/private.yaml")
+    with pytest.raises(RuntimeError, match="config/layouts/classic_cn/modern.yaml"):
+        config_files(root)
+    _touch(root, "config/layouts/classic_cn/modern.yaml")
     found = config_files(root)
+    assert "config/layouts/classic_cn/modern.yaml" in found
     assert "config/layouts/mscw/modern.yaml" in found
     assert "config/layouts/mscw/private.yaml" not in found
     verify_desktop_data(_valid_bundle(root), root)
@@ -141,7 +145,12 @@ def test_symlinks_rejected_for_files_and_dirs(tmp_path: Path):
     file_root = _make_minimal_root(tmp_path / "file_sym")
     target = file_root / "config/profiles/mscw_classic/v10.yaml"
     target.unlink()
-    target.symlink_to(outside)
+    try:
+        target.symlink_to(outside)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) == 1314:
+            pytest.skip("The Windows account cannot create symlinks. Junction coverage runs separately.")
+        raise
     with pytest.raises(RuntimeError, match="Symlink"):
         config_files(file_root)
 
@@ -166,6 +175,39 @@ def test_symlinks_rejected_for_files_and_dirs(tmp_path: Path):
         config_files(dir_root)
 
 
+@pytest.mark.parametrize("relative", [
+    "config/profiles/mscw_classic/v10.yaml",
+    "config/profiles/mscw_classic/characters",
+    "config/layouts",
+])
+def test_any_link_in_the_manifest_path_blocks_packaging(tmp_path, monkeypatch, relative):
+    root = _make_minimal_root(tmp_path, with_layout=True)
+    original = Path.is_symlink
+    monkeypatch.setattr(Path, "is_symlink", lambda p: p == root / relative or original(p))
+    with pytest.raises(RuntimeError, match="Symlink"):
+        config_files(root)
+
+
+@pytest.mark.windows
+def test_windows_junction_to_private_layout_inside_export_is_rejected(tmp_path):
+    import _winapi
+
+    if not hasattr(Path, "is_junction") or not hasattr(_winapi, "CreateJunction"):
+        pytest.skip("Windows junction test requires CPython 3.12 or newer")
+    root = _make_minimal_root(tmp_path)
+    private = root / "config/private_layout"
+    _touch(private, "mscw/modern.yaml")
+    link = root / "config/layouts"
+    _winapi.CreateJunction(str(private), str(link))
+    try:
+        assert link.is_junction() and link.resolve() == private.resolve()
+        with pytest.raises(RuntimeError, match="junction"):
+            config_files(root)
+    finally:
+        link.rmdir()
+    assert (private / "mscw/modern.yaml").is_file()
+
+
 def test_verify_accepts_mixed_separators_case_and_generators(tmp_path: Path):
     root = _make_minimal_root(tmp_path)
     items = _valid_bundle(root)
@@ -182,8 +224,8 @@ def test_verify_accepts_mixed_separators_case_and_generators(tmp_path: Path):
         "config/profiles/mscw.yaml",
         "config/profiles/mscw_classic/jobs/assassin.yaml",
         "config/config_default.yaml",
-        "tools/paired_editor.html",
-        "tools/patrol_bounds.html",
+        "resources/ui/pixel-map.png",
+        "resources/ui/logo.png",
         "resources/icons/MSAP.ico",
         "resources/i18n/en_US.yaml",
         "resources/i18n/zh_CN.yaml",

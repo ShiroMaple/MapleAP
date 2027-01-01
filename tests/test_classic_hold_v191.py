@@ -120,7 +120,7 @@ def test_recovery_sec_validation_and_initial_diagnostics(bad: Any) -> None:
 
 
 @pytest.mark.parametrize(
-    "action, key, cd", [("attack", "ctrl", 0.50), ("face_left", "left", 0.08), ("potion_hp", "insert", 0.80)]
+    "action, key, cd", [("attack", "a", 0.50), ("face_left", "left", 0.08), ("potion_hp", "insert", 0.80)]
 )
 def test_watchdog_releases_short_tap_and_distinguishes_cooldowns(action: str, key: str, cd: float) -> None:
     prof = _profile(
@@ -525,7 +525,7 @@ def test_hard_protections_override_recovery(case: str) -> None:
                 finder["val"] = (8888, _PID)
             at, hp, expected = {
                 "backward_clock": (first_at - 0.01, 90.0, "clock"),
-                "health": (clk(), 20.0, "health"),
+                "health": (clk(), 10.0, "health"),
                 "window_identity": (clk(), 90.0, "window_identity"),
             }[case]
             assert act.step(frame, at, "left", hp, 90.0) == ("stop", expected)

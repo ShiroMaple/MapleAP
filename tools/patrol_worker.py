@@ -8,7 +8,8 @@ Protocol (no Qt, no screen capture, no input injection, no decisions):
 - ``stdout`` carries only UTF-8 JSON dict lines with a ``kind`` field; runner
   stdout is redirected to ``stderr`` so diagnostic logs stay visible.
 - ``stdin`` carries ASCII commands (one per line): ``ping``, ``pause``,
-  ``takeover``, ``close``. POSIX reads use ``os.read`` + ``select`` with a
+  ``global_stop``, ``settings <json>``, ``route <json>``, ``takeover``, ``close``.
+  POSIX reads use ``os.read`` + ``select`` with a
   self-pipe wakeup; Windows uses ``tools.patrol_winpipe`` (``PeekNamedPipe`` +
   bounded polling and ``GetStdHandle`` + ``DuplicateHandle`` recovery when
   ``console=False`` leaves standard streams as ``None``), never blocking
@@ -33,12 +34,13 @@ from time import monotonic
 from typing import Any
 
 from tools import patrol_winpipe
+from tools.route_channel import MAX_REPLY_BYTES, ROUTE_EVENTS, RouteChannel, bind_channel
 
 HEARTBEAT_TIMEOUT_SEC = 3.0
 PREVIEW_MAX_EDGE = 900
 PREVIEW_MIN_INTERVAL_SEC = 0.2  # <= 5 Hz
 PREVIEW_JPEG_QUALITY = 75
-MAX_CMD_LINE_BYTES = 4096
+MAX_CMD_LINE_BYTES = MAX_REPLY_BYTES
 MAX_DECISIONS = 4
 MAX_EXECUTIONS = 16
 MAX_EVENTS = 256
@@ -52,7 +54,8 @@ _DECISION_FIELDS = (
     "attack_mode", "paired_phase", "paired_travel", "paired_floor", "paired_target",
 )
 _EXECUTION_EXTRA_FIELDS = ("sent", "jump_press_time", "attack_press_time")
-_CRITICAL_EVENTS = frozenset({"final", "error", "stopping", "human_required", "manual"})
+_CRITICAL_EVENTS = frozenset({"final", "error", "recording_error", "stopping", "human_required",
+                              "manual", "waiting", "resumed"}) | ROUTE_EVENTS
 _DROP = object()
 
 
@@ -173,6 +176,7 @@ def _write_all(fd: int, data: bytes) -> None:
 class PatrolObserver:
     """Thread-safe observer bridging ``trial_v15`` to stdin/stdout JSON lines."""
     supports_handoff = True
+    recover_transient = True
     desktop_shortcuts = True
 
     def __init__(
@@ -203,11 +207,18 @@ class PatrolObserver:
         self._clock = clock
         self._heartbeat_timeout = float(heartbeat_timeout)
         self._preview_interval = float(preview_interval)
+        self._preview_period = self._preview_interval
+        self._map_profile = os.environ.get("MAPLEAP_MAPPING_PROFILE", "")
+        self._mapping = os.environ.get("MAPLEAP_MAPPING") == "1"
+        self._view = os.environ.get("MAPLEAP_VIEW_TOKEN", "")
+        if self._view:
+            self._set_view(self._view)
         self._encoder = encoder or (
             lambda frame: encode_preview(frame, max_edge=preview_max_edge, quality=preview_quality)
         )
         # Never nest these three conditions to keep lock ordering trivially deadlock-free.
         self._cmd_cv = Condition()
+        self._settings = None
         self._tx_cv = Condition()
         self._preview_cv = Condition()
 
@@ -221,8 +232,16 @@ class PatrolObserver:
         self._executions: deque[dict[str, Any]] = deque(maxlen=MAX_EXECUTIONS)
         self._preview_msg: dict[str, Any] | None = None
         self._pending_frame: Any = None
+        self._pending_review = None
+        self.show_evidence = False
+        self._clips = None
 
         self._stop_event = Event()
+        self.route_channel = RouteChannel(
+            self._queue_event,
+            lambda: "interlock" if self._stop_event.is_set() else self.stop_reason(),
+            clock=self._clock,
+        )
         self._wake_r: int | None = None
         self._wake_w: int | None = None
         self._reader: Thread | None = None
@@ -263,7 +282,7 @@ class PatrolObserver:
             return self._last_ping is not None and self._reason is None and not self._closing
 
     def stop_reason(self) -> str | None:
-        """Return ``None``, ``'paused'``, ``'human_required'``, or ``'interlock'``."""
+        """Return a latched terminal reason, or None while the session is healthy."""
         with self._cmd_cv:
             if self._reason is None and self._last_ping is not None:
                 if self._clock() - self._last_ping > self._heartbeat_timeout:
@@ -273,15 +292,31 @@ class PatrolObserver:
 
     def event(self, kind: str, **payload: Any) -> None:
         """Queue a reliable lifecycle/error event without blocking the caller."""
+        if kind in ("waiting", "resumed"):
+            with self._tx_cv:
+                self._decisions.clear()
+                self._executions.clear()
         if not isinstance(kind, str) or not kind:
             return
         msg: dict[str, Any] = {"kind": kind}
         for key, value in payload.items():
             if key == "kind" or not isinstance(key, str):
                 continue
+            if kind == "efficiency" and key == "report":
+                # Typed contract has its own limits, including up to 180 trend
+                # points. Never raise the general-purpose message limits.
+                from src.earnings.report import clean_report
+                clean = clean_report(value)
+                if clean:
+                    msg[key] = clean
+                continue
             clean = sanitize_value(value)
             if clean is not _DROP:
                 msg[key] = clean
+        self._queue_event(msg)
+
+    def _queue_event(self, msg: dict[str, Any]) -> None:
+        kind = msg["kind"]
         with self._tx_cv:
             if self._pipe_broken:
                 return
@@ -295,6 +330,10 @@ class PatrolObserver:
             self._events.append(msg)
             self._tx_cv.notify()
 
+    def bind_review(self, clips, show=False):
+        self._clips = clips
+        self.show_evidence = show is True
+
     def decision(self, row: Any, frame: Any = None) -> None:
         """Publish a filtered decision snapshot and schedule a throttled preview."""
         filtered = filter_row(row, execution=False)
@@ -304,10 +343,25 @@ class PatrolObserver:
                     self._decisions.append({"kind": "decision", "row": filtered})
                     self._tx_cv.notify()
         if frame is not None and not self._pipe_broken:
+            # Internal timing hints never enter the public decision schema.
+            # Slow the JPEG worker only. The latest frame always replaces older work.
+            timing = row.get("timing") if isinstance(row, Mapping) else None
+            level = timing.get("load_level") if isinstance(timing, Mapping) else None
+            factor = 2 ** level if type(level) is int and level in (1, 2) else 1
             with self._preview_cv:
                 if not self._closing and not self._pipe_broken:
+                    self._preview_period = self._preview_interval * factor
                     self._pending_frame = frame
+                    self._pending_review = row.get("_review") if self.show_evidence and isinstance(row, dict) else None
                     self._preview_cv.notify()
+
+    def waiting_frame(self, frame):
+        """Refresh the preview without publishing an actionable observation."""
+        with self._preview_cv:
+            if not self._closing and not self._pipe_broken:
+                self._pending_frame = frame
+                self._pending_review = None
+                self._preview_cv.notify()
 
     def executed(self, row: Any) -> None:
         """Publish a filtered post-execution feedback row without blocking."""
@@ -321,6 +375,8 @@ class PatrolObserver:
 
     def close(self, timeout: float = 2.0) -> None:
         """Stop threads cleanly and flush queued reliable events."""
+        if self._view:
+            self._set_view("")
         with self._cmd_cv:
             self._closing = True
             self._cmd_cv.notify_all()
@@ -354,13 +410,29 @@ class PatrolObserver:
         with self._cmd_cv:
             return self._closing
 
+    def settings_applied(self, frame, settings):
+        self.event("settings_applied", frame=frame, settings=settings)
+
+    def take_settings(self):
+        with self._cmd_cv:
+            latest, self._settings = self._settings, None
+            return latest if self._reason is None else None
+
     def _latch(self, reason: str) -> None:
         with self._cmd_cv:
             if reason == "human_required":
                 self._reason = "human_required"
-            elif self._reason is None:
+            elif self._reason is None or (reason == "global_stop" and self._reason == "paused"):
                 self._reason = reason
             self._cmd_cv.notify_all()
+
+    def _set_view(self, token):
+        from src.core import game_view
+        self._view = token
+        try:
+            game_view.set_view(token, os.environ.get("MAPLEAP_VIEW_PROFILE", ""))
+        except Exception:
+            self._view = ""
 
     def _handle_line(self, raw_line: bytes) -> bool:
         if len(raw_line) > MAX_CMD_LINE_BYTES:
@@ -373,6 +445,27 @@ class PatrolObserver:
             return False
         if not cmd:
             return True
+        if cmd.startswith("view "):
+            from src.telemetry.schema import RUN_ID
+            token = cmd[5:]
+            if token == "off" or RUN_ID.fullmatch(token):
+                self._set_view("" if token == "off" else token)
+                return True
+        if cmd in ("mapping_on", "mapping_off"):
+            self._mapping = cmd == "mapping_on"
+            return True
+        if cmd in ("evidence_on", "evidence_off"):
+            self.show_evidence = cmd == "evidence_on"
+            return True
+        if cmd == "review_mark":
+            ok = False
+            if self._clips is not None and self._reason is None:
+                try:
+                    ok = self._clips.mark()
+                except Exception:
+                    pass
+            self.event("review_mark", queued=ok is True)
+            return True
         if cmd == "ping":
             with self._cmd_cv:
                 now = self._clock()
@@ -384,8 +477,27 @@ class PatrolObserver:
                 self._last_ping = now
                 self._cmd_cv.notify_all()
             return True
+        if cmd.startswith("route "):
+            if not self.route_channel.receive(cmd[6:]):
+                self._latch("interlock")
+                return False
+            return True
+        if cmd.startswith("settings "):
+            from src.decision.live_settings import LiveSettings
+            try:
+                settings = LiveSettings(**json.loads(cmd[9:]))
+            except (ValueError, TypeError, RecursionError):
+                self._latch("interlock")
+                return False
+            with self._cmd_cv:
+                if self._reason is None:
+                    self._settings = settings
+            return True
         if cmd == "pause":
             self._latch("paused")
+            return True
+        if cmd == "global_stop":
+            self._latch("global_stop")
             return True
         if cmd == "takeover":
             self._latch("human_required")
@@ -478,6 +590,7 @@ class PatrolObserver:
                 return
 
     def _preview_loop(self) -> None:
+        mapper = None
         last_emit: float | None = None
         while True:
             with self._preview_cv:
@@ -487,11 +600,13 @@ class PatrolObserver:
                     self._pending_frame = None
                     return
                 if last_emit is not None:
-                    wait_sec = self._preview_interval - (self._clock() - last_emit)
+                    wait_sec = self._preview_period - (self._clock() - last_emit)
                     if wait_sec > 0:
                         self._preview_cv.wait(timeout=wait_sec)
                         continue
                 frame = self._pending_frame
+                review, self._pending_review = self._pending_review, None
+                spare_capacity = self._preview_period == self._preview_interval
                 self._pending_frame = None
             if frame is None:
                 continue
@@ -502,10 +617,26 @@ class PatrolObserver:
             if not jpeg:
                 continue
             last_emit = self._clock()
+            # Extract native map pixels on this disposable thread only. Skip
+            # optional work while the decision loop reports load pressure.
+            survey = None
+            if self._mapping and self._map_profile and spare_capacity:
+                try:
+                    if mapper is None:
+                        from src.core.map_frames import PreviewMapper
+                        mapper = PreviewMapper(self._map_profile, True)
+                    survey = mapper.sample(frame)
+                except Exception:
+                    self._mapping = False
+                    survey = {"error": True}
             with self._tx_cv:
                 if self._closing or self._pipe_broken:
                     return
                 self._preview_msg = {"kind": "preview", "jpeg": jpeg}
+                if survey:
+                    self._preview_msg["map_sample"] = survey
+                if self.show_evidence and review:
+                    self._preview_msg["review"] = review
                 self._tx_cv.notify()
 
     def _fail_pipe(self) -> None:
@@ -596,7 +727,20 @@ def _take_support(argv):
     return state
 
 
+def _preview_options():
+    from src.core.patrol_performance import preset
+    settings = preset(os.environ.get("MAPLEAP_PERFORMANCE"))
+    return dict(preview_max_edge=settings.preview_max_edge, preview_interval=settings.preview_interval,
+                preview_quality=settings.preview_quality)
+
+
 def _run_with_observer(observer: PatrolObserver) -> int:
+    # Context-local to the runner, never inherited by unrelated GUI sessions.
+    with bind_channel(observer.route_channel):
+        return _dispatch(observer)
+
+
+def _dispatch(observer: PatrolObserver) -> int:
     exit_code = 0
     try:
         observer.start()
@@ -610,6 +754,9 @@ def _run_with_observer(observer: PatrolObserver) -> int:
             observer.event("error", reason=reason, message=message)
             return 1
         observer.resume_support = _take_support(sys.argv)
+        if sys.platform == "win32" and sys.argv[1:2] != ["--annotate-only"]:
+            from src.core.patrol_performance import configure_worker
+            configure_worker(os.environ.get("MAPLEAP_PERFORMANCE"))
         if sys.argv[1:2] == ["--manual-assist"]:
             from tools.patrol_assist import run_manual
             run_manual(sys.argv[2:], observer=observer)
@@ -676,6 +823,7 @@ def _main_windows(*, win_api: Any | None = None) -> int:
         observer = PatrolObserver(
             in_reader=session.in_reader,
             out_writer=session.out_writer,
+            **_preview_options(),
         )
         return _run_with_observer(observer)
     finally:
@@ -698,7 +846,7 @@ def main() -> int:
     os.dup2(sys.stderr.fileno(), raw_out_fd)
     sys.stdout = sys.stderr
 
-    observer = PatrolObserver(in_fd=sys.stdin.fileno(), out_fd=proto_fd)
+    observer = PatrolObserver(in_fd=sys.stdin.fileno(), out_fd=proto_fd, **_preview_options())
     try:
         return _run_with_observer(observer)
     finally:

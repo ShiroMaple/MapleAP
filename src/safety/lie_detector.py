@@ -15,6 +15,7 @@ from typing import Optional, Tuple
 import cv2
 import numpy as np
 
+from src.core import frame_work
 from src.core.image_io import read_image
 from src.core.config import config
 from src.core.context import context
@@ -45,14 +46,20 @@ class UnconfiguredLieDetectorStrategy(BaseLieDetectorStrategy):
         return False, 0.0
 
 
+class WarningScanDelayed(TimeoutError):
+    """The original scan is still running and must not be bypassed."""
+
+
 class ProfileWarningStrategy(BaseLieDetectorStrategy):
     """Match known warning titles at any position and poll OCR for other text warnings."""
 
     strategy_id = "profile_text_warning"
 
     def __init__(self, settings, ocr=None):
+        self.prepare_ocr = None
         if ocr is None:
-            from src.vision.stat_checker import run_ocr_on_frame
+            from src.vision.stat_checker import prepare_ocr_engine, run_ocr_on_frame
+            self.prepare_ocr = prepare_ocr_engine
             ocr = run_ocr_on_frame
         self._ocr = ocr
         from src.core.game_profiles import calibration_id
@@ -86,18 +93,26 @@ class ProfileWarningStrategy(BaseLieDetectorStrategy):
             raise ValueError("Invalid profile warning scan settings")
         self._pending: Future | None = None
         self._started: float | None = None
+        self._ocr_ms = None
         self.waiting = True
+        self._discard_clean = False
 
     @staticmethod
     def _normalize(text):
         return "".join(ch for ch in text.casefold() if ch.isalnum())
 
+    def prepare_pixels(self, frame):
+        # Speculation never advances the interval or consumes an OCR result.
+        if self._last_title_scan is None or time.monotonic() - self._last_title_scan >= self.title_interval:
+            frame_work.prepare_templates(frame_work.grayscale(frame), (t for _, t in self._titles))
+
     def _match_title(self, frame):
-        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        gray = frame_work.grayscale(frame)
+        frame_work.prepare_templates(gray, (t for _, t in self._titles))
         for name, title in self._titles:
             if any(s < t for s, t in zip(gray.shape, title.shape)):
                 continue
-            score = cv2.minMaxLoc(cv2.matchTemplate(gray, title, cv2.TM_CCOEFF_NORMED))[1]
+            score = frame_work.resolve("title_match_max_ms", frame_work.template_peak, gray, title)[1]
             if score >= self.title_threshold:
                 return name, score
         return None, 0.0
@@ -114,9 +129,20 @@ class ProfileWarningStrategy(BaseLieDetectorStrategy):
 
     def _read(self, pending, snapshot):
         try:
-            pending.set_result(self._read_text(snapshot))
+            started = time.perf_counter()
+            result = self._read_text(snapshot)
+            self._ocr_ms = frame_work.elapsed(started)
+            pending.set_result(result)
         except Exception as exc:
             pending.set_exception(exc)
+
+    def invalidate(self):
+        """An earlier positive still counts. Only a new scan may clear the wait."""
+        self.waiting = True
+        self._last_title_scan = None
+        self._discard_clean = self._pending is not None
+        if self._pending is None:
+            self._started = None
 
     def poll(self, frame):
         # Never queue frames or publish from the worker. A new run gets its own
@@ -129,19 +155,26 @@ class ProfileWarningStrategy(BaseLieDetectorStrategy):
                 self.strategy_id = f"profile_title/{name}"
                 return True, score
         if self._pending is not None:
+            frame_work.note("ocr_age_ms", round((now - self._started) * 1000, 3))
             if self._pending.done():
                 detected, score = self._pending.result()
+                if self._ocr_ms is not None:
+                    frame_work.note("ocr_ms", self._ocr_ms)
                 self._pending = None
-                self.waiting = False
+                self.waiting = self._discard_clean
+                if self._discard_clean:
+                    self._started = None
+                    self._discard_clean = False
                 if detected:
                     return True, score
             elif now - self._started >= self.timeout:
-                raise TimeoutError("Warning OCR stalled")
+                raise WarningScanDelayed("Warning OCR stalled")
         if self._pending is None and (self._started is None or now - self._started >= self.interval):
             self._started = now
             self._pending = Future()
             Thread(target=self._read, args=(self._pending, frame.copy()),
                    name="WarningOCR", daemon=True).start()
+        frame_work.note("ocr_pending", self._pending is not None)
         return False, 0.0
 
 

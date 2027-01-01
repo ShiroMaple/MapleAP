@@ -75,6 +75,27 @@ def _commit_atlas(panel: PatrolPanel, text: str) -> None:
     edit.editingFinished.emit()
 
 
+def test_walk_and_timed_menu_reach_integrated_worker(qapp, monkeypatch, tmp_path):
+    panel = PatrolPanel("mscw_classic")
+    try:
+        assert panel.combat_mode.currentData() == "target"
+        for mode in ("walk", "timed"):
+            panel.combat_mode.setCurrentIndex(panel.combat_mode.findData(mode))
+            panel.retranslate_ui()
+            args = panel.arguments()
+            assert _flag_value(args, "--combat") == mode
+            assert "--predict-attacks" not in args and "--one-shot" not in args
+            _check_with_trial_v15(monkeypatch, tmp_path, args)
+        panel.set_session_locked(True, allow_live=True)
+        assert not panel.combat_mode.isEnabled()
+        panel.set_session_locked(False)
+        _select_env(panel, "stationary")
+        with pytest.raises(ValueError):
+            panel.arguments()
+    finally:
+        panel.close()
+
+
 def test_defaults_and_no_side_effects(qapp, monkeypatch, tmp_path):
     apply_dark_theme(qapp)
     orig_user = config.user_path
@@ -90,6 +111,7 @@ def test_defaults_and_no_side_effects(qapp, monkeypatch, tmp_path):
             "--attack-key", "jump+a",
             "--floor-strategy", "same",
             "--predict-attacks",
+            "--hp-stop-pct", "10",
             "--attack-reach", "400",
             "--hp-pct", "50",
             "--mp-pct", "50",
@@ -146,15 +168,9 @@ def test_defaults_and_no_side_effects(qapp, monkeypatch, tmp_path):
         assert not hasattr(mg_w, "combo_attack")
         assert not hasattr(mg_w, "cb_jump_macro")
 
-        # Magician enables & shows only same and auto; stationary and paired are disabled & hidden.
-        assert panel.env_tabs.isTabEnabled(panel._env_order.index("stationary")) is False
-        assert panel.env_tabs.isTabVisible(panel._env_order.index("stationary")) is False
-        assert panel.env_tabs.isTabEnabled(panel._env_order.index("same")) is True
-        assert panel.env_tabs.isTabVisible(panel._env_order.index("same")) is True
-        assert panel.env_tabs.isTabEnabled(panel._env_order.index("paired")) is False
-        assert panel.env_tabs.isTabVisible(panel._env_order.index("paired")) is False
-        assert panel.env_tabs.isTabEnabled(panel._env_order.index("auto")) is True
-        assert panel.env_tabs.isTabVisible(panel._env_order.index("auto")) is True
+        for mode in ("stationary", "same", "paired", "auto"):
+            assert panel.env_tabs.isTabEnabled(panel._env_order.index(mode))
+            assert panel.env_tabs.isTabVisible(panel._env_order.index(mode))
 
         # Shared prediction and pet-food controls live in the persistent common area.
         assert panel.cb_predict.isEnabled() is True
@@ -173,14 +189,13 @@ def test_defaults_and_no_side_effects(qapp, monkeypatch, tmp_path):
         paired_w = panel._env_widgets["paired"]
         assert not hasattr(same_w, "cb_edit_bounds")
         assert isinstance(same_w.btn_edit_bounds, QPushButton)
-        assert same_w.btn_edit_bounds.isEnabled() is False
-        assert same_w.btn_edit_bounds.isHidden() is True
+        assert same_w.btn_edit_bounds.isEnabled()
+        assert not same_w.btn_edit_bounds.isHidden()
         assert isinstance(paired_w.btn_edit_bounds, QPushButton)
-        assert paired_w.btn_edit_bounds.isEnabled() is False
-        assert paired_w.btn_edit_bounds.isHidden() is True
+        assert not paired_w.btn_edit_bounds.isHidden()
         assert panel._env_widgets["stationary"].btn_edit_bounds is None
         assert panel._env_widgets["auto"].btn_edit_bounds is None
-        assert same_w.edit_atlas.isEnabled() is False
+        assert same_w.edit_atlas.isEnabled()
         for job_state in panel._by_job.values():
             for mode_state in job_state.values():
                 assert "edit_bounds" not in mode_state
@@ -333,8 +348,10 @@ def test_assassin_bindings_trial_marker_and_mode_preservation(qapp, monkeypatch,
         panel.cb_predict.setChecked(False)
         panel.cb_one_shot.setChecked(False)
 
-        # Switch to magician: falls back to same; shared predict/one-shot restored; no jump-macros.
+        # Magician can stay stationary. Switching back to patrol restores shared flags.
         _select_job(panel, "magician")
+        assert panel._active_mode() == "stationary"
+        _select_env(panel, "same")
         assert panel._active_mode() == "same"
         assert panel.spin_hp.value() == 50
         assert panel.cb_predict.isEnabled() is True
@@ -348,9 +365,9 @@ def test_assassin_bindings_trial_marker_and_mode_preservation(qapp, monkeypatch,
         assert "--stationary-loot" not in mg_args
         assert "--predict-attacks" in mg_args and "--one-shot" in mg_args
         assert "--jump-macros" not in mg_args
-        assert same_w.btn_edit_bounds.isHidden() and not same_w.btn_edit_bounds.isEnabled()
-        assert paired_w.btn_edit_bounds.isHidden() and not paired_w.btn_edit_bounds.isEnabled()
-        assert same_w.edit_atlas.isHidden()
+        assert not same_w.btn_edit_bounds.isHidden() and same_w.btn_edit_bounds.isEnabled()
+        assert not paired_w.btn_edit_bounds.isHidden()
+        assert not same_w.edit_atlas.isHidden()
         _check_with_trial_v15(monkeypatch, tmp_path, mg_args)
 
         # Switch to auto on magician: still preserves shared predict/one-shot.
@@ -413,12 +430,14 @@ def test_illegal_combinations_raise_value_error(qapp, tmp_path):
 
     panel = PatrolPanel("mscw_classic")
     try:
-        # Forced magician + stationary and magician + paired.
+        # Ground skills now support both stationary and marked routes.
         _select_job(panel, "magician")
         _select_env(panel, "stationary")
-        assert _flag_value(panel.arguments(), "--floor-strategy") == "same"
+        assert "--stationary" in panel.arguments()
+        assert _flag_value(panel.arguments(), "--attack-key") == "a"
+        assert panel._job_widgets["magician"].lbl_hint.property("role") != "error"
         _select_env(panel, "paired")
-        assert _flag_value(panel.arguments(), "--floor-strategy") == "same"
+        assert _flag_value(panel.arguments(), "--floor-strategy") == "paired"
 
         # Stationary mode forces jump_throw. Leaving it restores the prior ground ctrl binding.
         _select_env(panel, "same")
@@ -497,8 +516,7 @@ def test_illegal_combinations_raise_value_error(qapp, tmp_path):
         dict(hp_pct=101.0),
         dict(execute=False, jump_macros=True),
         dict(execute=True, jump_macros=1),
-        dict(job="magician", character="shiftgolf", attack_key="a", mode="paired"),
-        dict(job="magician", character="shiftgolf", attack_key="a", mode="stationary"),
+        dict(job="magician", character="shiftgolf", attack_key="a", mode="stationary", predict_attacks=True),
         dict(job="magician", character="shiftgolf", attack_key="a", execute=True, jump_macros=True),
     ):
         with pytest.raises(ValueError):
@@ -583,7 +601,7 @@ def test_i18n_patrol_panel_keys_parity():
 
 
 def test_profile_without_loadouts_degrades_gracefully(qapp):
-    panel = PatrolPanel("classic_cn")
+    panel = PatrolPanel("missing_profile")
     try:
         assert panel.top_bar.isEnabled() is False
         assert panel.common_bar.isEnabled() is False
@@ -630,7 +648,7 @@ def test_optional_turn_and_strike_evidence_controls(qapp, monkeypatch, tmp_path)
         panel.close()
 
 
-def test_panel_uses_effective_passage_threshold_not_legacy_supply(qapp, monkeypatch):
+def test_panel_uses_shared_desktop_threshold_and_checks_calibration(qapp, monkeypatch):
     from src.decision.v132 import passage_settings
     from src.gui import patrol_options
     from src.core.i18n import tr
@@ -643,11 +661,16 @@ def test_panel_uses_effective_passage_threshold_not_legacy_supply(qapp, monkeypa
             line = passage_settings(base)["supply"]["hp_stop_pct"]
             assert spec.hp_stop_pct == line
             controls = panel._job_widgets[spec.job]
-            assert panel.lbl_stop_line.text() == tr("patrol_panel.stop_line", hp=line)
+            line = panel.health_pause.read().cutoff
+            assert line == 10 and panel.health_pause.read().enabled
             panel.spin_hp.setValue(line)
             assert controls.lbl_hint.text() == tr("patrol_panel.hp_stop_warn", hp=line, stop=line)
             panel.spin_hp.setValue(line + 1)
-            assert controls.lbl_hint.property("role") != "warn"
+            assert controls.lbl_hint.text() != tr("patrol_panel.hp_stop_warn", hp=line, stop=line)
+            if spec.local_preset:
+                assert tr("patrol_panel.attack_trial_warn") in controls.lbl_hint.text()
+            else:
+                assert controls.lbl_hint.property("role") != "warn"
         # If the calibration is missing, offer no runnable choice for the affected job.
         monkeypatch.setattr(patrol_options, "passage_settings", lambda _: {})
         invalid = load_profile_spec("mscw_classic")
@@ -694,7 +717,7 @@ def test_annotation_has_no_run_arguments_or_side_effects(qapp, tmp_path):
             assert "--seconds" not in ann_args
 
         emitted.clear()
-        for job, mode in (("assassin", "stationary"), ("assassin", "auto"), ("magician", "same")):
+        for job, mode in (("assassin", "stationary"), ("assassin", "auto"), ("magician", "stationary")):
             _select_job(panel, job)
             _select_env(panel, mode)
             same.btn_edit_bounds.click()
@@ -1039,23 +1062,23 @@ def test_session_lock_and_atlas_changed_signal(qapp, monkeypatch, tmp_path):
         same_w.btn_edit_bounds.click()
         assert ann_events == ["paired"]
 
-        # allow_map=True on magician + same keeps unsupported controls hidden & disabled.
+        # The same allow_map lock applies to the magician's new map controls.
         panel.set_session_locked(False)
         _select_job(panel, "magician")
         _select_env(panel, "same")
         panel.set_session_locked(True, allow_map=True)
-        assert same_w.btn_edit_bounds.isHidden() and not same_w.btn_edit_bounds.isEnabled()
-        assert same_w.edit_atlas.isHidden() and not same_w.edit_atlas.isEnabled()
+        assert not same_w.btn_edit_bounds.isHidden() and same_w.btn_edit_bounds.isEnabled()
+        assert not same_w.edit_atlas.isHidden() and same_w.edit_atlas.isEnabled()
         panel.set_session_locked(False)
-        assert panel.env_tabs.isTabEnabled(panel._env_order.index("stationary")) is False
-        assert panel.env_tabs.isTabEnabled(panel._env_order.index("paired")) is False
+        assert panel.env_tabs.isTabEnabled(panel._env_order.index("stationary"))
+        assert panel.env_tabs.isTabEnabled(panel._env_order.index("paired"))
         assert panel.env_tabs.isTabEnabled(panel._env_order.index("same")) is True
         assert panel.env_tabs.isTabEnabled(panel._env_order.index("auto")) is True
     finally:
         panel.close()
 
     # Profile without loadouts keeps bars disabled across lock/unlock cycles.
-    empty = PatrolPanel("classic_cn")
+    empty = PatrolPanel("missing_profile")
     try:
         empty.set_session_locked(True)
         empty.set_session_locked(False)

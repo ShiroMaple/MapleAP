@@ -1,0 +1,8 @@
+# Optional standalone read-only server. Use a separate Python 3.11+ environment.
+mcp==2.4.1
+anyio>=4.9,<5
+pydantic>=2.12,<3
+# Windows has no system IANA database for the SDK's zoneinfo support.
+tzdata>=2025.2; sys_platform == "win32"
+# Only the local invitation generator creates short-lived TLS identities.
+cryptography>=41

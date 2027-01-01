@@ -30,14 +30,21 @@ def character_draft(selection, identity, profile, *, bindings=None, root=None):
         if (not isinstance(data, dict) or data.get("identity") != who or data.get("calibration") != "pending"
                 or not isinstance(data.get("layouts"), dict)):
             raise ValueError(f"Invalid character draft {path}")
-    layout = layout_for(selection) or "default"
+    layout = layout_for(selection) or profile.get("keyboard_layout", "default")
+    if layout not in ("classic", "modern", "default"):
+        return None
     if bindings is None and layout in data["layouts"]:
         return data["layouts"][layout]
+    if (bindings is None and version == "classic_cn" and layout == "classic"
+            and "default" in data["layouts"]):
+        # Before CN supported multiple key presets, its sole draft was named default.
+        return data["layouts"]["default"]
     defaults = profile.get("keybindings", {})
     fields = ("attack", "jump", "potion_hp", "potion_mp")
     if bindings is not None:
-        from src.core.keys import _conflict_key, normalize_binding_key
+        from src.core.keys import _conflict_key, normalize_binding_key, profile_capture_keys
         keys = {_conflict_key(v) for v in profile.get("desktop_hotkeys", {}).values()}
+        keys.update(profile_capture_keys(profile))
         keys.update(_conflict_key(defaults[k]) for k in ("left", "right", "up", "down") if k in defaults)
         for key, value in bindings.items():
             canonical = _conflict_key(normalize_binding_key(value, key))

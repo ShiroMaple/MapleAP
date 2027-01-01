@@ -1,9 +1,9 @@
 """V0.11.2 attended single-platform test with bounded camera recovery."""
-from collections import deque
 from time import monotonic
 
+from src.core.patrol_images import TailImages
 from src.decision.v112 import RecoveringScene, settings
-from tools.trial_v111 import ExploratoryPlatform, TrialExecutor, TrialImages, main
+from tools.trial_v111 import ExploratoryPlatform, TrialExecutor, main
 
 
 class StablePlatform(ExploratoryPlatform):
@@ -131,68 +131,6 @@ class ContinuousExecutor(TrialExecutor):
             row["pressed_action"] = action
             self.keys.key_down(self.bindings[action])
             return action
-
-
-class TailImages(TrialImages):
-    """Keep raw references only until shutdown. No encoding on the capture thread."""
-    def __init__(self, output, final_only, cfg):
-        super().__init__(output, final_only)
-        self.tail = deque(maxlen=cfg["tail_frames"])
-        self.seconds = cfg["tail_sec"]
-        self.strikes = deque()
-
-    def record(self, index, image):
-        super().record(index, image)
-        if self.strikes:
-            self.save_strikes()
-
-    def finish(self):
-        if self.strikes:
-            self.save_strikes(flush=True)
-        return super().finish()
-
-    def save_strikes(self, flush=False):
-        # The existing image writer runs off the decision and capture threads.
-        frames = self.tail.copy()
-        while self.strikes and frames:
-            row, press = self.strikes[0]
-            delays = (0.15, 0.30, 0.45, 0.60)
-            if not flush and frames[-1][1] < press + delays[-1]:
-                return
-            self.strikes.popleft()
-            selected = [f for f in frames if f[0] == row["frame"]]
-            before = next((f for f in reversed(frames) if f[1] <= press), None)
-            if before and (not selected or before[0] > selected[-1][0]):
-                selected.append(before)
-            for delay in delays:
-                after = next((f for f in frames if f[1] >= press + delay), None)
-                if after and (not selected or selected[-1][0] != after[0]):
-                    selected.append(after)
-            row["samples"] = []
-            for index, at, image in selected:
-                name = f"strike_{row['frame']}_{index}.jpg"
-                self.write(name, image)
-                row["samples"].append(dict(file=name, frame=index, offset_ms=round((at-press)*1000)))
-
-    def capture(self, index, image, at):
-        super().capture(index, image)
-        if image is not None:
-            self.tail.append((index, at, image))
-            while self.tail and at-self.tail[0][1] > self.seconds:
-                self.tail.popleft()
-
-    def dump(self, reason):
-        if reason in ("deadline", "hotkey", "manual", "finished"):
-            return []
-        saved = []
-        for index, at, image in list(self.tail):
-            if not self.final_only and (self.output/f"{index}.jpg").is_file():
-                name = f"{index}.jpg"
-            else:
-                name = f"tail_{index}.jpg"
-                self.write(name, image)
-            saved.append(dict(frame=index, time=at, file=name))
-        return saved
 
 
 if __name__ == "__main__":

@@ -7,14 +7,18 @@ from __future__ import annotations
 
 import ctypes
 from ctypes import wintypes
+from functools import cache
 import logging
+import ntpath
 import os
 import sys
+from threading import Lock, get_native_id
 from typing import List, Optional, Set, Tuple
 
 logger = logging.getLogger("MSAP.Capture.Win32Window")
 
 _TH32CS_SNAPPROCESS = 0x00000002
+_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 
 
 class _PROCESSENTRY32W(ctypes.Structure):
@@ -46,20 +50,118 @@ class _WINDOWPLACEMENT(ctypes.Structure):
 _ENUM_WINDOWS_PROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 
 
+_UOI_NAME = 2
+_desktop_lock = Lock()
+_owned_default = None
+
+
+@cache
+def _desktop_api():
+    user32 = ctypes.WinDLL("user32")
+    user32.GetThreadDesktop.argtypes = (wintypes.DWORD,)
+    user32.GetThreadDesktop.restype = wintypes.HANDLE
+    user32.GetUserObjectInformationW.argtypes = (
+        wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD),
+    )
+    user32.GetUserObjectInformationW.restype = wintypes.BOOL
+    user32.OpenDesktopW.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    user32.OpenDesktopW.restype = wintypes.HANDLE
+    for func in (user32.SetThreadDesktop, user32.CloseDesktop):
+        func.argtypes = (wintypes.HANDLE,)
+        func.restype = wintypes.BOOL
+    return user32
+
+
 def attach_default_desktop() -> None:
-    """Ensure the calling thread is attached to the interactive Default desktop on Windows."""
+    """Avoid opening a new desktop handle for every window enumeration."""
+    global _owned_default
     if sys.platform != "win32":
         return
     try:
-        user32 = ctypes.windll.user32
-        hdesk = user32.OpenDesktopW("Default", 0, False, 0x10000000)
-        if hdesk:
-            try:
-                user32.SetThreadDesktop(hdesk)
-            finally:
-                user32.CloseDesktop(hdesk)
-    except Exception:
+        api = _desktop_api()
+        current = api.GetThreadDesktop(get_native_id())
+        if current and current == _owned_default:
+            return
+        # The thread handle is borrowed. The ordinary GUI/capture path is
+        # already on Default and never needs to acquire a desktop handle.
+        name = ctypes.create_unicode_buffer(256)
+        needed = wintypes.DWORD()
+        if current and api.GetUserObjectInformationW(
+            current, _UOI_NAME, name, ctypes.sizeof(name), ctypes.byref(needed)
+        ) and name.value.casefold() == "default":
+            return
+
+        # CloseDesktop fails while a thread uses the handle. Share at most
+        # one process-lifetime handle for threads which actually need a bind.
+        with _desktop_lock:
+            if _owned_default is not None:
+                api.SetThreadDesktop(_owned_default)
+                return
+            handle = api.OpenDesktopW("Default", 0, False, 0x10000000)
+            if handle:
+                try:
+                    if api.SetThreadDesktop(handle):
+                        _owned_default = handle
+                finally:
+                    if _owned_default is None:
+                        api.CloseDesktop(handle)
+    except (AttributeError, OSError):
         pass
+
+
+def _matches_executable(name: str, query: str) -> bool:
+    return query in name.lower().removesuffix(".exe")
+
+
+@cache
+def _process_query_api():
+    # Bind private ctypes functions once without changing shared windll signatures.
+    kernel32 = ctypes.WinDLL("kernel32")
+    open_process = kernel32.OpenProcess
+    open_process.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    open_process.restype = wintypes.HANDLE
+    query = kernel32.QueryFullProcessImageNameW
+    query.argtypes = (wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD))
+    query.restype = wintypes.BOOL
+    close = kernel32.CloseHandle
+    close.argtypes = (wintypes.HANDLE,)
+    close.restype = wintypes.BOOL
+    return open_process, query, close
+
+
+def _process_basename(pid: int) -> Optional[str]:
+    """Read only the image name of one visible candidate, without caching its PID."""
+    try:
+        open_process, query, close = _process_query_api()
+        handle = open_process(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        if not handle:
+            return None
+        try:
+            buf = ctypes.create_unicode_buffer(1024)
+            length = wintypes.DWORD(len(buf))
+            if query(handle, 0, buf, ctypes.byref(length)):
+                return ntpath.basename(buf.value) or None
+        finally:
+            close(handle)
+    except (AttributeError, OSError):
+        pass
+    return None
+
+
+def matching_window_pids(target_proc_lower: str, candidates: Set[int]) -> Set[int]:
+    """Check all title matches on every call, including possible duplicates.
+
+    If any process cannot be queried, recheck the entire candidate set with
+    Toolhelp. An inaccessible duplicate must never make a match look unique.
+    """
+    matched = set()
+    for pid in candidates:
+        name = _process_basename(pid)
+        if not name:
+            return candidates & get_pids_by_name(target_proc_lower)
+        if _matches_executable(name, target_proc_lower):
+            matched.add(pid)
+    return matched
 
 
 def get_pids_by_name(target_proc_lower: str) -> Set[int]:
@@ -76,9 +178,7 @@ def get_pids_by_name(target_proc_lower: str) -> Set[int]:
         entry.dwSize = ctypes.sizeof(_PROCESSENTRY32W)
         if kernel32.Process32FirstW(snap, ctypes.byref(entry)):
             while True:
-                exe_name = entry.szExeFile.lower()
-                exe_stem = exe_name[:-4] if exe_name.endswith(".exe") else exe_name
-                if exe_stem == target_proc_lower or target_proc_lower in exe_stem:
+                if _matches_executable(entry.szExeFile, target_proc_lower):
                     pids.add(int(entry.th32ProcessID))
                 if not kernel32.Process32NextW(snap, ctypes.byref(entry)):
                     break

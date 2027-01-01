@@ -14,11 +14,12 @@ from src.decision.loadout import resolve, sample_jump_delay_ms
 from src.decision.v10 import V10Pipeline, v10_settings
 from src.safety.appearance import AppearanceWatch
 from src.safety.focus_guard import FocusGuard
-from src.safety.lie_detector import LieDetectorGuard, ProfileWarningStrategy
+from src.safety.lie_detector import LieDetectorGuard, ProfileWarningStrategy, WarningScanDelayed
 from src.safety.notifier import announce_appearance, announce_stop
 from src.vision.health import HealthBarReader
+from src.vision.player_identity import identity_ink
 from tools.trial_v09 import is_window_active_front
-from tools.trial_v111 import initial_capture
+from tools.trial_v111 import initial_capture, timed_capture
 
 
 def _finite_number(value):
@@ -46,6 +47,9 @@ def manual_jump_config(profile):
     cooldown = job["combat"]["attack_cooldown_sec"]
     if not _finite_number(repeat_sec) or repeat_sec < cooldown:
         raise ValueError("Invalid repeat_sec")
+    low_repeat = job.get("manual_low_repeat_sec")
+    if low_repeat is not None and (not _finite_number(low_repeat) or low_repeat < cooldown):
+        raise ValueError("Invalid manual_low_repeat_sec")
     bindings = profile["keybindings"]
     low_combo = bindings.get("jump_combo")
     high_cfg = job.get("throw_cone", {}).get("trajectory", {}).get("high_jump")
@@ -58,6 +62,7 @@ def manual_jump_config(profile):
         combos={"normal": dict(low_combo), "high": dict(high_cfg)},
         hold_ms=low_combo["hold_ms"],
         repeat_sec=float(repeat_sec),
+        manual_low_repeat_sec=low_repeat,
     )
 
 
@@ -96,7 +101,8 @@ class HeldTriggers:
         return self.poll_with_status()[0]
 
 
-def poll_triggers(triggers, blocked, wait, fire, interval, clock=monotonic, *, poll_sec=0.008):
+def poll_triggers(triggers, blocked, wait, fire, interval, clock=monotonic, *, poll_sec=0.008,
+                  trigger_due=None):
     """Poll one or more hold-to-repeat triggers serially with a shared cooldown.
 
     - Each trigger must be observed released at least once after startup before firing.
@@ -110,13 +116,16 @@ def poll_triggers(triggers, blocked, wait, fire, interval, clock=monotonic, *, p
     due = float("-inf")
     while not blocked():
         mode = reader()
+        if trigger_due is not None:
+            due = trigger_due(mode)
         if mode is not None and clock() >= due:
             keep_running, attack_at = fire(mode)
-            if attack_at is not None:
+            if attack_at is not None and trigger_due is None:
                 due = attack_at + interval
             if not keep_running:
                 return
-        wait(poll_sec)
+        remaining = due - clock() if trigger_due is not None and mode is not None else 0
+        wait(min(poll_sec, remaining) if remaining > 0 else poll_sec)
 
 
 def poll_trigger(pressed, blocked, wait, fire, interval, clock=monotonic):
@@ -141,6 +150,7 @@ class ManualJumpRunner:
         *,
         clock=monotonic,
         delay_sampler=sample_jump_delay_ms,
+        held_repeats=False,
     ):
         self.keys = keys
         self.cfg = cfg
@@ -150,12 +160,27 @@ class ManualJumpRunner:
         self.delay_sampler = delay_sampler
         self._lock = Lock()
         self._active = False
+        # Only trigger-polling manual sessions opt in. Automatic patrol
+        # overrides continue to use the planner's unmodified repeat budget.
+        self._low_interval = cfg.get("manual_low_repeat_sec") if held_repeats else None
+        self._low_attack_due = None
+        self._planned_delay_ms = None
         self.next_due = float("-inf")
         self.last_outcome = None
 
-    def _record_outcome(self, outcome):
+    def _trigger_due(self, mode):
+        if mode != "normal":
+            self._low_attack_due = self._planned_delay_ms = None
+        if self._low_attack_due is None:
+            return self.next_due
+        if self._planned_delay_ms is None:
+            self._planned_delay_ms = self.delay_sampler(self.cfg["combos"]["normal"])
+        return self._low_attack_due - self._planned_delay_ms / 1000.0
+
+    def trigger_due(self, mode):
+        """Poll on every trigger sample, including releases. Never queue a cast."""
         with self._lock:
-            self.last_outcome = dict(outcome)
+            return self._trigger_due(mode)
 
     def fire(self, mode):
         if mode not in self.cfg["combos"]:
@@ -165,6 +190,7 @@ class ManualJumpRunner:
                 self.last_outcome = {"mode": mode, "status": "busy", "stage": None, "attack_press_time": None}
                 return True, None
             if self.blocked():
+                self._low_attack_due = self._planned_delay_ms = None
                 self.last_outcome = {
                     "mode": mode,
                     "status": "blocked",
@@ -173,25 +199,40 @@ class ManualJumpRunner:
                 }
                 return False, None
             now = self.clock()
-            if now < self.next_due:
+            due = self._trigger_due(mode)
+            if now < due:
                 self.last_outcome = {
                     "mode": mode,
                     "status": "cooldown",
                     "stage": None,
-                    "remaining_sec": float(self.next_due - now),
+                    "remaining_sec": float(due - now),
                     "attack_press_time": None,
                 }
                 return True, None
+            attack_floor, delay_ms = self._low_attack_due, self._planned_delay_ms
+            self._low_attack_due = self._planned_delay_ms = None
             self._active = True
         attack_at = None
         aborted_stage = None
-        delay_ms = None
         timeout_ms = None
         started = self.clock()
         raised = None
+
+        def can_attack():
+            if self.blocked():
+                return False
+            if attack_floor is not None:
+                remaining = attack_floor - self.clock()
+                if remaining > 0:
+                    self.wait(remaining)
+                    return not self.blocked() and self.clock() >= attack_floor
+            return True
+
+        timed_low = self._low_interval is not None and mode == "normal"
         try:
             combo = self.cfg["combos"][mode]
-            delay_ms = self.delay_sampler(combo)
+            if delay_ms is None:
+                delay_ms = self.delay_sampler(combo)
             timeout_ms = combo.get("timeout_ms")
             if timeout_ms is None:
                 timeout_ms = (combo["delay_ms"] + combo.get("delay_jitter_ms", 0)
@@ -205,8 +246,9 @@ class ManualJumpRunner:
                 self.wait,
                 clock=self.clock,
                 before_jump=lambda: not self.blocked(),
-                before_attack=lambda: not self.blocked(),
+                before_attack=can_attack,
                 timeout_ms=timeout_ms,
+                confirm_attack_time=timed_low,
             )
             attack_at = result.attack_press_time
             aborted_stage = result.aborted_stage
@@ -218,6 +260,12 @@ class ManualJumpRunner:
             with self._lock:
                 if attack_at is not None:
                     self.next_due = attack_at + self.cfg["repeat_sec"]
+                    if timed_low:
+                        self._low_attack_due = attack_at + self._low_interval
+                elif timed_low and aborted_stage == "timeout":
+                    # The jump was sent but its attack window expired.
+                    # A held key must not immediately retry that missed jump.
+                    self.next_due = self.clock() + self._low_interval
                 if raised is not None:
                     self.last_outcome = {
                         "mode": mode,
@@ -233,6 +281,8 @@ class ManualJumpRunner:
                         "mode": mode,
                         "status": "fired",
                         "stage": aborted_stage,
+                        "jump_press_time": result.jump_press_time,
+                        "attack_floor": attack_floor,
                         "delay_ms": delay_ms,
                         "timeout_ms": timeout_ms,
                         "elapsed_ms": elapsed_ms,
@@ -249,9 +299,10 @@ class ManualJumpRunner:
                         "attack_press_time": None,
                     }
                 self._active = False
-        if aborted_stage == "clock":
+        if aborted_stage == "clock" or self.blocked():
+            self.trigger_due(None)
             return False, attack_at
-        return (not self.blocked()), attack_at
+        return True, attack_at
 
 
 def run(args):
@@ -303,6 +354,8 @@ def run(args):
     hud = SimpleNamespace(size=profile["vision"]["detection"]["mob_appearance"]["frame_size"],
                           hp_reader=HealthBarReader())
     frame = initial_capture(cap, window, guard, True, limits["warmup"]["max_sec"])
+    identity = identity_ink(frame, profile)
+    suspended = Event()
     done = Event()
     reasons = []
     last = monotonic()
@@ -317,9 +370,13 @@ def run(args):
             return True
         reason = guard()
         now = monotonic()
-        if reason or now >= deadline or now-last > limits["runtime"]["max_gap_sec"]:
-            stop(reason or ("deadline" if now >= deadline else "stalled"))
-        return done.is_set()
+        if reason and reason != "focus":
+            stop(reason)
+        elif now >= deadline:
+            stop("deadline")
+        elif reason or now-last > limits["runtime"]["max_gap_sec"]:
+            suspended.set()
+        return done.is_set() or suspended.is_set()
 
     def wait_interruptible(seconds):
         if seconds <= 0:
@@ -333,7 +390,7 @@ def run(args):
                 return False
             done.wait(min(rem, 0.008))
 
-    runner = ManualJumpRunner(keys, cfg, blocked, wait_interruptible)
+    runner = ManualJumpRunner(keys, cfg, blocked, wait_interruptible, held_repeats=True)
 
     def worker():
         try:
@@ -343,35 +400,86 @@ def run(args):
                     for mode, vks in (("normal", trigger_vks["normal"]), ("high", trigger_vks["high"]))
                 ],
                 blocked, done.wait, runner.fire, cfg["repeat_sec"],
+                trigger_due=runner.trigger_due,
             )
+        except Exception:
+            stop("input_error")
+            raise
         finally:
-            stop("input_stopped")
+            if not suspended.is_set() and not done.is_set():
+                stop("input_stopped")
 
     thread = Thread(target=worker)
+    verifying = False
+    confirmed = None
     try:
         while not done.is_set():
-            at = monotonic()
-            if frame is None or cap.hwnd != window:
-                stop("capture")
+            reason = guard()
+            if reason and reason != "focus" or monotonic() >= deadline:
+                stop(reason if reason and reason != "focus" else "deadline")
                 break
-            if warning.poll(frame)[0] or appearance.poll(frame, at):
+            at, frame = timed_capture(cap) if not reason else (monotonic(), None)
+            gap = limits["runtime"]["max_gap_sec"]
+            if frame is None or cap.hwnd != window or not 0 <= monotonic() - at <= gap:
+                suspended.set()
+                confirmed = None
+                done.wait(.05)
+                continue
+            if suspended.is_set() and not verifying:
+                if thread.ident is not None:
+                    thread.join()
+                keys.release_all()
+                thread = Thread(target=worker)
+                warning.invalidate()
+                verifying = True
+                confirmed = None
+            delayed = False
+            try:
+                alert = warning.poll(frame)[0]
+            except WarningScanDelayed:
+                suspended.set()
+                delayed, alert = True, False
+            if alert or appearance.poll(frame, at):
                 stop("human_required")
                 break
             hp, _ = V10Pipeline.read_vitals(hud, frame)
-            if hp is None or not limits["supply"]["hp_stop_pct"] < hp <= 100:
+            if hp is None or not 0 <= hp <= 100:
+                suspended.set()
+                confirmed = None
+                done.wait(.05)
+                continue
+            if hp <= limits["supply"]["hp_stop_pct"]:
                 stop("health")
                 break
+            if delayed or warning.waiting:
+                confirmed = None
+                done.wait(.05 if delayed else .02)
+                continue
+            if verifying:
+                if not identity or identity_ink(frame, profile) != identity or cap.find_window() != window:
+                    confirmed = None
+                    done.wait(.05)
+                    continue
+                if confirmed is None or not 0 < at - confirmed <= gap:
+                    confirmed = at
+                    done.wait(.02)
+                    continue
+                if guard() or not 0 <= monotonic() - at <= gap:
+                    confirmed = None
+                    continue
+                suspended.clear()
+                verifying = False
             last = at
-            if thread.ident is None:
+            if thread.ident is None and not done.is_set():
                 print(
                     f"手动跳镖已就绪，按 {cfg['triggers']['normal'].upper()} 矮跳、"
                     f"{cfg['triggers']['high'].upper()} 高跳，"
-                    f"冷却 {cfg['repeat_sec']:g}s，原键透传",
+                    f"矮跳连发 {cfg.get('manual_low_repeat_sec') or cfg['repeat_sec']:g}s，"
+                    f"切换冷却 {cfg['repeat_sec']:g}s，原键透传",
                     flush=True,
                 )
                 thread.start()
-            if not done.wait(.01):
-                frame = cap.grab_frame()
+            done.wait(.01)
     except KeyboardInterrupt:
         stop("manual")
     except Exception:

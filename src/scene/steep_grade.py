@@ -326,15 +326,25 @@ def _build_surface_mask(
 
     # Fetch padding above (2px) and below (body_depth) once.
     ext = image[strip_top - 2:strip_bot + cfg.body_depth]
-    ext_f = ext.astype(np.float32)
+    # Absolute differences of two uint8 pixels are exact in uint8. Keep the
+    # padded strip compact and only convert edge candidates to float.
+    pixels = ext if ext.dtype == np.uint8 else ext.astype(np.float32, copy=False)
     n = strip_bot - strip_top
 
-    rim_px = ext_f[2:2 + n]
-    above1 = ext_f[1:1 + n]
-    above2 = ext_f[0:n]
+    rim_px = pixels[2:2 + n]
+    above1 = pixels[1:1 + n]
+    above2 = pixels[0:n]
     delta = cv2.max(cv2.absdiff(rim_px, above1), cv2.absdiff(rim_px, above2))
     edge_ok = cv2.inRange(delta, (0,)*3, (cfg.contrast-1,)*3) == 0
-    rim_ok = _color_match_mask(rim_px, ref_rim, ref_n2, cfg)
+    # The final mask is the intersection of three independent tests. Neither
+    # color test can restore an absent edge. Keep the same full-frame indices.
+    mask = edge_ok.ravel()
+    candidates = np.flatnonzero(mask)
+    if not candidates.size:
+        return strip_top, edge_ok
+    colors = rim_px.reshape(-1, 3)[candidates].astype(np.float32, copy=False)
+    rim_ok = _color_match_mask(colors[:, None, :], ref_rim, ref_n2, cfg).ravel()
+    mask[candidates] = rim_ok
 
     if is_lip_over_dark:
         # Bright textured rim over dark rock body: require dark pixels within body window below edge.
@@ -345,13 +355,16 @@ def _build_surface_mask(
         kernel = np.ones((b_len, 1), dtype=np.uint8)
         min_body_lum = cv2.erode(body_slice, kernel, anchor=(0, 0))[:n]
         body_ok = min_body_lum <= ref_body_min_lum + cfg.body_lum_tol
+        edge_ok &= body_ok
     else:
         # Uniform or low-contrast body: verify material directly below the rim matches ref_body.
         b_off = 2 + min(cfg.surface_rows, max(1, cfg.body_depth - 1))
-        body_px = ext_f[b_off:b_off + n]
-        body_ok = _color_match_mask(body_px, ref_body, ref_body_n2, cfg)
+        candidates = candidates[rim_ok]
+        if candidates.size:
+            body = pixels[b_off:b_off + n].reshape(-1, 3)[candidates].astype(np.float32, copy=False)
+            mask[candidates] = _color_match_mask(body[:, None, :], ref_body, ref_body_n2, cfg).ravel()
 
-    return strip_top, edge_ok & rim_ok & body_ok
+    return strip_top, edge_ok
 
 
 def _trace_side(
@@ -397,7 +410,7 @@ def _trace_side(
         if lo > hi:
             break
 
-        hits = np.flatnonzero(valid_mask[lo:hi + 1, cx])
+        hits = valid_mask[lo:hi + 1, cx].nonzero()[0]
         if hits.size == 0:
             gap += 1
             if gap > cfg.max_gap:

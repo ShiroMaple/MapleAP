@@ -56,6 +56,7 @@ class WindowsCapturer(BaseCapturer):
         self.hwnd: Optional[int] = None
         self._thread: Optional[threading.Thread] = None
         self._sct: Optional[mss.mss] = None
+        self.last_backend: Optional[str] = None
         self._use_print_window: Optional[bool] = None  # Auto-probed: True when PrintWindow works (faster & occlusion-proof)
 
     @staticmethod
@@ -152,7 +153,7 @@ class WindowsCapturer(BaseCapturer):
                 bgra = np.empty((height, width, 4), dtype=np.uint8)
                 if _bitmap_bits(int(bitmap), bgra.nbytes, bgra.ctypes.data) != bgra.nbytes:
                     return None
-            return np.ascontiguousarray(bgra[:, :, :3])
+            return cv2.cvtColor(bgra, cv2.COLOR_BGRA2BGR)
         except Exception as e:
             logger.debug(f"PrintWindow capture error: {e}")
             return None
@@ -163,7 +164,7 @@ class WindowsCapturer(BaseCapturer):
             self._sct = mss.mss()
         try:
             screenshot = self._sct.grab(rect)
-            frame = np.array(screenshot, dtype=np.uint8)
+            frame = np.asarray(screenshot, dtype=np.uint8)
             return cv2.cvtColor(frame, cv2.COLOR_BGRA2BGR)
         except Exception as e:
             logger.error(f"MSS capture failed: {e}")
@@ -171,6 +172,7 @@ class WindowsCapturer(BaseCapturer):
 
     def grab_frame(self) -> Optional[np.ndarray]:
         """Grab a single frame, preferring fast/occlusion-safe PrintWindow when supported."""
+        self.last_backend = None
         if not self.hwnd or not self.window_info:
             return None
 
@@ -183,6 +185,7 @@ class WindowsCapturer(BaseCapturer):
             pw_frame = self._grab_print_window(self.hwnd, w, h)
             if pw_frame is not None and float(pw_frame.std()) > 3.0:
                 self._use_print_window = True
+                self.last_backend = "PrintWindow"
                 logger.info("Capture backend selected: PrintWindow (occlusion-proof, high speed)")
                 return pw_frame
             self._use_print_window = False
@@ -191,8 +194,10 @@ class WindowsCapturer(BaseCapturer):
         if self._use_print_window:
             pw_frame = self._grab_print_window(self.hwnd, w, h)
             if pw_frame is not None:
+                self.last_backend = "PrintWindow"
                 return pw_frame
 
+        self.last_backend = "MSS"
         return self._grab_mss(self.window_info)
 
     def start(self) -> None:

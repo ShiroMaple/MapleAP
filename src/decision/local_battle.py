@@ -232,6 +232,7 @@ class LocalBattle:
         self._tracker = MovingTracker(self._tracker_settings)
         self._seq = 0
         self._last_now = self._last_offset = self._last_camera_view = self._last_direct_at = None
+        self._last_player_x = None
         self._seen_combat = False
         self._meta: dict[int, _TrackMeta] = {}
         self._feedback: list[_Feedback] = []
@@ -606,6 +607,7 @@ class LocalBattle:
                 "id": tid, "species": view["species"], "state": view["state"], "observed": bool(view["observed"]),
                 "age": _rfloat(view["age"], 4), "pos": [_rfloat(x, 2), _rfloat(cy, 2)], "feet": _rfloat(feet, 2),
                 "vel": [_rfloat(vx, 2), _rfloat(vy, 2)], "dx": _rfloat(dx, 2), "dy": _rfloat(dy, 2),
+                "width_px": _rfloat(view["box"][2] - view["box"][0], 2),
                 "strength": _rfloat(view["strength"], 3), "predicted_shots": meta.predicted_shots,
                 "same_band": same_band, "excluded": excluded,
             })
@@ -883,7 +885,7 @@ class LocalBattle:
         elif compensated and (delta[0] or delta[1]):
             self._shift_memory(delta[0], delta[1])
 
-        self._last_now = now_val
+        previous_at, self._last_now = self._last_now, now_val
         if compensated:
             self._last_offset, self._last_camera_view = offset_pair, camera_view
         self._seq += 1
@@ -893,6 +895,14 @@ class LocalBattle:
         inf = self._base_inf(direct_count=len(clean_direct), camera_view=camera_view, camera_delta=delta,
                              camera_compensated=compensated, gap_reset=gap_reset, events=events)
         candidates, pos, facing, platform = self._build_scene(row, image, clean_direct, now_val, delta, inf, invalidations, events)
+        # Same camera compensation and clock as monster velocity. Do not
+        # bridge a missing plate, reacquisition, camera reset or long gap.
+        previous_x, self._last_player_x = self._last_player_x, None
+        if (pos and compensated and not row.get("head_only") and not row.get("camera_rebuilding")
+                and not row.get("local_reacquired")):
+            self._last_player_x = pos[0]
+            if previous_x is not None and previous_at is not None:
+                inf["player_vx"] = _rfloat((pos[0] - previous_x - delta[0]) / (now_val - previous_at), 2)
         inf["invalidations"] = sorted(set(invalidations))
         rec_side = inf["recommended_side"] = self._recommend_side(candidates, facing)
 

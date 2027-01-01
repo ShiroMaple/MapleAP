@@ -876,6 +876,32 @@ def test_map_review_pause_then_recover_or_stop():
     assert pipe.stop_reason == "patrol_bounds_map_mismatch"
 
 
+def test_registered_map_review_never_reuses_coordinates_or_reads_canvas_as_title():
+    reader = _FakeReader([None])
+    reader.is_route_map = True
+    reader.trace = dict(reason="map_mismatch", title_changed_pixels=2)
+    cfg = dict(SETTINGS, map_review=dict(confirm_sec=1., same_title_grace_sec=3.))
+    pb = BoundedPatrol(reader, _sample(), _bounds(), cfg)
+    pipe = _make_pipe()
+    row = _run_frame(pb, pipe, _row("attack", "direct", eligible=True, supply="potion_mp"), None, 1.)
+    assert reader.calls == 1 and pb.review.pending is None
+    assert row["action"] == "pause" and row["reason"] == "map_review"
+    assert row["minimap_terrain"]["title_changed_pixels"] == 2
+    assert not row["eligible"] and not row["supply"] and not pipe.stop_reason
+    reader.trace = dict(reason="ok")
+    reader.set_next(_sample())
+    _run_frame(pb, pipe, _row("right", "explore"), None, 1.6)
+    assert pb.review.start is None and not pipe.stop_reason
+    reader.set_next(None)
+    reader.trace = dict(reason="map_mismatch")
+    _run_frame(pb, pipe, _row("right", "explore"), None, 3.)
+    reader.trace = dict(reason="terrain_ambiguous")
+    row = _run_frame(pb, pipe, _row("attack", "direct"), None, 3.7)
+    assert row["reason"] == "map_review" and not pipe.stop_reason
+    _run_frame(pb, pipe, _row("right", "explore"), None, 4.1)
+    assert pipe.stop_reason == "patrol_bounds_map_mismatch"
+
+
 @pytest.mark.parametrize("readback,limit", [("Tunnel I", 3.), ("Tunnel II", 1.), (None, 1.)])
 def test_title_review_does_not_authorize_or_reuse_old_result(monkeypatch, readback, limit):
     from src.decision.map_review import MapReview

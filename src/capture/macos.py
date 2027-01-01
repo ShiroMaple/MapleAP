@@ -13,7 +13,9 @@ import Quartz
 import ScreenCaptureKit as SCK
 
 from src.capture.base import BaseCapturer
+from src.capture.macos_geometry import normalize_frame
 from src.capture.macos_window import MacWindow, activate_window, find_visible_window, window_by_id
+from src.core import game_view
 from src.core.config import config
 from src.core.context import context
 
@@ -132,6 +134,7 @@ class MacOSCapturer(BaseCapturer):
             self._report("Game-window capture requires macOS 14 or newer")
             return None
 
+        selection = config.get("active_profile")
         window = self._select_window()
         if window is None:
             self._report("No unique visible game window matched the active Profile")
@@ -148,11 +151,24 @@ class MacOSCapturer(BaseCapturer):
                     self._filter, self._screenshot_config, done,
                 ),
             )
-            if self._target_settings() != self._target:
+            if self._target_settings() != self._target or selection != config.get("active_profile"):
                 return None
-            frame = _image_to_bgr(image)
+            raw = _image_to_bgr(image)
+            frame = normalize_frame(raw, config)
+            if frame is not raw:
+                # Never normalize a stale request across a window or client change.
+                if (self._window != window or self.hwnd != window.window_id
+                        or window_by_id(window.window_id) != window
+                        or selection != config.get("active_profile")):
+                    self._filter = self._screenshot_config = None
+                    self._report("Game window changed during capture")
+                    return None
+                self._report(f"Verified HUD geometry {raw.shape[1]}x{raw.shape[0]} "
+                             f"-> {frame.shape[1]}x{frame.shape[0]}")
+            else:
+                self._report(None)
             self.window_info = window.rect()
-            self._report(None)
+            game_view.offer(frame, "ScreenCaptureKit", config)
             return frame
         except Exception as exc:
             self._filter = self._screenshot_config = None

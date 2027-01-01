@@ -9,18 +9,19 @@ from pathlib import Path
 import plistlib
 import re
 import secrets
+import shutil
 import ssl
 import subprocess
 import sys
 import tempfile
 
-if __package__:
-    from ._desktop_package import verify_desktop_data
-else:  # python tools/build_macos_debug.py
-    from _desktop_package import verify_desktop_data
-
-
 ROOT = Path(__file__).resolve().parents[1]
+if not __package__:  # python tools/build_macos_debug.py
+    sys.path.insert(0, str(ROOT))
+
+from tools._desktop_package import verify_desktop_data
+
+
 APP_NAME = "MSAP Debug"
 BUNDLE_ID = "io.github.shiromaple.msap.debug"
 OUTPUT = ROOT / "build/macos/Debug"
@@ -122,13 +123,80 @@ def _verify_identity(bundle: Path, fingerprint: str) -> None:
         raise RuntimeError(f"Unexpected designated requirement at {bundle}")
 
 
+def _pack_files(root: Path) -> set[str]:
+    """Accept only data declared in the release pack, never an entire working tree."""
+    from src.core.asset_pack import verify_pack
+
+    if (root / "manifest.json").is_symlink():
+        raise RuntimeError("Linked asset manifest")
+    try:
+        manifest = verify_pack(root)
+    except (OSError, ValueError) as exc:
+        raise RuntimeError(f"Invalid macOS asset pack: {exc}") from exc
+    for key in manifest["files"]:
+        relative = Path(key)
+        if (relative.as_posix() != key or "\\" in key or ".." in relative.parts
+                or not key.startswith(("library/", "templates/profiles/", "models/"))
+                or (root / key).resolve() != root.resolve() / relative):
+            raise RuntimeError(f"Unexpected asset path: {key}")
+    return {"manifest.json", *manifest["files"]}
+
+
+def embed_assets(bundle: Path, project: Path) -> None:
+    """Stage the read-only pack after PyInstaller and before the app is signed."""
+    target = bundle / "Contents/Resources/assets"
+    source = project / "assets"
+    if (source / "manifest.json").exists():
+        # Build exports already contain a prepared pack, not the raw catalogue.
+        files = _pack_files(source)
+        target.mkdir()
+        for key in sorted(files):
+            dest = target / key
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source / key, dest)
+    else:
+        from tools.build_assets import build_assets
+        build_assets(target, project=project)
+
+
 def verify_bundle(bundle: Path, fingerprint: str) -> None:
     _verify_identity(bundle, fingerprint)
     resources = bundle / "Contents/Resources"
+    assets = resources / "assets"
+    if assets.is_symlink():
+        raise RuntimeError("Linked app asset directory")
+    allowed = _pack_files(assets)
+    for path in assets.rglob("*"):
+        if path.is_symlink() or (not path.is_dir() and path.relative_to(assets).as_posix() not in allowed):
+            raise RuntimeError(f"Unexpected file in signed assets: {path}")
     verify_desktop_data(
-        (path.relative_to(resources).as_posix() for path in resources.rglob("*") if path.is_file()),
+        (path.relative_to(resources).as_posix() for path in resources.rglob("*")
+         if path.is_file() and not path.is_relative_to(assets)),
         ROOT,
     )
+
+
+def verify_isolated_launch(bundle: Path) -> None:
+    """Exercise the signed app alone, with no sibling pack or existing user fallback."""
+    with tempfile.TemporaryDirectory(prefix="msap-isolated-") as temp:
+        root = Path(temp).resolve()
+        app = root / "isolated" / bundle.name
+        app.parent.mkdir()
+        run("/usr/bin/ditto", bundle, app)
+        home = root / "home"
+        home.mkdir()
+        env = dict(os.environ, HOME=str(home), QT_QPA_PLATFORM="offscreen",
+                   MSAP_OFFLINE_DIAGNOSTICS="1", MAPLEAP_TELEMETRY="0")
+        for key in ("MSAP_ASSETS_DIR", "MSAP_MAC_APP_SUPPORT_DIR"):
+            env.pop(key, None)
+        for profile in ("mscw_classic", "mscw_modern", "classic_cn"):
+            result = subprocess.run(
+                [app / "Contents/MacOS" / APP_NAME, "--check-desktop", profile],
+                env=env, cwd=home, timeout=90, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            )
+            if result.returncode:
+                raise RuntimeError(f"Isolated launch failed for {profile}: {result.stdout[-2500:]}")
+            print(f"Isolated desktop passed: {profile}")
 
 
 def ensure_app_is_closed() -> None:
@@ -151,8 +219,10 @@ def build(number: str, fingerprint: str) -> None:
             cwd=ROOT, env={**os.environ, "MSAP_DEBUG_BUILD_NUMBER": number}, check=True,
         )
         candidate = staging / APP.name
+        embed_assets(candidate, ROOT)
         sign_bundle(candidate, fingerprint)
         verify_bundle(candidate, fingerprint)
+        verify_isolated_launch(candidate)
         ensure_app_is_closed()
         previous = staging / "previous"
         if APP.exists():
@@ -184,8 +254,10 @@ def main() -> int:
         if not args.verify_only:
             build(args.build_number, fingerprint)
         verify_bundle(APP, fingerprint)
+        if args.verify_only:
+            verify_isolated_launch(APP)
         print(f"Verified DEBUG bundle: {APP}")
-    except (OSError, RuntimeError, subprocess.CalledProcessError) as error:
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         parser.exit(1, f"DEBUG build failed: {error}\n")
     return 0
 

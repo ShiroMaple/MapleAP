@@ -24,7 +24,6 @@ _EPS = 1e-9
 _POSITIVE_OPTION_KEYS = (
     "frame_interval_sec",
     "attack_interval_sec",
-    "record_interval_sec",
     "min_width_px",
     "editor_timeout_sec",
     "recover_timeout_sec",
@@ -33,6 +32,7 @@ _POSITIVE_OPTION_KEYS = (
     "patrol_inset_px",
 )
 _NON_NEG_OPTION_KEYS = (
+    "record_interval_sec",
     "start_y_tolerance_px",
     "default_tolerance_px",
     "max_tolerance_px",
@@ -220,7 +220,10 @@ class ClassicRoute:
                 right = float(b - surface["edge_inset_px"])
                 if not left <= x <= right:
                     continue
-                proposal = Bounds(left, right, y, self._options["default_tolerance_px"])
+                proposal = Bounds(
+                    left, right, y, self._options["default_tolerance_px"],
+                    height_tolerance=surface.get("height_tolerance_px"),
+                )
                 resolved = resolve_bounds(proposal, self._options)
                 validate_bounds(sample, resolved, self._options)
                 matches.append(resolved)
@@ -265,35 +268,51 @@ class ClassicRoute:
         sig = np.ascontiguousarray(ink.astype(np.float32) * 100.0)
         return sig if _is_valid_signature(sig) else None
 
+    def header_matches(self, frame, reference):
+        """Check a visible native title without manufacturing a player dot."""
+        client = classic_hud._normalize_client_frame(frame, self._profile)
+        if client is None or reference is None:
+            return None
+        cfg = self._profile["vision"]["minimap"]
+        crop = classic_hud._crop(client, classic_hud._detect_minimap_canvas(client, cfg))
+        sig = self._title_signature(client, cfg)
+        if crop is None or sig is None or sig.shape != reference.signature.shape:
+            return None
+        if crop.shape[:2] != reference.crop.shape[:2]:
+            return False
+        diff, iou = _signature_metrics(sig, reference.signature)
+        return bool(diff <= self._header_max_diff + _EPS and iou + _EPS >= self._header_min_iou)
+
     def read(self, frame: Any) -> Optional[MiniSample]:
-        """Extract minimap canvas crop, player dot coordinates in crop space, and title signature."""
+        """Preserve the patrol reader contract. No OCR or stale positions."""
+        return self.inspect(frame)[0]
+
+    def inspect(self, frame: Any) -> tuple[Optional[MiniSample], str]:
+        """Return the first failed precondition without exposing the image or title."""
         client = classic_hud._normalize_client_frame(frame, self._profile)
         if client is None:
-            return None
-        vision = self._profile.get("vision")
-        mm_cfg = vision.get("minimap") if isinstance(vision, Mapping) else None
+            return None, "capture_none" if frame is None else "invalid_frame"
+        mm_cfg = self._profile["vision"].get("minimap")
         if not isinstance(mm_cfg, Mapping):
-            return None
-
+            return None, "canvas_missing"
         canvas_box = classic_hud._detect_minimap_canvas(client, mm_cfg)
-        if canvas_box is None:
-            return None
         canvas_crop = classic_hud._crop(client, canvas_box)
         if canvas_crop is None:
-            return None
-        marker = classic_hud._find_player_marker(client, canvas_box, mm_cfg)
-        if marker is None:
-            return None
+            return None, "canvas_missing"
+        candidates = classic_hud._marker_candidates(canvas_crop, mm_cfg)
+        if not candidates:
+            return None, "marker_missing"
+        if len(candidates) != 1:
+            return None, "marker_ambiguous"
         sig = self._title_signature(client, mm_cfg)
         if sig is None:
-            return None
+            return None, "title_missing"
 
-        px, py = float(marker[0]), float(marker[1])
-        ch, cw = int(canvas_crop.shape[0]), int(canvas_crop.shape[1])
-        if not (0.0 <= px < float(cw) and 0.0 <= py < float(ch)):
-            return None
-        crop_copy = np.ascontiguousarray(canvas_crop.copy())
-        return MiniSample(crop=crop_copy, xy=(px, py), signature=sig)
+        px, py = map(float, candidates[0])
+        ch, cw = canvas_crop.shape[:2]
+        if not (0 <= px < cw and 0 <= py < ch):
+            return None, "marker_missing"
+        return MiniSample(crop=canvas_crop.copy(order="C"), xy=(px, py), signature=sig), "ok"
 
     def vitals(self, frame: Any) -> tuple[Optional[float], Optional[float]]:
         """Read HP/MP percentages using classic_cn HSV bar thresholds without OCR."""

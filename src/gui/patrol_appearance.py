@@ -6,7 +6,7 @@ import json
 import logging
 from pathlib import Path
 
-from src.core.i18n import tr
+from src.core.i18n import i18n, tr
 from src.core.paths import get_runtime_root
 from src.gui.patrol_preferences import _atomic_write_json
 from src.gui.patrol_theme import authority_style, console_style, symbol, theme_for, ui_image
@@ -115,6 +115,17 @@ class AppearanceBar(W.QWidget):
                 group.addAction(action)
                 self.actions[key] = action
         self.menu.addSeparator()
+        self.language_menu = self.menu.addMenu("")
+        self.language_actions = {}
+        group = QtGui.QActionGroup(self.language_menu)
+        group.setExclusive(True)
+        for code, name in i18n.SUPPORTED_LANGUAGES.items():
+            action = self.language_menu.addAction(name)
+            action.setCheckable(True)
+            group.addAction(action)
+            action.triggered.connect(lambda _, locale=code: self.host._language(locale))
+            self.language_actions[code] = action
+        self.menu.addSeparator()
         self.dock_action = self.menu.addAction(text("compact"))
         self.dock_action.setCheckable(True)
         self.dock_action.triggered.connect(self.set_compact)
@@ -179,13 +190,13 @@ class AppearanceBar(W.QWidget):
                             (self.fold, "expand" if self.compact else "compact")):
             button.setToolTip(text(key))
             button.setAccessibleName(text(key))
+        self.language_menu.setTitle(text("ui_language"))
+        self.language_actions[i18n.current_language].setChecked(True)
         self.dock_action.setText(text("compact"))
         self.dock_action.setChecked(self.compact)
         self.button.setText("" if self.compact else text("menu"))
         self.button.setMaximumWidth(45 if self.compact else 16777215)
         self.host.brand.setText("MapleAP")
-        self.host.command_context.setText(self.host.profile_box.currentText() +
-                                           ("" if self.host._cn else "  ·  " + self.host.layout_box.currentText()))
 
     def _apply(self):
         mode, skin = self.state.mode, self.state.skin
@@ -200,15 +211,14 @@ class AppearanceBar(W.QWidget):
         host.setStyleSheet(console_style(t))
         host.panel.run_mode_box.setStyleSheet(authority_style(t))
         host.dashboard.apply_theme(t)
+        if host._map_dialog is not None:
+            host._map_dialog.apply_theme(t)
         if host._manager:
             host._manager.apply_theme(t)
-        if host._cn:
-            decorations = ((host.classic.hp_enabled, "pixel-potion"),)
-        else:
-            host.panel.job_picker.apply_theme(t)
-            decorations = [(host.panel.cb_pet_food, "pixel-pet")]
-            for job in host.panel._job_widgets.values():
-                decorations.extend((cb, "pixel-spark") for cb in job.buff_checks.values())
+        host.panel.job_picker.apply_theme(t)
+        decorations = [(host.panel.cb_pet_food, "pixel-pet")]
+        for job in host.panel._job_widgets.values():
+            decorations.extend((cb, "pixel-spark") for cb in job.buff_checks.values())
         for widget, image in decorations:
             widget.setIcon(QtGui.QIcon(ui_image(image)) if t.pixel else QtGui.QIcon())
             widget.setIconSize(QtCore.QSize(20, 20))
@@ -249,7 +259,6 @@ class AppearanceBar(W.QWidget):
         host.settings_area.setVisible(not enabled)
         host.dashboard.set_compact(enabled)
         host.dashboard.tabs.setCurrentIndex(0 if enabled else self._last_tab)
-        host.command_context.setVisible(not enabled)
         host.set_compact_commands(enabled)
         self.fold.setIcon(symbol("expand" if enabled else "fold", self.theme.accent))
         self.translate()

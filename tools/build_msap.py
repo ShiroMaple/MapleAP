@@ -64,6 +64,7 @@ EXPLICIT_TRIAL_HIDDENIMPORTS = (
     "tools.patrol_bounds_editor",
     "tools.paired_editor",
     "tools.patrol_assist",
+    "tools.manual_review",
     "tools.patrol_macros",
     "tools.patrol_handoff",
     "tools.patrol_journal",
@@ -79,8 +80,65 @@ REQUIRED_MODULES: Tuple[str, ...] = (
     "src.gui.patrol_form",
     "src.gui.patrol_transport",
     "src.gui.patrol_check",
+    "src.gui.map_manager",
+    "src.gui.route_editor",
+    "src.gui.route_channel",
+    "src.decision.route_marks",
+    "src.decision.route_map",
+    "tools.native_routes",
+    "tools.route_channel",
+    "src.core.map_survey",
+    "src.core.map_frames",
+    "src.core.map_store",
+    "src.vision.map_observation",
+    "src.vision.map_mosaic",
+    "src.decision.minimap_scroll",
     "src.gui.player_samples",
     "src.core.player_samples",
+    "src.core.frame_work",
+    "src.core.load_budget",
+    "src.decision.player_evidence",
+    "src.decision.position_fusion",
+    "src.decision.mscw_position",
+    "src.vision.position_observation",
+    "src.decision.platform_search",
+    "src.decision.stationary_pipeline",
+    "src.safety.supply",
+    "src.vision.edge_targets",
+    "src.telemetry.runtime",
+    "src.telemetry.metrics",
+    "src.telemetry.effectiveness",
+    "src.telemetry.model",
+    "src.telemetry.storage",
+    "src.telemetry.startup",
+    "src.telemetry.view",
+    "src.core.game_view",
+    "src.replay.incidents",
+    "src.replay.incidents_archive",
+    "src.replay.run_review",
+    "src.replay.review_source",
+    "src.gui.patrol_review",
+    "src.gui.patrol_evidence",
+    "src.gui.patrol_efficiency",
+    "src.gui.patrol_preview_meter",
+    "src.gui.patrol_efficiency_history",
+    "src.gui.patrol_activity",
+    "src.gui.patrol_verdict",
+    "src.gui.patrol_wallet_dialog",
+    "src.gui.patrol_settlement_dialog",
+    "src.earnings.session",
+    "src.earnings.offline",
+    "src.earnings.reader",
+    "src.earnings.wallet",
+    "src.earnings.report",
+    "src.earnings.activity",
+    "src.replay.verdicts",
+    "src.telemetry.combat_review",
+    "src.core.patrol_performance",
+    "src.core.manual_recording",
+    "src.core.profile_archive",
+    "src.gui.patrol_archive_dialog",
+    "src.gui.patrol_performance_dialog",
     "src.vision.player_samples",
     "src.version",
     "src.capture.windows",
@@ -94,6 +152,17 @@ REQUIRED_MODULES: Tuple[str, ...] = (
 
 # Exclude test/dev tools, duplicate Qt bindings, and unused ML frameworks / heavy Qt6 modules
 MAIN_EXCLUDES: List[str] = [
+    "mcp",
+    "tools.mapleap_mcp",
+    "tools.replay_patrol",
+    # The desktop needs the local recording viewer. Keep the development
+    # planner, journal comparison tools and MCP reader outside the executable.
+    "src.replay.compare",
+    "src.replay.pixels",
+    "src.replay.classic_pixels",
+    "src.replay.records",
+    "src.replay.suite",
+    "src.telemetry.reader",
     "pytest",
     "_pytest",
     "IPython",
@@ -215,11 +284,12 @@ def generate_app_icon(output_path: str = ICON_PATH) -> str:
 
 
 def _collect_src_hiddenimports() -> List[str]:
-    """Enumerate all internal `src.*` submodules cleanly."""
+    """Keep the game worker's publisher separate from development-only readers."""
     mods: List[str] = ["src"]
     src_root = os.path.join(PROJECT_ROOT, "src")
     for _importer, name, _ispkg in pkgutil.walk_packages([src_root], prefix="src."):
-        mods.append(name)
+        if not any(name == part or name.startswith(part + ".") for part in MAIN_EXCLUDES):
+            mods.append(name)
     return sorted(set(mods))
 
 
@@ -354,8 +424,6 @@ def get_required_data_substrings() -> Tuple[str, ...]:
     return (
         "config/config_default.yaml",
         *config_files(Path(PROJECT_ROOT)),
-        "tools/patrol_bounds.html",
-        "tools/paired_editor.html",
         "resources/routines/sample.csv",
         "rapidocr_onnxruntime/config.yaml",
         "rapidocr_onnxruntime/models/",

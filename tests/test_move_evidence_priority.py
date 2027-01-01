@@ -107,7 +107,8 @@ def _make_pair(*, profile=None, floor_strategy="same", clock_fn=None, guard=None
         pb_opts = patrol_setup.settings(profile, floor_strategy)
         assert pb_opts is not None
         reader = _FakeReader(_sample(*start_xy))
-        b = bounds or Bounds(24.0, 131.5, 145.5, 2.0)
+        # This recording uses the original five-pixel floor band.
+        b = bounds or Bounds(24.0, 131.5, 145.5, 2.0, height_tolerance=5.0)
         setup = patrol_setup.PatrolSetup.__new__(patrol_setup.PatrolSetup)
         setup.profile = profile["profile_name"]
         setup.character = profile["loadout"]["character"]["character"]
@@ -115,6 +116,7 @@ def _make_pair(*, profile=None, floor_strategy="same", clock_fn=None, guard=None
         setup.reader = reader
         setup.sample = _sample(*start_xy)
         setup.bounds = b
+        setup.marks = None
         setup._patrol = None
         setup.bind(pipe, np.zeros((796, 1366, 3), np.uint8))
     return pipe, ex, keys, reader, setup

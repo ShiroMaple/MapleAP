@@ -2,6 +2,9 @@
 from copy import deepcopy
 
 
+DEFAULT_SECONDS = 180
+
+
 def battle_settings(profile, defaults, overrides):
     """Share scene measurements, never another job's attack geometry or cadence."""
     if not isinstance(overrides, dict):
@@ -37,6 +40,13 @@ def configure_run(profile, *, predict_attacks=False, one_shot=False, stationary=
 
     result = deepcopy(profile)
     loadout = result["loadout"]
+    if not loadout.get("character", {}).get("poses_ready", True):
+        predict_attacks = one_shot = False
+    mode = loadout.get("combat_mode", "target")
+    if mode not in ("target", "walk", "timed") or (stationary and mode == "timed"):
+        raise ValueError("Invalid combat mode for this patrol")
+    if mode != "target" and (predict_attacks or one_shot):
+        raise ValueError("Prediction requires target search")
     job = loadout["job"]
     loadout.update(predict_attacks=predict_attacks, one_shot=one_shot)
     local = job.get("local_battle")

@@ -9,6 +9,7 @@ class AutoReset(V10Trip):
         self.phase = "observe"
         self.deadline = start + seconds
         self.home = self.candidate = self.start_feet = None
+        self.pose_missing = cfg.get("pose", {}).get("available") is False
         self.count = 0
 
     def _can_consider_switch(self, at):
@@ -45,7 +46,12 @@ class AutoReset(V10Trip):
                 self.start_feet = row["position"][1] - pipe.scene.support.cfg.plate_offset - dy
                 self.phase = "depart"
                 self.count = 0
-            elif level is not None and facing in ("left", "right"):
+            elif level is not None and (
+                    facing in ("left", "right") or (
+                        self.pose_missing and facing is None and not row.get("head_only")
+                        and not row.get("camera_rebuilding") and ref["left"] < ref["x"] < ref["right"])):
+                # Confirm only the current floor. A nameplate plus stable support
+                # carries no authority to enter a rope or target another level.
                 if self._stable(level):
                     self.home, self.phase, self.until = level, "combat", self.deadline
                     self.count = 0

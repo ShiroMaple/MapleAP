@@ -11,6 +11,7 @@ import cv2
 import numpy as np
 import yaml
 
+from src.decision.player_evidence import PlateSample
 from src.decision.v09 import ROOT
 
 Rect = Tuple[int, int, int, int]
@@ -126,6 +127,11 @@ def _match_unique(
     if ih < th or iw < tw or not np.std(template):
         return None, 0.0, False
     scores = cv2.matchTemplate(image, template, cv2.TM_CCOEFF_NORMED)
+    return _unique_peak(scores, min_score, min_margin, suppress_w, suppress_h)
+
+
+def _unique_peak(scores, min_score, min_margin, suppress_w, suppress_h):
+    """Consume a correlation plane and reject competing spatial hypotheses."""
     if not np.all(np.isfinite(scores)):
         scores = np.nan_to_num(scores, nan=-1.0, posinf=-1.0, neginf=-1.0)
     _, score, _, (u, v) = cv2.minMaxLoc(scores)
@@ -148,6 +154,7 @@ class RecoveringPlate:
     def __init__(self, plate, settings: RecoverySettings):
         self.head = None
         self.head_only = False
+        self.observation = None
         self.plate = plate
         self.settings = settings
         # Keep an immutable snapshot so recovery never learns from or alters template.
@@ -194,6 +201,7 @@ class RecoveringPlate:
     @center.setter
     def center(self, value) -> None:
         self.plate.center = value
+        self.observation = None
         self._reset_state()
 
     def __getattr__(self, name: str):
@@ -337,12 +345,23 @@ class RecoveringPlate:
             return None
         return (cx, cy), best
 
+    def _observed(self, kind, result, *, head="unknown"):
+        """Keep the return contract intact. A head score is never a glyph score."""
+        pending = kind in ("full", "partial") and result[0] is None
+        self.observation = PlateSample(
+            kind + "_pending" if pending else kind,
+            None if head in ("hint", "pending") else float(result[1]),
+            self._streak if pending else 0,
+            head,
+        )
+        return result
+
     def locate(self, gray, delta):
         prior_head, self.head_only = self.head_only, False
         pos, score = self.plate.locate(gray, delta)
         if pos is not None:
             self._reset_state()
-            return pos, score
+            return self._observed("full", (pos, score))
 
         dx, dy = int(round(delta[0])), int(round(delta[1]))
         if self._anchor is None:
@@ -357,25 +376,25 @@ class RecoveringPlate:
             if cand is not None and hypot(cand[0] - expected[0], cand[1] - expected[1]) <= self.settings.confirm_step_px:
                 self.plate.center = cand
                 self._anchor = cand
-                return cand, round(float(pscore), 3)
+                return self._observed("partial", (cand, round(float(pscore), 3)))
             self._partial_active = False
             self._reset_candidate()
             if ambiguous:
-                return None, round(float(pscore), 3)
+                return self._observed("ambiguous", (None, round(float(pscore), 3)))
 
         full_cand, fscore, full_ambiguous = self._search_full(gray)
         if full_ambiguous:
             self._reset_candidate()
-            return None, round(float(fscore), 3)
+            return self._observed("ambiguous", (None, round(float(fscore), 3)))
         if full_cand is not None:
-            return self._confirm("full", full_cand, fscore, dx, dy)
+            return self._observed("full", self._confirm("full", full_cand, fscore, dx, dy))
 
         part_cand, pscore, part_ambiguous = self._search_partial(gray, self._anchor)
         if part_ambiguous:
             self._reset_candidate()
-            return None, round(float(pscore), 3)
+            return self._observed("ambiguous", (None, round(float(pscore), 3)))
         if part_cand is not None:
-            return self._confirm("partial", part_cand, pscore, dx, dy)
+            return self._observed("partial", self._confirm("partial", part_cand, pscore, dx, dy))
 
         if self.head is not None:
             hit = self._head_hit(gray)
@@ -393,7 +412,8 @@ class RecoveringPlate:
                         # A short user capture can guide the next glyph
                         # search. It cannot authorize an action, clear the
                         # loss timeout, or substitute for a verified plate.
-                        return None, result[1]
-                return result
+                        result = None, result[1]
+                return self._observed("missing", result, head="hint" if self.head_only else "pending")
         self._reset_candidate()
-        return None, round(float(max(float(score), fscore, pscore)), 3)
+        return self._observed("missing", (None, round(float(max(float(score), fscore, pscore)), 3)),
+                              head="missing" if self.head is not None else "unknown")

@@ -92,14 +92,21 @@ class Camera:
 class Nameplate:
     """Lock a manually indicated glyph patch. Never learn a replacement from a prediction."""
 
-    def __init__(self, gray, center, cfg, glyph_min):
+    def __init__(self, gray, center, cfg, glyph_min, *, calibrated=None):
         self.cfg, self.glyph_min = cfg, glyph_min
         self.center = tuple(map(round, center))
         self.size = cfg.plate_size
-        l, t, r, b = self.box()
-        if l < 0 or t < 0 or r > gray.shape[1] or b > gray.shape[0]:
-            raise ValueError("Nameplate outside recording")
-        self.template = self.glyphs(gray[t:b, l:r])
+        if calibrated is None:
+            l, t, r, b = self.box()
+            if l < 0 or t < 0 or r > gray.shape[1] or b > gray.shape[0]:
+                raise ValueError("Nameplate outside recording")
+            self.template = self.glyphs(gray[t:b, l:r])
+        else:
+            # A stationary session already verified this exact character at startup.
+            # Never learn a clipped name, a pet label or portal pixels at reseed.
+            if calibrated.shape[::-1] != tuple(self.size) or calibrated.dtype != np.uint8:
+                raise ValueError("Nameplate calibration mismatch")
+            self.template = calibrated
         if not np.std(self.template):
             raise ValueError("No nameplate contrast")
 

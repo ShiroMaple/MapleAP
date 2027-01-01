@@ -1,6 +1,6 @@
 """V0.10 runtime: combat supply, warmup, active-species probe, and same-rope floor switch.
 
-Builds on frozen V0.9 modules without modifying any V0.5-V0.9 frozen files.
+Uses the common frame precheck after alarms and before optional target work.
 """
 from __future__ import annotations
 
@@ -13,8 +13,10 @@ import cv2
 import numpy as np
 import yaml
 
+from src.core import frame_work
 from src.decision.rope_trip import Rope, RopeVision, Trip
 from src.decision.v09 import Pose, Executor, Pipeline, ROOT, command
+from src.safety.supply import SupplyGuard, inspect_supply_frame
 from src.vision.health import HealthBarReader
 from src.vision.potion_stock import PotionStockMonitor
 
@@ -166,60 +168,6 @@ class ActiveSpeciesProbe:
             fast_scans=self.fast_scans,
             active_species=sorted(self.seen_at.keys()),
         )
-
-
-class SupplyGuard:
-    """Two-level HP/MP supply logic with cooldowns and confirmed-depletion hard stop."""
-
-    def __init__(self, supply_cfg: dict):
-        self.hp_heal_pct = float(supply_cfg["hp_heal_pct"])
-        self.hp_stop_pct = float(supply_cfg["hp_stop_pct"])
-        self.mp_heal_pct = float(supply_cfg["mp_heal_pct"])
-        self.cooldown_sec = float(supply_cfg["cooldown_sec"])
-        self.stop_on_depleted = bool(supply_cfg["stop_on_depleted"])
-        self.next_hp_at = float("-inf")
-        self.next_mp_at = float("-inf")
-        self.allow_mp_during_hp_cooldown = supply_cfg.get("allow_mp_during_hp_cooldown", False)
-        self.animation = supply_cfg.get("hp_animation")
-        self.last_health = None
-        self.hp_sent = 0
-        self.mp_sent = 0
-
-    def evaluate(self, hp_pct: float | None, mp_pct: float | None, inventory, now: float) -> tuple[str | None, str | None]:
-        if hp_pct is None or not 0 < hp_pct <= 100 or hp_pct <= self.hp_stop_pct:
-            return "health", None
-        # Apply anticipation only to supply timing. The stop uses measured HP.
-        threshold = self.hp_heal_pct
-        if self.animation and self.last_health and threshold:
-            previous, seen = self.last_health
-            if (0 < now-seen <= self.animation["max_gap_sec"]
-                    and previous-hp_pct >= self.animation["min_drop"]):
-                threshold = min(100, threshold+self.animation["anticipate_pct"])
-        self.last_health = hp_pct, now
-        if hp_pct < threshold:
-            if self.stop_on_depleted and inventory is not None and inventory.hp == 0:
-                return "hp_potion_depleted", None
-            if now >= self.next_hp_at:
-                return None, "potion_hp"
-            if not self.allow_mp_during_hp_cooldown:
-                return None, None
-        if mp_pct is not None and 0 <= mp_pct <= 100 and mp_pct < self.mp_heal_pct:
-            if self.stop_on_depleted and inventory is not None and inventory.mp == 0:
-                return "mp_potion_depleted", None
-            if now >= self.next_mp_at:
-                return None, "potion_mp"
-        return None, None
-
-    def mark_sent(self, kind: str, now: float) -> None:
-        if kind == "potion_hp":
-            self.next_hp_at = now + self.cooldown_sec
-            self.hp_sent += 1
-        elif kind == "potion_mp":
-            self.next_mp_at = now + self.cooldown_sec
-            self.mp_sent += 1
-
-    def stats(self) -> dict:
-        return dict(hp_sent=self.hp_sent, mp_sent=self.mp_sent)
 
 
 class V10RopeVision(RopeVision):
@@ -643,6 +591,9 @@ class V10Pipeline(Pipeline):
         self._stock_seq = 0
 
     def read_vitals(self, frame):
+        return frame_work.cached_vitals(self, frame, V10Pipeline._measure_vitals)
+
+    def _measure_vitals(self, frame):
         if frame is None or frame.shape != (*self.size[::-1], 3):
             return None, None
         hp_box, mp_box, _ = self.hp_reader._resolve_boxes_from_config(*self.size)
@@ -662,30 +613,32 @@ class V10Pipeline(Pipeline):
         self.pose.read(frame, self.center)
         self.read_vitals(frame)
 
-    def step(self, frame, captured, clock=monotonic):
-        row = super().step(frame, captured, clock)
-        if self.stop_reason or self.warning.waiting:
-            return row
-        hp_pct, mp_pct = self.read_vitals(frame)
-        self._stock_seq += 1
-        inventory = self.stock_monitor.observe(
-            frame,
-            profile=self.profile,
-            window_id=self.window_id,
-            sequence=self._stock_seq,
-            captured_at=captured,
-            settings=self.potion_stock_cfg,
-            potion_keys=self.potion_keys,
-        )
-        stop_reason, supply_action = self.supply_guard.evaluate(hp_pct, mp_pct, inventory, captured)
-        row["mp"] = mp_pct
-        row["stock"] = (
-            dict(hp=inventory.hp, mp=inventory.mp) if inventory is not None else None
-        )
-        row["supply"] = supply_action
+    def precheck_frame(self, frame, captured):
+        _, stop_reason, readings = inspect_supply_frame(self, frame, captured)
         if stop_reason is not None:
-            row.update(self.stop(stop_reason))
-        return row
+            self.stop(stop_reason)
+        return readings
+
+
+def _supply_key_down(keys, key: str) -> bool:
+    """Use one checked dispatch only on backends that define both entry points.
+
+    A subclass, instance override or proxy may add its own interlock in
+    key_down. Never reach behind it to call the wrapped or inherited sender.
+    Legacy controllers return None on success and propagate failures.
+    """
+    down = keys.key_down
+    cls = type(keys)
+    methods = vars(cls)
+    if ("key_down" in methods and getattr(down, "__func__", None) is methods["key_down"]
+            and cls.__getattribute__ is object.__getattribute__ and not hasattr(cls, "__getattr__")
+            and not any("try_key_down" in vars(base) or "checked_key_down" in vars(base)
+                        for base in cls.__mro__[1:])):
+        if callable(methods.get("try_key_down")):
+            return keys.try_key_down(key) is True
+        if callable(methods.get("checked_key_down")):
+            return keys.checked_key_down(key) is not False
+    return down(key) is not False
 
 
 class V10Executor(Executor):
@@ -699,24 +652,40 @@ class V10Executor(Executor):
         if self.supply_pulse <= 0:
             raise ValueError("Invalid V0.10 supply pulse")
 
-    def supply_tap(self, kind: str, at: float) -> str:
+    def supply_tap(self, kind: str, at: float, *, receipt: dict | None = None) -> str:
         key = self.supply_keys[kind]
         pressed = False
         try:
             with self.lock:
                 if not self.check():
                     return self.reason
+                if self.latest is not None and self.latest is not self.processing:
+                    return "superseded"
                 now = self.clock()
                 if now < at:
                     return self.halt("clock")
                 if now - at > self.cfg.grace:
                     return "supply_discarded"
+                # Planning can finish the next frame before the previous key-down.
+                # Recheck that frame's timestamp under the same lock as mark_sent.
+                if not self.supply_guard.ready(kind, at):
+                    return "supply_cooldown"
                 self.cancel.clear()
                 self.active = kind
-                self.last_press = now
-                self.keys.key_down(key)
+                try:
+                    dispatched = _supply_key_down(self.keys, key)
+                except Exception:
+                    dispatched = False
+                if not dispatched:
+                    return self.halt("input_error")
                 pressed = True
+                self.last_press = now
                 self.supply_guard.mark_sent(kind, now)
+                # A stop during the hold still wins the return value. Record
+                # this press on its own frame before another intent can publish.
+                if receipt is not None:
+                    receipt["supply_pressed"] = kind
+                    receipt["supply_press_time"] = now
             self.cancel.wait(self.supply_pulse)
         finally:
             with self.lock:
@@ -728,11 +697,15 @@ class V10Executor(Executor):
     def apply(self, row, at, hp):
         supply_kind = row.get("supply")
         if supply_kind in ("potion_hp", "potion_mp"):
+            row.pop("supply_pressed", None)
+            row.pop("supply_press_time", None)
             self.processing = row
             self.last_press = None
             if not self.check():
                 return self.reason
-            return self.supply_tap(supply_kind, at)
+            if hp is None or not self.hp_min < hp <= 100:
+                return self.halt("health")
+            return self.supply_tap(supply_kind, at, receipt=row)
         result = super().apply(row, at, hp)
         return result
 

@@ -89,6 +89,12 @@ def _get_ocr_engine() -> Any:
     return _OCR_INSTANCE
 
 
+def prepare_ocr_engine() -> None:
+    """Load the same profile-configured engine without evaluating any frame."""
+    with _OCR_LOCK:
+        _get_ocr_engine()
+
+
 def run_ocr_on_frame(frame: np.ndarray) -> List[OcrTextBox]:
     """Run OCR on a BGR frame and return normalized `OcrTextBox` detections."""
     if frame is None or frame.size == 0:

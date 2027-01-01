@@ -9,7 +9,7 @@ from src.core.game_profiles import calibration_id
 
 from src.core.config import config
 from src.core.paths import get_runtime_root
-from src.decision.loadout import resolve
+from src.decision.loadout import resolve, with_identity_job
 from src.decision.runtime_bindings import BINDING_CLI_FLAGS, apply_runtime_bindings
 
 
@@ -72,7 +72,7 @@ def _strip_flag_pair(args: list[str], key: str) -> list[str]:
 
 @dataclass(frozen=True)
 class Round:
-    """Keep a confirmed loadout immutable while pausing between fresh decision loops."""
+    """Validated snapshot for a single session, replaced atomically on live edits."""
     arguments: tuple[str, ...]
     character: str
     attack: str
@@ -89,6 +89,8 @@ class Round:
     pet_food_key: str = ""
     low_trigger: str = ""
     high_trigger: str = ""
+    hp_key: str = ""
+    mp_key: str = ""
 
     @classmethod
     def from_arguments(cls, profile, arguments):
@@ -116,7 +118,7 @@ class Round:
         jump_macros = "--jump-macros" in arg_list
         if jump_macros and not active:
             raise ValueError("--jump-macros requires --execute")
-        raw = config.profile_data(profile)
+        raw = with_identity_job(config.profile_data(profile), _optional_flag_value(arg_list, "--identity-job"))
         job = _flag_value(arg_list, "--job")
         character = _flag_value(arg_list, "--character")
         attack_key = _flag_value(arg_list, "--attack-key")
@@ -145,6 +147,8 @@ class Round:
             pet_food_key=runtime_bindings.get("pet_food_key", ""),
             low_trigger=runtime_bindings.get("low_trigger", ""),
             high_trigger=runtime_bindings.get("high_trigger", ""),
+            hp_key=runtime_bindings.get("hp_key", ""),
+            mp_key=runtime_bindings.get("mp_key", ""),
         )
 
     def segment(self, seconds, *, resume=False):
@@ -170,6 +174,23 @@ class Round:
         output = Path(get_runtime_root()) / "build" / "v015" / "gui" / self.character / f"{prefix}_{stamp}"
         return [*args, "--scene", "desktop", "--output", str(output)], output
 
+    @property
+    def record_mode(self) -> str:
+        """Decode the recording choice from the validated automatic segment flags."""
+        if "--strike-samples" in self.arguments:
+            return "strikes"
+        if "--no-tail" in self.arguments:
+            return "final_only"
+        return "final_tail" if "--final-only" in self.arguments else "full"
+
+    def manual_segment(self) -> tuple[list[str], Path]:
+        """Allocate a fresh recording identity only at launch, never during a settings diff."""
+        args = self.manual_arguments()
+        record_id = datetime.now().strftime("manual_%Y%m%d_%H%M%S_%f")
+        output = Path(get_runtime_root()) / "build" / "v015" / "gui" / self.character / record_id
+        args.extend(["--record-mode", self.record_mode, "--record-id", record_id])
+        return args, output
+
     def manual_arguments(self) -> list[str]:
         """Build the strict manual-assist allowlist without recording or combat flags."""
         if not (self.profile and self.job and self.character):
@@ -181,6 +202,14 @@ class Round:
             "--character", self.character,
             "--execute" if self.execute else "--read-only",
         ]
+        if "--identity-job" in self.arguments:
+            args.extend(["--identity-job", _flag_value(self.arguments, "--identity-job")])
+        if "--no-hp-stop" in self.arguments:
+            args.append("--no-hp-stop")
+        else:
+            for field in ("--hp-stop-pct", "--hp-stop-action", "--town-key"):
+                if field in self.arguments:
+                    args.extend([field, _flag_value(self.arguments, field)])
         for buff_id in self.disabled_buffs:
             if not isinstance(buff_id, str) or not buff_id.strip() or buff_id.startswith("-"):
                 raise ValueError("Invalid disabled buff ID")
@@ -194,6 +223,26 @@ class Round:
             if value:
                 args.extend([flag, value])
         return args
+
+    def live_settings(self):
+        from src.decision.live_settings import LiveSettings
+        priority = _optional_flag_value(self.arguments, "--stationary-return-priority-px")
+        return LiveSettings(
+            float(_flag_value(self.arguments, "--hp-pct")),
+            float(_flag_value(self.arguments, "--mp-pct")),
+            "--skip-aligned-turn" in self.arguments,
+            "--one-shot" in self.arguments,
+            stationary_return_priority_px=int(priority) if priority is not None else None,
+        )
+
+    def requires_reload(self, other: "Round") -> bool:
+        def fixed_args(plan):
+            args = _strip_flag_pair(list(plan.arguments), "--hp-pct")
+            args = _strip_flag_pair(args, "--mp-pct")
+            if "--stationary-return-priority-px" in other.arguments:
+                args = _strip_flag_pair(args, "--stationary-return-priority-px")
+            return [v for v in args if v not in ("--one-shot", "--skip-aligned-turn")]
+        return fixed_args(self) != fixed_args(other)
 
     def without_edit_bounds(self) -> "Round":
         if "--edit-bounds" not in self.arguments:
@@ -216,7 +265,7 @@ class Round:
         if text:
             if not (self.profile and self.job and self.character):
                 raise ValueError("Missing round identity")
-            raw = config.profile_data(self.profile)
+            raw = with_identity_job(config.profile_data(self.profile), _optional_flag_value(self.arguments, "--identity-job"))
             resolved = resolve(raw, self.job, self.character, execute=self.execute, attack_key=self.trigger)
             resolved = apply_runtime_bindings(
                 resolved,
@@ -224,6 +273,8 @@ class Round:
                 pet_food_key=self.pet_food_key or None,
                 low_trigger=self.low_trigger or None,
                 high_trigger=self.high_trigger or None,
+                hp_key=self.hp_key or None,
+                mp_key=self.mp_key or None,
             )
             ledge_cfg = resolved["loadout"]["job"].get("ledge_move")
             if not isinstance(ledge_cfg, dict) or not ledge_cfg.get("enabled"):
@@ -283,7 +334,8 @@ def decision_kind(row, plan):
         if (stage in ("approach", "recheck", "pick") or action.startswith("loot")
                 or reason.startswith("stationary_loot") and stage != "returning"):
             return "loot"
-        if stage == "returning" or action in ("left", "right") or reason.startswith("return_"):
+        if (stage == "returning" or action in ("left", "right") or reason.startswith("return_")
+                or reason in ("stationary_return", "stationary_return_settling")):
             return "return_home"
         return "stationary"
     if action in ("up", "down", "grab") or reason.startswith("paired_confirm"):

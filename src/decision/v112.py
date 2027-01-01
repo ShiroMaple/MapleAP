@@ -1,10 +1,13 @@
 """Opt-in stability overlay for the frozen scene and execution stack."""
 from math import isfinite
+import os
+from time import perf_counter
 
 import cv2
 import numpy as np
 import yaml
 
+from src.core import frame_work
 from src.decision.v09 import ROOT
 from src.scene.dynamic import DynamicScene
 from src.scene.ground_shift import estimate_ground_shift
@@ -52,7 +55,61 @@ class LostTranslation(Exception):
 class MeasuredCamera(Camera):
     """Same optical flow gates as V0.6, with vote counts and a retained anchor."""
 
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._reference_work = None
+        self._prepare_reference = os.environ.get("MAPLEAP_CAMERA_PREFETCH") != "0"
+
+    @staticmethod
+    def _features(old, valid):
+        start = perf_counter()
+        points = cv2.goodFeaturesToTrack(old, 320, .01, 10, mask=valid)
+        return points, frame_work.elapsed(start)
+
+    @staticmethod
+    def _tracks(old, valid, gray, prepared=None):
+        """Optical flow is always computed with the new image and both masks."""
+        features = None
+        if prepared is not None:
+            try:
+                features = prepared.result()
+            except Exception:
+                # A failed optimization supplies no evidence.
+                pass
+        points, features_ms = features if features is not None else MeasuredCamera._features(old, valid)
+        if points is None or len(points) < 12:
+            return points, None, features_ms, 0.
+        start = perf_counter()
+        moved, found, err = cv2.calcOpticalFlowPyrLK(old, gray, points, None)
+        back, returned, _ = cv2.calcOpticalFlowPyrLK(gray, old, moved, None)
+        return points, (moved, found, err, back, returned), features_ms, frame_work.elapsed(start)
+
+    def _arguments(self, old, valid, gray):
+        pair = getattr(self, "_reference_work", None)
+        if pair is not None and pair[0][0] is old and pair[0][1] is valid:
+            return old, valid, gray, pair[1]
+        return old, valid, gray
+
+    def prepare_pixels(self, frame):
+        # A reset or a different reference cannot consume this prediction.
+        if self.previous is not None:
+            frame_work.prefetch(self._tracks, *self._arguments(*self.previous, frame_work.grayscale(frame)))
+
     def inspect(self, gray, boxes=(), reset=False):
+        # Compute corners for the NEXT observation during current-frame ground
+        # checks. Never retain a failed translation or skip present-frame flow.
+        result = self._inspect(gray, boxes, reset)
+        old = getattr(self, "_reference_work", None)
+        self._reference_work = None
+        if old is not None:
+            old[1].cancel()
+        if getattr(self, "_prepare_reference", False) and self.previous is not None:
+            pending = frame_work.prepare_next(self._features, *self.previous)
+            if pending is not None:
+                self._reference_work = self.previous, pending
+        return result
+
+    def _inspect(self, gray, boxes, reset):
         # Use the frozen camera's mask builder without advancing the trusted
         # reference on failure. Extra masks belong only to this camera.
         previous = self.previous
@@ -120,12 +177,14 @@ class MeasuredCamera(Camera):
 
     def translate(self, old, valid, gray, mask):
         h, w = gray.shape
-        points = cv2.goodFeaturesToTrack(old, 320, .01, 10, mask=valid)
+        args = self._arguments(old, valid, gray)
+        points, tracks, features_ms, flow_ms = frame_work.resolve("tracking_ms", self._tracks, *args)
+        frame_work.note("reference_features_ms" if len(args) == 4 else "features_ms", features_ms)
+        frame_work.note("flow_ms", flow_ms)
         self.metrics["points"] = 0 if points is None else len(points)
-        if points is None or len(points) < 12:
+        if tracks is None:
             raise LostTranslation("features")
-        moved, found, err = cv2.calcOpticalFlowPyrLK(old, gray, points, None)
-        back, returned, _ = cv2.calcOpticalFlowPyrLK(gray, old, moved, None)
+        moved, found, err, back, returned = tracks
         start, end = points[:, 0], moved[:, 0]
         ok = (found[:, 0] & returned[:, 0]).astype(bool) & (err[:, 0] < 25)
         ok &= np.linalg.norm(back[:, 0]-start, axis=1) <= self.cfg.inlier_px

@@ -1,12 +1,15 @@
 """Desktop-only entry gate. A click can focus one verified target, never refocus a running session."""
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 import logging
 import sys
 from time import monotonic, sleep
 
 from src.core.context import context
+from src.core.keys import _conflict_key, profile_capture_keys
+from src.decision.runtime_bindings import profile_hotkeys
 from src.gui.qt_compat import QApplication, Qt, QtCore, QTimer, Signal
 from src.safety.focus_guard import FocusGuard
 from src.vision.player_identity import identify_player
@@ -35,6 +38,54 @@ class Target:
         return is_window_focused(self.window, self.pid)
 
 
+def capture_keys(profile):
+    """Only expose desktop-only physical keys supported by this client and OS."""
+    configured = profile_capture_keys(profile, sys.platform)
+    reserved = set(profile_hotkeys(profile, include_capture=False).values())
+
+    def group(*path):
+        node = profile
+        for field in path:
+            node = node.get(field)
+            if not isinstance(node, Mapping):
+                return {}
+        return node
+
+    # The coordinate recorder belongs to the legacy editor. Otherwise an
+    # existing game binding takes precedence over the new preview default.
+    game_keys = [key for name, key in group("keybindings").items() if name != "record_point"]
+    for keys in (
+        group("classic_controls", "keybindings"), group("classic_supply"),
+        group("keybindings", "timed_buffs", "keys"),
+        group("loadout", "character", "keybindings"), group("loadout", "character", "buff_keys"),
+    ):
+        game_keys.extend(keys.values())
+    for settings in (
+        group("keybindings", "exit_hide"), group("vision", "pet_food"),
+        group("loadout", "character", "exit_hide"), group("loadout", "character", "pet_food"),
+    ):
+        game_keys.append(settings.get("key"))
+    desktop = group("patrol_desktop")
+    if desktop.get("hp_stop_action") == "town":
+        game_keys.append(desktop.get("town_key"))
+    reserved.update(_conflict_key(key) for key in game_keys if isinstance(key, str))
+    return {key: vk for key in configured if key not in reserved and (vk := _capture_vk(key))}
+
+
+def _capture_vk(key):
+    # Virtual keys for polling only. These are independent of injection scan codes.
+    if sys.platform == "win32":
+        return {"f7": 0x76, "pause": 0x13, "f13": 0x7C, "f14": 0x7D, "f15": 0x7E}.get(key, 0)
+    if sys.platform == "darwin":
+        try:
+            from pynput.keyboard import Key
+            code = Key.__members__.get(key)
+            return int(code.value.vk or 0) if code else 0
+        except (ImportError, OSError):
+            return 0
+    return 0
+
+
 class DesktopKeys:
     """Physical key edges only. A held key never repeats or acknowledges a stop."""
 
@@ -45,15 +96,25 @@ class DesktopKeys:
         if not all(self.keys) or len(set(self.keys)) != len(self.keys):
             raise ValueError("Invalid desktop hotkeys")
         self.previous = (False, True)
+        self.set_capture(0)
+
+    def set_capture(self, vk):
+        self.capture_vk = vk if vk not in self.keys else 0
+        self.capture_held = True  # wait for a release after launch or rebinding
 
     def poll(self):
         stop, toggle = (self.guard._is_key_pressed(key) for key in self.keys)
         old_stop, old_toggle = self.previous
         self.previous = stop, toggle
+        capture = bool(self.capture_vk and self.guard._is_key_pressed(self.capture_vk))
+        edge = capture and not self.capture_held
+        self.capture_held = capture
         if stop:
             return "stop" if not old_stop else None
         if toggle and not old_toggle and not old_stop:
             return "toggle"
+        if edge and not (old_stop or toggle or old_toggle):
+            return "capture"
         return None
 
 
@@ -79,7 +140,10 @@ class DesktopEntry(QtCore.QObject):
         self.poller.timeout.connect(self._poll)
         self.keys = None
         self.key_error = ""
-        if not characters and not (patrol_platform.is_windows() and profile.get("classic_patrol", {}).get("enabled")
+        # The CN console can preview on macOS. Its native patrol stays Windows-only.
+        self.preview_only = not characters and not patrol_platform.is_windows()
+        if not characters and not ((patrol_platform.is_windows() or sys.platform == "darwin")
+                                   and profile.get("classic_patrol", {}).get("enabled")
                                    and profile.get("desktop_hotkeys")):
             # Only the emergency stop may interrupt a pending CN focus request.
             stop = (profile.get("classic_controls") or {}).get("hotkeys", {}).get("stop")
@@ -104,14 +168,16 @@ class DesktopEntry(QtCore.QObject):
     def _poll(self):
         if not self.keys:
             owner = self.parent()
-            if (self.timer.isActive() or owner._scan_mode or owner._confirming or owner.transport.busy
+            if (self.timer.isActive() or owner._scan_mode or owner.transport.busy
                     or owner._deferred_args) and self.guard._is_key_pressed(self.stop_vk):
                 self.shortcut.emit("stop")
             return
         action = self.keys.poll()
+        if action == "toggle" and self.preview_only:
+            return
         if action == "stop" and getattr(self.parent(), "_cn", False):
             owner = self.parent()
-            if not (self.timer.isActive() or owner._scan_mode or owner._confirming or owner.transport.busy
+            if not (self.timer.isActive() or owner._scan_mode or owner.transport.busy
                     or owner._deferred_args or owner._monitor):
                 return
         if action:

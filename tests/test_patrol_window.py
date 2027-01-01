@@ -65,6 +65,19 @@ class FakePreview:
         self.running = False
 
 
+def record_startup_prompts(monkeypatch):
+    """Record and decline unexpected dialogs without blocking the Qt event loop."""
+    prompts = []
+
+    def intercept(*args, **kwargs):
+        prompts.append(args)
+        return QMessageBox.StandardButton.No
+
+    for method in ("question", "information", "warning", "critical", "exec"):
+        monkeypatch.setattr(QMessageBox, method, intercept)
+    return prompts
+
+
 def _flag(args: list[str], name: str) -> str:
     return args[args.index(name) + 1]
 
@@ -90,6 +103,7 @@ def env(monkeypatch, tmp_path):
             return datetime(2026, 12, 26, 17, 0, 0) + timedelta(seconds=next(ticks))
 
     monkeypatch.setattr(patrol_state, "datetime", _Clock)
+    monkeypatch.setattr(patrol_window, "PatrolTransport", FakeTransport)
     monkeypatch.setattr(patrol_window, "preview_source",
                         lambda: (_ for _ in ()).throw(AssertionError("must not open real capture")))
     monkeypatch.setattr(patrol_window.QtGui.QDesktopServices, "openUrl",
@@ -110,11 +124,14 @@ def _cleanup(win: PatrolWindow, transport: FakeTransport) -> None:
 def _assert_panel_locked(win: PatrolWindow, *, allow_map: bool = False) -> None:
     assert win.panel._session_locked is True
     assert win.panel._allow_map is allow_map
-    assert win.panel.top_bar.isEnabled() is False
-    assert win.panel.common_bar.isEnabled() is False
+    live = allow_map and win.state in ("running", "manual_waiting", "manual_active", "paused")
+    assert win.panel.top_bar.isEnabled() is live
+    assert win.panel.common_bar.isEnabled() is live
+    assert not win.panel.cb_timer.isEnabled()
+    assert not win.panel.combo_record.isEnabled()
     assert win.panel.run_mode_box.isEnabled() is False
     assert win.panel.job_picker.isEnabled() is False
-    assert win.panel.job_tabs.isEnabled() is False
+    assert win.panel.job_tabs.isEnabled() is live
     assert win.panel.env_tabs.tabBar().isEnabled() is False
     assert win.panel.env_tabs.isEnabled() is allow_map
 
@@ -315,11 +332,9 @@ def test_focus_loss_transitions_to_manual_and_never_restarts_auto(qapp, env):
         assert win.state == "manual_active" and len(transport.starts) == 2
         assert win.dashboard.detail.text() == label("manual_active_read")
         win.takeover.click()
-        assert transport.requests[-1] == "takeover" and win.state == "stopping"
-        assert win._locked is True
+        assert transport.requests[-1] == "global_stop" and win.state == "stopping"
+        assert not win._locked and not win.takeover.isEnabled()
         transport.complete("paused", elapsed=0)
-        assert win.state == "locked" and win.plan is None
-        win.takeover.click()
         assert win.state == "ended" and win.plan is None and win._locked is False
         _assert_panel_unlocked(win)
         assert win.profile_box.isEnabled() is True
@@ -327,7 +342,7 @@ def test_focus_loss_transitions_to_manual_and_never_restarts_auto(qapp, env):
         _cleanup(win, transport)
 
 
-@pytest.mark.parametrize("reason", ["human_required", "appearance_alert"])
+@pytest.mark.parametrize("reason", ["human_required", "appearance_alert", "lie_detector"])
 def test_locked_reasons_require_ack_and_manual_resume(qapp, env, reason):
     win, transport, _ = _make_window(env)
     try:
@@ -339,14 +354,90 @@ def test_locked_reasons_require_ack_and_manual_resume(qapp, env, reason):
         assert win.run.isEnabled() is False and win.manual.isEnabled() is False
         _assert_panel_locked(win, allow_map=False)
         assert win.takeover.isEnabled() is True and win.takeover.text() == label("ack")
+        win._shortcut("stop")
+        win._shortcut("toggle")
         win._run()
-        assert len(transport.starts) == 1
+        assert win._locked and len(transport.starts) == 1 and not transport.requests
         win.takeover.click()
         assert win._locked is False and win.state == "paused" and len(transport.starts) == 1
         win.run.click()
         assert len(transport.starts) == 2
     finally:
         _cleanup(win, transport)
+
+
+@pytest.mark.parametrize("mode", ["auto", "manual"])
+@pytest.mark.parametrize("execute", [False, True])
+def test_modes_start_without_prompt_and_f12_waits_for_worker_exit(qapp, env, monkeypatch, mode, execute):
+    prompts = record_startup_prompts(monkeypatch)
+    win, worker, preview = _make_window(env)
+    try:
+        _select_job(win, "assassin")
+        (win.panel.radio_execute if execute else win.panel.radio_read_only).click()
+        button = win.run if mode == "auto" else win.manual
+        for flag in ("is_running", "is_paused", "lie_detector_active"):
+            monkeypatch.setattr(context, flag, True)
+            button.click()
+            assert not worker.starts and not prompts and win._problem == label("interlock")
+            monkeypatch.setattr(context, flag, False)
+        button.click()
+        assert not prompts and len(worker.starts) == 1
+        args, = worker.starts
+        assert ("--manual-assist" in args) is (mode == "manual")
+        assert ("--execute" in args) is execute and ("--read-only" in args) is not execute
+        assert win.plan.execute is execute and not win.panel.run_mode_box.isEnabled()
+        (win.panel.radio_read_only if execute else win.panel.radio_execute).click()
+        assert win.panel.radio_execute.isChecked() is execute
+        running = (dict(kind="running", start=monotonic()) if mode == "auto"
+                   else dict(kind="manual", focused=True))
+        worker.packet.emit(running)
+        assert win.state == ("running" if mode == "auto" else "manual_active")
+        win._shortcut("stop")
+        assert worker.requests == ["global_stop"] and win.state == "stopping"
+        assert worker.busy and win._global_stopping and not win._locked
+        assert not win.run.isEnabled() and not win.manual.isEnabled() and not win.takeover.isEnabled()
+        worker.packet.emit(running)
+        worker.packet.emit(dict(kind="final", reason="global_stop", elapsed=1.0))
+        win._shortcut("toggle")
+        assert worker.busy and win.state == "stopping" and not win.profile_box.isEnabled()
+        assert len(worker.starts) == 1 and worker.requests == ["global_stop"]
+        assert not win.takeover.isEnabled() and win.takeover.text() != label("ack")
+        worker.busy = False
+        worker.finished.emit(0)
+        worker.packet.emit(running)
+        worker.packet.emit(dict(kind="manual", focused=True))
+        assert win.state == "ended" and win.reason == "global_stop" and win.plan is None
+        assert not win._locked and not win._global_stopping and not preview.running
+        assert win.run.isEnabled() and win.manual.isEnabled() and win.profile_box.isEnabled()
+        assert not win.takeover.isEnabled() and win.takeover.text() != label("ack")
+        _assert_panel_unlocked(win)
+        assert len(worker.starts) == 1
+        button.click()
+        assert len(worker.starts) == 2 and not prompts
+    finally:
+        _cleanup(win, worker)
+
+
+def test_f12_cancels_pending_mode_change_but_cannot_dismiss_a_real_alert(qapp, env):
+    win, worker, _ = _make_window(env)
+    try:
+        win.panel.radio_read_only.click()
+        win.run.click()
+        worker.packet.emit(dict(kind="running", start=monotonic()))
+        win.manual.click()
+        assert win._pending and worker.requests == ["pause"]
+        win._shortcut("stop")
+        assert worker.requests == ["pause", "global_stop"] and win._pending is None
+        worker.packet.emit(dict(kind="human_required"))
+        worker.complete("global_stop")
+        assert win._locked and win.state == "locked" and win.takeover.text() == label("ack")
+        win._shortcut("stop")
+        win._shortcut("toggle")
+        assert win._locked and not win.run.isEnabled() and not win.manual.isEnabled()
+        win.takeover.click()
+        assert not win._locked and win.plan is None and len(worker.starts) == 1
+    finally:
+        _cleanup(win, worker)
 
 
 def test_close_waits_for_finish_and_missing_final_fails(qapp, env):
@@ -379,16 +470,8 @@ def test_close_waits_for_finish_and_missing_final_fails(qapp, env):
 
 
 @pytest.mark.parametrize("job,expected_key", [("magician", None), ("assassin", "4")])
-def test_execute_confirmation_hide_prompt_resume_and_interlock(qapp, env, monkeypatch, job, expected_key):
-    buttons, prompts = QMessageBox.StandardButton, []
-    answers = iter((buttons.No, buttons.Yes, buttons.No, buttons.Yes))
-
-    def _ask(_parent, _title, text, choices, default):
-        assert choices == (buttons.Yes | buttons.No) and default == buttons.No
-        prompts.append(text)
-        return next(answers)
-
-    monkeypatch.setattr(patrol_window.QMessageBox, "question", _ask)
+def test_execute_without_modal_keeps_hide_status_and_interlock(qapp, env, monkeypatch, job, expected_key):
+    prompts = record_startup_prompts(monkeypatch)
     win, transport, _ = _make_window(env)
     try:
         _select_job(win, job)
@@ -400,8 +483,6 @@ def test_execute_confirmation_hide_prompt_resume_and_interlock(qapp, env, monkey
             monkeypatch.setattr(context, flag, False)
 
         win.run.click()
-        assert transport.starts == [] and win.plan is None and win.state == "ready"
-        win.run.click()
         assert len(transport.starts) == 1 and "--execute" in transport.starts[0]
         transport.packet.emit({"kind": "running", "start": monotonic()})
         win._run()
@@ -410,11 +491,7 @@ def test_execute_confirmation_hide_prompt_resume_and_interlock(qapp, env, monkey
             assert win._hide == "check_hide"
 
         win.run.click()
-        assert len(transport.starts) == 1 and win.state == "paused"
-        win.run.click()
-        assert len(transport.starts) == 2 and len(prompts) == 4
-        expected_note = label("confirm_hide", key=expected_key) if expected_key else label("confirm_release")
-        assert all(expected_note in text for text in prompts)
+        assert len(transport.starts) == 2 and not prompts
     finally:
         _cleanup(win, transport)
 
@@ -558,7 +635,7 @@ def test_profile_router_and_transient_launch(qapp, env, monkeypatch):
     monkeypatch.setattr(app.sys, "platform", "darwin")
     assert app.has_patrol_console("mscw_classic") is True
     assert app.has_patrol_console("mscw_modern") is True
-    assert app.has_patrol_console("classic_cn") is False
+    assert app.has_patrol_console("classic_cn") is True
     for name in ("bootstrap_sys_paths", "install_gui_excepthook", "configure_app_logging",
                  "require_windows_admin_or_exit"):
         monkeypatch.setattr(main, name, lambda *args, **kw: None)
@@ -589,18 +666,18 @@ def test_profile_router_and_transient_launch(qapp, env, monkeypatch):
             cur._switch()
             qapp.processEvents()
             w = desktop.window
-            assert isinstance(w, PatrolWindow) and desktop.patrol is False
+            assert isinstance(w, PatrolWindow) and desktop.patrol is True
             assert w.profile == config.get("active_profile") == uncal
             assert w._available is False
             assert w.run.isEnabled() is False and w.manual.isEnabled() is False and w.capture.isEnabled() is True
             assert w.profile_box.isEnabled() is True
-            assert w.dashboard.decision.text() == label("cn_unread")
-            assert w.dashboard.detail.text() == label("cn_unread_detail")
+            assert w.dashboard.decision.text() == label("ready")
+            assert w.dashboard.detail.text() == label("standby")
             assert w.dashboard.note.text() in (label("cn_safe"), label("hud_read"))
             assert w.classic.status.text() and w.classic.isVisible()
             assert w.panel.isVisible() and w.panel.client_controls is w.classic
             assert w.panel.run_mode_box.isVisible() and not w.panel.run_mode_box.isEnabled()
-            assert w.panel.radio_read_only.isChecked() and w.panel.env_tabs.count() == 1
+            assert w.panel.radio_read_only.isChecked() and w.panel.env_tabs.count() == 4
             assert not w.classic.edit.isEnabled() and not w.manual.isEnabled()
 
         # Switching back to calibrated profile restores PatrolWindow controls cleanly.
@@ -652,7 +729,7 @@ def _select_env(win: PatrolWindow, mode: str) -> None:
      lambda: label("annotation_saved_paired", upper="103.5", lower="145", rope="80.5")),
 ])
 def test_annotation_save_preserves_state_and_settings(qapp, env, monkeypatch, mode, payload, want):
-    monkeypatch.setattr(patrol_window.QMessageBox, "question",
+    monkeypatch.setattr(QMessageBox, "question",
                         lambda *a, **kw: (_ for _ in ()).throw(AssertionError("annotation must not confirm execute")))
     win, transport, preview = _make_window(env)
     try:
@@ -732,9 +809,7 @@ def test_annotation_save_preserves_state_and_settings(qapp, env, monkeypatch, mo
         assert "assassin_main" in win.dashboard.history.toPlainText()
         assert preview.started == 1 and preview.stopped == 0 and win._monitor is True
 
-        # Declining a subsequent patrol must leave the saved coordinates visible.
-        monkeypatch.setattr(win, "_confirm", lambda plan, **_kw: False)
-        win.run.click()
+        # Saved coordinates stay visible until a job switch or another start.
         win._sync()
         assert expected in win.dashboard.detail.text()
         assert win.plan is None and len(transport.starts) == 1
@@ -921,3 +996,80 @@ def test_annotation_save_committed_just_before_cancel(qapp, env):
         assert not win.plan and len(transport.starts) == 1
     finally:
         _cleanup(win, transport)
+
+@pytest.mark.parametrize("metric", ["hp", "mp"])
+def test_threshold_drag_and_keys_keep_real_reading_separate(qapp, env, metric):
+    from src.gui.qt_compat import QT_LIB, Qt
+    if QT_LIB == "PyQt6":
+        from PyQt6.QtTest import QTest
+    else:
+        from PySide6.QtTest import QTest
+    win, tx, _ = _make_window(env)
+    try:
+        win.show()
+        qapp.processEvents()
+        win._paint_vitals(81, 45)
+        bar = getattr(win.dashboard, metric)
+        spin = getattr(win.panel, "spin_" + metric)
+        reading = bar.value()
+        key = getattr(win.panel, "hk_" + metric)
+        assert win.dashboard.card.isAncestorOf(bar) and bar.isAncestorOf(spin) and bar.isAncestorOf(key)
+        assert spin.isVisible() and key.isVisible()
+        for pct in (100, 0, 53):
+            spin.setFocus()
+            spin.selectAll()
+            QTest.keyClicks(spin, str(pct))
+            QTest.keyClick(spin, Qt.Key.Key_Return)
+            assert spin.value() == pct and bar.value() == reading
+        point = QtCore.QPoint(round(6 + .7 * (bar.width() - 12)), 24)
+        QTest.mousePress(bar, Qt.MouseButton.LeftButton, pos=QtCore.QPoint(6, 24))
+        QTest.mouseMove(bar, point)
+        QTest.mouseRelease(bar, Qt.MouseButton.LeftButton, pos=point)
+        assert spin.value() == 70 and bar.value() == reading
+        QTest.keyClick(bar, Qt.Key.Key_Left)
+        assert spin.value() == 69 and bar.value() == reading
+        win._locked = True
+        win._sync()
+        QTest.mouseClick(bar, Qt.MouseButton.LeftButton, pos=QtCore.QPoint(6, 24))
+        assert spin.value() == 69
+    finally:
+        _cleanup(win, tx)
+
+
+@pytest.mark.parametrize("switch", [True, False])
+def test_recovery_display_cannot_override_user_action(qapp, env, switch):
+    win, transport, _ = _make_window(env)
+    try:
+        win.panel.radio_read_only.setChecked(True)
+        win.run.click()
+        send = transport.packet.emit
+        send(dict(kind="running", start=monotonic()))
+        send(dict(kind="waiting", reason="focus"))
+        assert win.dashboard.decision.text() == label("recovery_wait")
+        assert label("auto_mode") in win.dashboard.detail.text()
+        assert win._active_mode == "auto" and len(transport.starts) == 1
+        send(dict(kind="resumed", reason="focus"))
+        assert win._recovery_reason is None and win._active_mode == "auto"
+        send(dict(kind="waiting", reason="health_unreadable"))
+        if switch:
+            win.manual.click()
+            assert transport.requests[-1] == "pause"
+        else:
+            win.takeover.click()
+            assert transport.requests[-1] == "global_stop"
+        send(dict(kind="resumed", reason="health_unreadable"))
+        send(dict(kind="waiting", reason="capture"))
+        assert win._recovery_reason is None and win.state == "stopping"
+        transport.complete("paused", elapsed=1.0)
+        qapp.processEvents()
+        assert len(transport.starts) == (2 if switch else 1)
+        if switch:
+            assert win._active_mode == "manual"
+            send(dict(kind="manual", focused=True))
+            send(dict(kind="waiting", reason="capture"))
+            assert label("manual_mode") in win.dashboard.detail.text()
+            win.takeover.click()
+            transport.complete("global_stop", elapsed=0.)
+        assert win.plan is None
+    finally:
+        win.close()

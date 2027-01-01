@@ -159,7 +159,9 @@ def _confirm_ocr(act: ClassicActuator, clk: FakeClock, frame: np.ndarray) -> Non
 def test_classic_config_yaml_contract_and_profile_validation():
     controls = _merged_profile()["classic_controls"]
     assert controls["frame_size"] == [1366, 768]
-    assert controls["keybindings"] == {"left": "left", "right": "right", "attack": "ctrl"}
+    assert controls["keybindings"] == {"left": "left", "right": "right", "attack": "a"}
+    assert controls["health"]["hp_stop_pct"] == 10
+    assert _merged_profile()["classic_supply"] == {"hp_key": "shift", "mp_key": "end"}
     assert controls["hotkeys"] == {"pause": "f9", "terminate": "f10", "stop": "f12"}
     assert controls["lie_detector"]["enabled"] is True
     assert controls["lie_detector"]["ocr_full_screen"] is True
@@ -296,23 +298,25 @@ def test_walk_attack_behavior_no_jump_no_turn_no_rapid_repeat():
         assert act.step(frame, clk(), "right", 90.0, 90.0) == ("right", None)
         assert keys.events == [("down", "left"), ("up", "left"), ("down", "right")]
 
-        # Attack releases right first, sends single short ctrl tap with no jump/turn, enforces cooldown.
+        # Attack releases right first, sends one short attack tap, then enforces cooldown.
         keys.events.clear()
         clk.advance(0.05)
         assert act.step(frame, clk(), "attack", 90.0, 90.0) == ("attack", None)
-        assert keys.events == [("up", "right"), ("down", "ctrl"), ("up", "ctrl")]
+        assert act.last_tap == (clk(), "attack", clk())
+        assert keys.events == [("up", "right"), ("down", "a"), ("up", "a")]
         assert keys.held == set()
 
         # Immediate repeat blocked by cooldown.
         keys.events.clear()
         clk.advance(0.10)
         assert act.step(frame, clk(), "attack", 90.0, 90.0) == ("attack_cooldown", None)
+        assert act.last_tap is None
         assert keys.events == []
 
         # After cooldown elapses, another single tap fires.
         clk.advance(0.25)
         assert act.step(frame, clk(), "attack", 90.0, 90.0) == ("attack", None)
-        assert keys.events == [("down", "ctrl"), ("up", "ctrl")]
+        assert keys.events == [("down", "a"), ("up", "a")]
 
         # Unsupported jump action immediately stops and releases.
         clk.advance(0.05)
@@ -446,7 +450,7 @@ def test_hotkeys_observer_context_health_and_stale_frame_stops():
         act4.close()
 
     # 5. Low HP / missing HP / stale frame / wrong frame size
-    for hp, expected_reason in [(20.0, "health"), (None, "health"), (float("nan"), "health")]:
+    for hp, expected_reason in [(10.0, "health"), (None, "health"), (float("nan"), "health")]:
         act5, _, clk5, keys5 = _make_actuator(execute=True)
         assert keys5 is not None
         try:
@@ -748,7 +752,7 @@ def test_original_profile_hotkey_and_attack_fallback_respected():
         _confirm_ocr(act, clk, frame)
         clk.advance(0.05)
         assert act.step(frame, clk(), "attack", 90.0, 90.0) == ("attack", None)
-        assert ("down", "ctrl") in keys.events and ("up", "ctrl") in keys.events
+        assert ("down", "a") in keys.events and ("up", "a") in keys.events
 
         hk["f8"] = True
         assert _wait_until(lambda: act.stop_reason == "global_stop" and not keys.held, timeout=0.5)
@@ -773,3 +777,29 @@ def test_profile_ocr_and_frame_isolation_no_buffer_aliasing():
         assert int(seen[0].max()) == 0
     finally:
         act.close()
+
+
+def test_desktop_focus_loss_waits_for_new_checks_without_replaying_walk():
+    observer = FakeObserver()
+    observer.recover_transient = True
+    front = [True]
+    act, obs, clk, keys = _make_actuator(observer=observer, front_probe=lambda *_: front[0])
+    frame = _frame()
+    with act:
+        _confirm_ocr(act, clk, frame)
+        assert act.step(frame, clk.advance(.02), "left", 90., 80.) == ("left", None)
+        front[0] = False
+        assert _wait_until(lambda: act.waiting == "focus")
+        assert not keys.held and not act.stop_reason
+        front[0] = True
+        assert act.step(frame, clk.advance(.02), "right", 90., 80.) == ("waiting", None)
+        assert act.step(frame, clk.advance(.02), "wait", 90., 80., resume=True) == ("wait_ocr", None)
+        assert _wait_until(lambda: act.warning_confirmed)
+        for confirmed in [True, False, True]:
+            assert act.step(frame, clk.advance(.02), "wait", 90., 80., resume=confirmed) == ("waiting", None)
+        assert act.step(frame, clk.advance(.02), "wait", 90., 80., resume=True) == ("resumed", None)
+        assert not act.waiting and not keys.held
+        assert sum(event[0] == "down" for event in keys.events) == 1
+        assert act.step(frame, clk.advance(.02), "wait", None, 80.) == ("waiting", None)
+        assert act.step(frame, clk.advance(.02), "wait", 0., 80., resume=True) == ("stop", "health")
+        assert not keys.held

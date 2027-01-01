@@ -3,11 +3,12 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 import math
 from typing import Any
 
 from src.decision.throw_cone import ThrowCone
+from src.decision.adaptive_throw import ThrowSelection
 
 STRATEGY_DIRECT = "direct"
 STRATEGY_THROW = "throw"
@@ -317,6 +318,7 @@ class DirectStrategy(AttackStrategy):
     """Direct rectangular attack strategy (no jump-basic/jump-throw, close-throw, apex, or occlusion)."""
 
     name = STRATEGY_DIRECT
+    supports_stationary = True
 
     def validate(self, loadout: Mapping[str, Any], job: Mapping[str, Any]) -> None:
         if job.get("throw_cone") is not None:
@@ -391,6 +393,9 @@ class ThrowStrategy(AttackStrategy):
     def configure(self, pipe: Any, job: Mapping[str, Any], profile: Mapping[str, Any] | None = None) -> None:
         cone = job["throw_cone"]
         pipe.cfg["trajectory"] = cone.get("trajectory")
+        selection = ThrowSelection.from_job(job, profile)
+        if selection is not None:
+            pipe.cfg["adaptive_throw"] = asdict(selection)
         pipe.vertical_padding = cone["search_padding_px"]
 
     def bind_policy(

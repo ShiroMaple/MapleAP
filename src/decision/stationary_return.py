@@ -1,4 +1,4 @@
-"""Optional short-range same-layer knockback return check for Assassin stationary mode."""
+"""Optional short-range same-layer knockback return check for stationary mode."""
 from __future__ import annotations
 
 from collections import deque
@@ -6,9 +6,9 @@ from collections.abc import Mapping
 import math
 from typing import Any
 
-import cv2
 import numpy as np
 
+from src.core import frame_work
 from src.decision import knockback
 from src.decision.home_return import home_return_settings
 from src.decision.v09 import settings as v09_settings
@@ -76,7 +76,8 @@ class StationaryReturn:
     The initial anchor and its camera reference frame never rebase.
     """
 
-    def __init__(self, profile: Mapping[str, Any], *, persistent: bool = False) -> None:
+    def __init__(self, profile: Mapping[str, Any], *, persistent: bool = False,
+                 priority_px: int | None = None) -> None:
         if not isinstance(profile, Mapping):
             raise ValueError("StationaryReturn requires a resolved profile mapping")
         loadout = profile.get("loadout")
@@ -195,7 +196,10 @@ class StationaryReturn:
         }
         self.camera = Camera(self.motion, studio_copy)
         self.camera.ignore.extend(list(r) for r in stability["camera_exclusions"])
-        from src.decision.stationary import StationaryForeground
+        from src.decision.stationary import StationaryForeground, return_priority_limits
+        self._priority_limits = return_priority_limits(job, priority_px) if self.persistent else None
+        self.priority_px = self._priority_limits[2] if self.persistent else None
+        self._priority_since: float | None = None
         self.foreground = StationaryForeground(profile)
         from src.decision.stationary_anchor import StationaryAnchor
         self.anchor = StationaryAnchor(profile)
@@ -211,6 +215,7 @@ class StationaryReturn:
 
         self._last_at: float | None = None
         self._stable_count = 0
+        self._last_world_dx: float | None = None
         self._hp_samples: deque[tuple[float, float]] = deque()
         self._hit_at: float | None = None
 
@@ -225,6 +230,22 @@ class StationaryReturn:
         self._occluded_since: float | None = None
         self._best_abs_dx: float | None = None
         self._progress_at: float | None = None
+
+    def inherit_origin(self, prior) -> None:
+        """Keep the immutable home, never an in-flight return or a loot trip."""
+        self.priority_px = prior.priority_px
+        if prior.origin is not None:
+            self._origin = prior.origin
+            self._origin_feet = prior._origin_feet
+            self._anchor_previous = prior._anchor_previous
+            self.anchor = prior.anchor
+
+    def set_priority_px(self, value: int) -> None:
+        """A live edit never changes the anchor, travel limits or attempt budget."""
+        limits = self._priority_limits
+        if not limits or type(value) is not int or not limits[0] <= value <= limits[1]:
+            raise ValueError("Invalid stationary return priority")
+        self.priority_px = value
 
     @property
     def origin(self) -> tuple[int, int] | None:
@@ -251,6 +272,7 @@ class StationaryReturn:
         return self.loot_max_dx_px if self._anchor_mode else self.max_dx_px
 
     def _clear_attempt_tracking(self) -> None:
+        self._priority_since = None
         self._occluded_since = None
         self._best_abs_dx = None
         self._progress_at = None
@@ -309,6 +331,8 @@ class StationaryReturn:
     ) -> str | None:
         row["return_status"] = status
         row["return_origin"] = self._origin
+        if self.persistent:
+            row["return_priority_px"] = self.priority_px
         if self._anchor_mode or dx is not None or span is not None:
             row["return_attempts"] = self._attempts
             if dx is not None:
@@ -373,6 +397,7 @@ class StationaryReturn:
 
     def _reset_tracking(self, at: float) -> None:
         self._stable_count = 0
+        self._last_world_dx = None
         self.player_motion.step(at, None, (0, 0))
         if self._origin is None:
             self._cand_previous = None
@@ -437,11 +462,30 @@ class StationaryReturn:
         now: float,
     ) -> str | None:
         assert self._origin is not None
-        result = self.anchor.check(frame, pos, self._origin, view, delta)
+        options = {}
+        scrolling = getattr(self.anchor, "terrain", None) is not None
+        if scrolling:
+            options["camera_frames"] = self._anchor_previous, self.camera.previous
+        result = self.anchor.check(frame, pos, self._origin, view, delta, **options)
+        if trace := getattr(self.anchor, "terrain_trace", None):
+            row["minimap_terrain"] = dict(trace)
+        # Keep measurements on rejected frames too. Only an OK result authorizes movement.
+        row["return_observation"] = {
+            "screen_dx": int(pos[0] - self._origin[0]),
+            "screen_dy": int(pos[1] - self._origin[1]),
+            "view": view, "camera_delta": [int(v) for v in delta],
+            "motion": motion_state, "stable_frames": self._stable_count,
+        }
+        if ground := getattr(self.anchor, "ground_trace", None):
+            row["return_observation"]["ground_match"] = dict(ground)
         if not isinstance(result, (tuple, list)) or len(result) != 3:
             return self._handle_non_ok(row, "anchor_invalid", now, hp_val, hard=False)
         status, raw_dx, raw_span = result
+        row["return_observation"]["anchor_dx"] = _finite_real(raw_dx)
         if status != "ok":
+            if scrolling:
+                self._stable_count = 0
+                self._last_world_dx = None
             reject = status if isinstance(status, str) and status else "anchor_rejected"
             return self._handle_non_ok(
                 row, reject, now, hp_val, hard=reject in _HARD_HAZARD_STATUSES
@@ -449,6 +493,18 @@ class StationaryReturn:
         dx = _finite_real(raw_dx)
         if dx is None:
             return self._handle_non_ok(row, "anchor_invalid_dx", now, hp_val, hard=False)
+        if scrolling:
+            # The camera can follow a knockback while the nameplate remains
+            # stationary on screen. Require a settled world offset before starting.
+            if self._last_world_dx is not None:
+                step = dx - self._last_world_dx
+                row["return_observation"]["world_step_px"] = step
+                if not self._active and abs(step) > self.motion.inlier_px:
+                    self._stable_count = 0
+            elif not self._active:
+                self._stable_count = min(self._stable_count, 1)
+            self._last_world_dx = dx
+            row["return_observation"]["stable_frames"] = self._stable_count
         span = _valid_span(raw_span)
 
         if abs(dx) <= self.arrival_px:
@@ -471,9 +527,10 @@ class StationaryReturn:
         if abs(dx) > self._effective_max_dx_px:
             return self._handle_non_ok(row, "too_far", now, hp_val, hard=True, dx=dx, span=span)
 
-        if row.get("supply"):
+        if row.get("supply") or row.get("hungry"):
             self._occluded_since = None
-            return self._done(row, "supply_active", dx=dx, span=span)
+            status = "supply_active" if row.get("supply") else "feed_active"
+            return self._done(row, status, dx=dx, span=span)
 
         if span is None:
             return self._handle_non_ok(row, "no_support", now, hp_val, hard=False, dx=dx)
@@ -489,8 +546,18 @@ class StationaryReturn:
 
         self._occluded_since = None
 
+        # Finish a started trip to the arrival band. A new target on the way
+        # back must not oscillate ownership at the outer priority boundary.
+        combat = row.get("action") == "attack" and row.get("eligible") is True
+        if self.persistent and not self._active and not self._loot_handover:
+            if abs(dx) <= self.priority_px and combat:
+                self._priority_since = None
+                return self._done(row, "attack_priority", dx=dx, span=span)
+
         if self._active:
             if motion_state == "abrupt":
+                if self.persistent and combat:
+                    row["return_hold_attack"] = True
                 return self._done(row, "settling", dx=dx, span=span)
             abs_dx = abs(dx)
             if self._best_abs_dx is None or self._progress_at is None:
@@ -513,6 +580,13 @@ class StationaryReturn:
             return self._done(row, "cooldown", dx=dx, span=span)
 
         if motion_state == "abrupt" or self._stable_count < self.settle_confirm_frames:
+            # Give a verified, out-of-band return a brief chance to settle
+            # instead of restarting a jump on every landing. Never walk early.
+            if self.persistent and abs(dx) > self.priority_px and combat:
+                if self._priority_since is None:
+                    self._priority_since = now
+                if now - self._priority_since < self.occlusion_grace_sec:
+                    row["return_hold_attack"] = True
             return self._done(row, "settling", dx=dx, span=span)
 
         self._active = True
@@ -557,7 +631,7 @@ class StationaryReturn:
         self,
         frame: np.ndarray,
         gray: np.ndarray,
-        row: Mapping[str, Any],
+        row: dict[str, Any],
         pos: tuple[int, int],
         feet_y: int,
         motion_state: str,
@@ -566,12 +640,14 @@ class StationaryReturn:
     ) -> str:
         px, py = pos
         if not (self.support.span(frame, px, feet_y) or self.foreground.span(frame, px, feet_y)):
+            row["return_cause"] = "no_support"
             self._cand_previous = None
             self._cand_pos = None
             self._origin_frames = 0
             return "initializing"
         boxes = self._boxes(row, pos)
         if self._cand_previous is None or self._cand_pos is None:
+            row["return_cause"] = "first_sample"
             self._set_candidate(gray, boxes, pos)
             return "initializing"
         view, delta = self._compare_anchor(self._cand_previous, gray, boxes)
@@ -583,10 +659,12 @@ class StationaryReturn:
             or abs(px - self._cand_pos[0]) > self.arrival_px
             or abs(feet_y - cand_feet) > self.layer_tol_px
         ):
+            row["return_cause"] = "camera_unstable" if view != "stable" or any(delta) else "player_unstable"
             self._set_candidate(gray, boxes, pos)
             return "initializing"
         self._origin_frames += 1
         if self._origin_frames < self.origin_confirm_frames:
+            row["return_cause"] = "confirming"
             return "initializing"
         self._origin = pos
         self._origin_feet = feet_y
@@ -600,6 +678,17 @@ class StationaryReturn:
         self.anchor.lock(frame, pos)
         self._at_origin = True
         return "at_origin"
+
+    def observe_startup(self, frame: np.ndarray, row: dict[str, Any], at: float) -> None:
+        """Measure the starting point before a first hit or jump can displace it."""
+        if self._origin is not None or not self.persistent:
+            return
+        # Before the origin exists, step can only collect/lock it. No direction,
+        # loot or combat request can be emitted during the warning interlock.
+        self.step(frame, row, None, at)
+        if self._origin is not None:
+            self._reset_tracking(at)
+            self._last_at = None
 
     def step(self, frame: np.ndarray | None, row: dict[str, Any], hp: float | None, at: float) -> str | None:
         now = _finite_real(at)
@@ -658,7 +747,7 @@ class StationaryReturn:
             if self._origin is not None and self._anchor_mode:
                 return self._handle_non_ok(row, "hanging", now, hp_val, hard=True)
             return self._done(row, "hanging")
-        if facing not in ("left", "right"):
+        if facing not in ("left", "right") and not (facing is None and row.get("pose_missing")):
             self._reset_tracking(now)
             if self._origin is not None and self._anchor_mode:
                 return self._handle_non_ok(row, "face_unconfirmed", now, hp_val, hard=False)
@@ -666,7 +755,7 @@ class StationaryReturn:
 
         px, py = pos
         feet_y = py - self.plate_offset
-        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        gray = frame_work.grayscale(frame)
         motion = self.player_motion.step(now, pos, (0, 0))
         motion_state = motion["state"]
 

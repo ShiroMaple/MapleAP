@@ -113,11 +113,13 @@ def _write_temp_profile(monkeypatch, tmp_path: Path, mutate=None) -> Path:
 
 def test_patrol_selection_tail_contract_and_defaults():
     names = tuple(f.name for f in fields(PatrolSelection))
-    assert names[-4:] == BINDING_FIELDS == (
+    assert names[-6:] == BINDING_FIELDS == (
         "attack_binding",
         "pet_food_key",
         "low_trigger",
         "high_trigger",
+        "hp_key",
+        "mp_key",
     )
     sel = _sel()
     assert (sel.attack_binding, sel.pet_food_key, sel.low_trigger, sel.high_trigger) == ("", "", "", "")
@@ -135,6 +137,10 @@ def test_patrol_selection_tail_contract_and_defaults():
     ("page_down", "page down"),
     ("ESC", "escape"),
     ("escape", "escape"),
+    ("=", "="),
+    ("Equal", "="),
+    ("equals", "="),
+    ("＝", "="),
     ("-", "-"),
     (",", ","),
     (";", ";"),
@@ -340,6 +346,24 @@ def test_conflicts_with_reserved_slots_rejected(field, bad_key):
     assert resolved == res_snap
 
 
+def test_potion_bindings_detached_and_validated_for_both_workers():
+    base = loadout.resolve(_raw_profile(), "assassin", "assassin_main", execute=True, attack_key="jump+a")
+    original = deepcopy(base)
+    updated = apply_runtime_bindings(base, hp_key="g", mp_key="h")
+    assert base == original
+    for keys in (updated["keybindings"], updated["loadout"]["character"]["keybindings"]):
+        assert (keys["potion_hp"], keys["potion_mp"]) == ("g", "h")
+    for key in ("f12", "f8", "left", "a", "v", "4", "1", "end"):
+        with pytest.raises(ValueError):
+            apply_runtime_bindings(base, hp_key=key)
+    with pytest.raises(ValueError):
+        apply_runtime_bindings(base, hp_key="g", mp_key="g")
+    args = build_arguments(load_profile_spec("mscw_classic"), _sel(hp_key="g", mp_key="h"))
+    plan = Round.prepare("mscw_classic", args)
+    for argv in (plan.manual_arguments(), plan.segment(plan.duration)[0]):
+        assert _flag_value(argv, "--hp-key") == "g" and _flag_value(argv, "--mp-key") == "h"
+
+
 def test_pairwise_conflicts_disabled_buff_reservation_and_valid_swaps():
     resolved = loadout.resolve(_raw_profile(), "assassin", "assassin_main", execute=True, attack_key="jump+a")
     # Pairwise conflicts among overridden slots.
@@ -369,6 +393,13 @@ def test_pairwise_conflicts_disabled_buff_reservation_and_valid_swaps():
     # Original resolved profile stays untouched.
     assert resolved["keybindings"]["attack"] == "a"
     assert resolved["keybindings"]["pet_food"] == "5"
+
+
+@pytest.mark.parametrize("field", BINDING_FIELDS)
+def test_capture_is_reserved_for_all_runtime_slots(field):
+    resolved = loadout.resolve(_raw_profile(), "assassin", "assassin_main", attack_key="jump+a")
+    with pytest.raises(ValueError, match="desktop_capture_keys"):
+        apply_runtime_bindings(resolved, **{field: "F7"})
 
 
 def test_profile_first_desktop_and_focus_hotkeys_and_aliases(tmp_path, monkeypatch):
@@ -761,6 +792,7 @@ def test_trial_v111_rejects_custom_bindings_when_not_integrated():
         profile="mscw_classic",
         stationary=False,
         stationary_return=False,
+        stationary_return_priority_px=None,
         stationary_loot=False,
         unlimited=False,
         attack_binding="f",

@@ -2,8 +2,7 @@
 from dataclasses import asdict, dataclass
 import json
 
-import cv2
-
+from src.core import frame_work
 from src.core.config import config
 from src.scene.aggregate import DensitySettings, Platform, aggregate
 from src.scene.motion import Camera, MotionSettings, Nameplate, PlayerMotion
@@ -110,7 +109,7 @@ class DynamicScene:
         self.registered = True
 
     def step(self, image, frame):
-        gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+        gray = frame_work.grayscale(image)
         at = frame["captured"]
         first = self.last is None
         gap = not first and at-self.last > self.tracker.max_gap_sec
@@ -119,16 +118,16 @@ class DynamicScene:
             self.seed.validate(gray.shape[::-1])
             self.plate = Nameplate(gray, self.seed.plate, self.cfg, self.glyph_min)
         boxes = [obj["box"] for s in frame["streams"].values() for obj in s["direct"]]
-        view, delta, confidence = self.camera.inspect(gray, boxes, reset=gap)
+        view, delta, confidence = frame_work.timed("camera_ms", self.camera.inspect, gray, boxes, reset=gap)
         reset = first or gap or view == "uncertain"
         if not first and reset:
             self.registered = False
             self.offset = (0, 0)
         self.offset = tuple(a+b for a,b in zip(self.offset, delta))
-        position, score = self.plate.locate(gray, delta) if self.registered else (None, 0.)
+        position, score = frame_work.timed("plate_ms", self.plate.locate, gray, delta) if self.registered else (None, 0.)
         player = self.player.step(at, position, self.offset)
         player.update(screen=position, score=score, box=self.plate.box() if position else None)
-        ref = self.support.update(image, player, self.offset) if self.support else None
+        ref = frame_work.timed("support_ms", self.support.update, image, player, self.offset) if self.support else None
         if position and self.seed.floor:
             left, right, feet = self.seed.floor
             x, y = player["world"]

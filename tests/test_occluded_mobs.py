@@ -100,6 +100,24 @@ def test_config_validation_and_baseline_isolation(env):
         validate_occluded_config({"enabled": True, "species": ["fire_boar"], "overrides": {"fire_boar": {"nope": 1}}})
 
 
+def test_flat_background_cannot_spend_the_verification_budget(env, monkeypatch):
+    probe = env["cand_probe"]
+    original = cv2.matchTemplate
+    verifications = []
+
+    def with_residue(image, template, method, *args, **kwargs):
+        result = original(image, template, method, *args, **kwargs)
+        if method == cv2.TM_CCORR:
+            result[0, 0] = 1.
+        return result
+
+    monkeypatch.setattr(cv2, "matchTemplate", with_residue)
+    monkeypatch.setattr(probe.occluded_matcher, "_verify_pose", lambda *a: verifications.append(a))
+    blank = np.full((200, 260, 3), 130, np.uint8)
+    assert probe.match_occluded(blank, poses=env["fb_poses"]) == []
+    assert not verifications
+
+
 def test_fast_path_preserved_and_occluded_stays_weak_only(env):
     probe = env["cand_probe"]
     fb_poses = env["fb_poses"]

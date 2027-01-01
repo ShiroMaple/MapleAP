@@ -1,5 +1,5 @@
 """Bind an optional user-drawn minimap interval before the input thread exists."""
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from math import ceil, isfinite
 
 
@@ -48,6 +48,18 @@ def route_settings(profile, strategy, *, stationary=False):
     """Use identical map calibration when editing and when starting a patrol."""
     paired = strategy == "paired"
     options = None if stationary else settings(profile, "same" if paired else strategy)
+    if options and strategy == "same":
+        minimap = profile["vision"].get("minimap", {})
+        if "terrain_retry_sec" in minimap:
+            options["terrain_retry_sec"] = minimap["terrain_retry_sec"]
+        scroll = minimap.get("horizontal_scroll")
+        if scroll is not None:
+            options["horizontal_scroll"] = scroll
+    if (options and strategy == "same" and profile.get("game_version") == "mscw"
+            and profile.get("profile_name") == "mscw_classic"
+            and profile.get("keyboard_layout") == "classic"
+            and isinstance(profile.get("patrol_suggestion"), dict)):
+        options["editor_suggestion"] = profile["patrol_suggestion"]
     if paired:
         if not options or "paired_knot_score" not in options:
             raise ValueError("双层巡航需要已校准的职业配置，不能与驻点模式共用")
@@ -59,13 +71,18 @@ class PatrolSetup:
     def __init__(self, profile, character, options):
         from src.decision.patrol_bounds import MinimapReader
         self.profile, self.character = profile, character
-        self.options = options
+        # Never include editor-only pixels in the runtime authorization or
+        # saved calibration. The editor must still explicitly submit a range.
+        self.options = dict(options)
+        self.suggestion = self.options.pop("editor_suggestion", None)
         self.reader = MinimapReader(profile)
         self.edited = False
         self._patrol = None
+        self.terrain = self.marks = None
 
     def select(self, image, *, redraw=False, check_only=False, cancelled=None, on_edit=None):
         from src.decision.patrol_bounds import load_bounds, resolve_bounds, validate_bounds
+        from src.decision.minimap_scroll import TerrainReference
         if cancelled is not None:
             try:
                 reason = cancelled()
@@ -76,16 +93,37 @@ class PatrolSetup:
         self.sample = self.reader.read(image)
         if self.sample is None:
             raise ValueError("无法确认小地图或角色黄点，请展开小地图后重试，未发送按键")
+        from tools.native_routes import lookup
+        from tools.route_channel import current_channel
+        self.marks = lookup(self.profile, self.character, self.reader, self.sample, self.options, "same")
+        if self.marks:
+            self.reader = self.marks.map
+            self.sample = self.reader.sample
+            self.terrain = None
+        else:
+            self.terrain = TerrainReference.capture(self.sample, self.options.get("horizontal_scroll"))
+        if self.terrain and self.terrain.align(self.sample)["shift_x"] != 0:
+            raise ValueError("小地图地形不够清晰，无法核对巡航范围，请待画面稳定后重试。")
         args = self.profile, self.character, self.sample, self.options
-        bounds = None if redraw else load_bounds(*args)
+        bounds = None if redraw else (self.marks.load() if self.marks else load_bounds(*args))
         if bounds is None:
+            if self.terrain and not redraw:
+                message = "该地图小地图会横向滚动，原范围缺少可核对的地形参考或已移出画面，请重新标注。"
+                if check_only:
+                    raise ValueError(message)
+                print(message, flush=True)
             if check_only:
                 raise ValueError("该平台没有唯一匹配的巡航范围，正式启动时将打开标注页")
-            from tools.patrol_bounds_editor import edit_bounds
             if on_edit is not None:
                 on_edit()
-            print("请在浏览器设置平台边界、巡航边界和高度容差，保存前不发送游戏按键。", flush=True)
-            bounds = edit_bounds(*args) if cancelled is None else edit_bounds(*args, cancelled=cancelled)
+            if current_channel() is not None:
+                from tools.native_routes import SinglePlan
+                bounds = SinglePlan(*args, self.marks, self.suggestion).edit(cancelled)
+            else:
+                from tools.patrol_bounds_editor import edit_bounds
+                if self.suggestion:
+                    args = (*args[:3], dict(self.options, editor_suggestion=self.suggestion))
+                bounds = edit_bounds(*args) if cancelled is None else edit_bounds(*args, cancelled=cancelled)
             self.edited = True
         if "patrol_inset_px" in self.options:
             bounds = resolve_bounds(bounds, self.options)
@@ -97,8 +135,15 @@ class PatrolSetup:
               f"{bounds.patrol_right if bounds.patrol_right is not None else bounds.right:g}  "
               f"高度 {bounds.y:g} ± {bounds.height_tolerance if bounds.height_tolerance is not None else self.options['same_layer_y_px']:g}  "
               f"水平越界容差 {bounds.tolerance:g} 小地图像素", flush=True)
-        return dict(profile=self.profile, character=self.character, bounds=asdict(bounds),
-                    options=self.options, size=list(self.sample.crop.shape[:2]))
+        metadata = dict(profile=self.profile, character=self.character, bounds=asdict(bounds),
+                        options=self.options, size=list(self.sample.crop.shape[:2]))
+        if self.marks:
+            metadata["route_map"] = self.marks.metadata()
+        if self.terrain is not None:
+            # A recording (especially a short tail) can start in a different
+            # viewport. Retain the feature plane, never the whole capture.
+            metadata["terrain"] = self.terrain.pack(self.sample)
+        return metadata
 
     def load_reference(self, directory):
         """Sample one recent matching run before warmup. Old logs cannot grant input."""
@@ -108,6 +153,8 @@ class PatrolSetup:
         from itertools import islice
         from tools.patrol_journal import DEFAULT_BATCH_SIZE, iter_trial_rows
         self.reference = []
+        if self.marks or self.terrain is not None:
+            return None  # Historical points are from an unknown viewport.
         b = self.bounds
         for folder in sorted(directory.glob("record_*"), reverse=True)[:6]:
             log = folder / "trial.json"
@@ -148,13 +195,23 @@ class PatrolSetup:
 
     def bind(self, pipeline, first_image):
         from src.decision.bounded_patrol import BoundedPatrol
+        from src.decision.minimap_scroll import TerrainReference
+        if self.marks:
+            self.marks.check_current()
         current = self.reader.read(first_image)
+        registered = getattr(self.reader, "is_route_map", False) is True
+        self.terrain = None if registered else TerrainReference.capture(self.sample, self.options.get("horizontal_scroll"))
+        if self.terrain is not None and current is not None:
+            trace = self.terrain.align(current)
+            if trace["corrected_x"] is None:
+                raise ValueError("启动复核失败，无法确认小地图横向偏移，请确认地形清晰后重试。")
+            current = replace(current, xy=(trace["corrected_x"], current.xy[1]))
         b = self.bounds
         if (current is None or not self.reader.same_map(self.sample, current)
                 or abs(current.xy[1] - b.y) > (b.height_tolerance if b.height_tolerance is not None else self.options["start_y_tolerance_px"])
                 or not b.left <= current.xy[0] <= b.right):
             raise ValueError("启动复核失败，请确认地图、起始平台及黄点位置，未发送按键")
-        bp = BoundedPatrol(self.reader, current, b, self.options)
+        bp = BoundedPatrol(self.reader, current, b, self.options, terrain=self.terrain)
         if bp.endpoint:
             bp.memory.seed(getattr(self, "reference", ()))
         self._patrol = bp
@@ -177,4 +234,5 @@ class PatrolSetup:
              b.patrol_right if b.patrol_right is not None else b.right, b.y, b.tolerance),
             self.options["turn_margin_px"],
             b.height_tolerance if b.height_tolerance is not None else self.options["same_layer_y_px"],
+            terrain=self.terrain,
         ).allows(side)

@@ -21,7 +21,7 @@ _PROFILE_LAYOUTS: dict[str, tuple[str, str]] = {
     "mscw": ("mscw", "classic"),
     "mscw_classic": ("mscw", "classic"),
     "mscw_modern": ("mscw", "modern"),
-    "classic_cn": ("classic_cn", "default"),
+    "classic_cn": ("classic_cn", "classic"),
 }
 
 
@@ -133,14 +133,14 @@ def _sanitize_char_prefs(raw: Any) -> dict[str, Any]:
     if not isinstance(raw, Mapping):
         return {}
     out: dict[str, Any] = {}
-    for key in ("hp_pct", "mp_pct", "pet_food_enabled"):
+    for key in ("hp_pct", "mp_pct", "hp_stop_pct", "hp_stop_enabled", "hp_stop_action", "town_key", "pet_food_enabled"):
         if key in raw:
             out[key] = raw[key]
     if isinstance(raw.get("buffs"), Mapping):
         out["buffs"] = dict(raw["buffs"])
     if isinstance(raw.get("stationary"), Mapping):
         st = raw["stationary"]
-        out["stationary"] = {k: st[k] for k in ("loot", "return") if k in st}
+        out["stationary"] = {k: st[k] for k in ("loot", "return", "return_priority_px") if k in st}
     if isinstance(raw.get("same"), Mapping) and "platform_atlas" in raw["same"]:
         out["same"] = {"platform_atlas": raw["same"]["platform_atlas"]}
     return out
@@ -149,7 +149,7 @@ def _sanitize_char_prefs(raw: Any) -> dict[str, Any]:
 def _sanitize_layout(raw: Any) -> dict[str, Any]:
     if not isinstance(raw, Mapping):
         return {}
-    allowed = ("logical_key", "attack_binding", "low_trigger", "high_trigger", "pet_food_key", "attack_reach")
+    allowed = ("logical_key", "attack_binding", "low_trigger", "high_trigger", "pet_food_key", "hp_key", "mp_key", "attack_reach")
     return {k: raw[k] for k in allowed if k in raw}
 
 
@@ -212,10 +212,16 @@ class PatrolPreferences:
             return False
         if getattr(self.panel, "_syncing", False):
             return False
-        if getattr(self.panel, "_session_locked", False):
+        if getattr(self.panel, "_controls_locked", False):
             return False
         spec = getattr(self.panel, "_spec", None)
         return bool(spec is not None and not spec.error and spec.jobs)
+
+    def detach_after_import(self) -> None:
+        """Retire this window's stale snapshot after an external archive import."""
+        self._timer.stop()
+        self._applying = True
+        self._clear_dirty()
 
     def _schedule_flush(self) -> None:
         self._timer.start(self._debounce_ms)
@@ -271,6 +277,13 @@ class PatrolPreferences:
 
     def _bind_signals(self) -> None:
         p = self.panel
+        def potion_key_changed(*_):
+            if job := p._active_job():
+                self._mark_job_layout(job.job)
+
+        p.hk_hp.hotkey_changed.connect(potion_key_changed)
+        p.hk_mp.hotkey_changed.connect(potion_key_changed)
+        p.health_pause.changed.connect(self._mark_active_job)
         p.spin_hp.valueChanged.connect(self._mark_active_job)
         p.spin_mp.valueChanged.connect(self._mark_active_job)
         p.cb_timer.toggled.connect(self._mark_common)
@@ -310,6 +323,8 @@ class PatrolPreferences:
                 st_w.cb_loot.toggled.connect(self._mark_active_job)
             if st_w.cb_return is not None:
                 st_w.cb_return.toggled.connect(self._mark_active_job)
+            if st_w.spin_return_priority is not None:
+                st_w.spin_return_priority.valueChanged.connect(self._mark_active_job)
         p.atlas_changed.connect(self._mark_active_job)
 
     def _clear_dirty(self) -> None:
@@ -365,6 +380,27 @@ class PatrolPreferences:
             logger.warning("PatrolPreferences restore warning: %s", msg)
         self._clear_dirty()
         return True
+
+    def change_layout(self, layout):
+        self._layout_override = layout
+        self.restore()
+
+    def import_classic_legacy(self, controls):
+        """Migrate pre-shared CN choices once without replacing existing common values."""
+        store, _, valid = _load_store(self._path)
+        if (not valid and self._path.exists()) or self.client in store["clients"] or self.client != "classic_cn":
+            return
+        self._applying = True
+        try:
+            if not controls.load_preferences(keep_common=bool(store["common"])):
+                return
+            snapshot = self.panel.export_preferences()
+            jobs = set(snapshot["jobs"])
+            self._merge_and_write(snapshot, client=self.client, chosen_layout=self.layout,
+                                  write_common=not store["common"], write_client=True,
+                                  write_jobs=jobs, write_job_layouts=jobs)
+        finally:
+            self._applying = False
 
     def _merge_and_write(
         self,

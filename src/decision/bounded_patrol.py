@@ -6,13 +6,15 @@ while leaving central combat and jump-throws untouched.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import logging
 from math import isfinite
 from typing import Any, Optional
 
 from src.decision.ledge_move import LEDGE_HOP_REASONS, LEDGE_MOVE_REASONS
 from src.decision.map_review import MapReview
+from src.decision.minimap_scroll import TerrainReference, rejected
+from src.decision.player_evidence import PlayerEvidence
 from src.decision.v09 import command
 
 logger = logging.getLogger("MSAP.Decision.BoundedPatrol")
@@ -25,7 +27,7 @@ _POSITIVE_SETTINGS = (
     "pixels_per_minimap_px",
 )
 _NON_NEG_SETTINGS = ("turn_margin_px",)
-_OPTIONAL_POSITIVE = ("min_width_px", "editor_timeout_sec")
+_OPTIONAL_POSITIVE = ("min_width_px", "editor_timeout_sec", "terrain_retry_sec")
 _OPTIONAL_NON_NEG = ("start_y_tolerance_px", "default_tolerance_px", "max_tolerance_px", "jump_rise_px")
 
 _CLEARED_MOVE_KEYS = ("step_side", "probe_room", "edge_turn", "drop_x")
@@ -188,12 +190,14 @@ def _deadline_expired(pipe: Any, captured: float) -> bool:
     return deadline is not None and _is_finite_number(deadline) and captured >= float(deadline)
 
 
-def _has_credible_footing(pipe: Any, row: dict, side: str) -> bool:
+def _has_credible_footing(pipe: Any, row: dict, side: str, *, confirmed_return=False) -> bool:
     if side not in _SIDES:
         return False
     if row.get("position") is None or row.get("head_only") or row.get("camera_rebuilding"):
         return False
-    if row.get("facing") not in _SIDES:
+    # Returning toward a measured interior needs a direction of travel, not
+    # the character's facing. A back-facing (rope) reading still vetoes it.
+    if row.get("facing") not in _SIDES and not (confirmed_return and row.get("facing") is None):
         return False
     if getattr(pipe, "rebuilding", False):
         return False
@@ -334,6 +338,7 @@ class MinimapEvidence:
     allowed: tuple[str, ...] = ()
     inward: Optional[str] = None
     off_layer: bool = False
+    terrain: Optional[dict] = None
 
     def allows(self, side: Any) -> bool:
         return side in _SIDES and side in self.allowed
@@ -348,6 +353,7 @@ class MinimapEvidence:
 
     def to_log(self) -> dict[str, Any]:
         return {
+            **({"minimap_terrain": self.terrain} if self.terrain is not None else {}),
             "status": self.status,
             "evidence": self.evidence,
             "reason": self.reason,
@@ -364,10 +370,20 @@ def classify_minimap_sample(
     bounds_tuple: tuple[float, float, float, float],
     turn_margin: float,
     same_layer_y: float,
+    *,
+    terrain: Optional[TerrainReference] = None,
 ) -> MinimapEvidence:
     """Read and classify the minimap once without mutating any patrol or lease state."""
     sample = reader.read(frame)
+    registered = getattr(reader, "is_route_map", False) is True
+    if registered and sample is None:
+        trace = dict(reader.trace)
+        status = "map_mismatch" if trace["reason"] == "map_mismatch" else "terrain_uncertain"
+        return MinimapEvidence(status, "hard_veto", trace["reason"], terrain=trace)
     if sample is None:
+        if terrain is not None:
+            return MinimapEvidence("terrain_uncertain", "hard_veto", "minimap_lost",
+                                   terrain=rejected("minimap_lost"))
         return MinimapEvidence(status="lost", evidence="missing", reason="minimap_lost")
     raw_xy = getattr(sample, "xy", None)
     try:
@@ -380,9 +396,19 @@ def classify_minimap_sample(
             evidence="hard_veto",
             reason="map_mismatch",
             xy=xy,
+            terrain=rejected("map_mismatch", sample) if terrain is not None else None,
         )
     if xy is None:
+        if terrain is not None:
+            return MinimapEvidence("terrain_uncertain", "hard_veto", "minimap_lost",
+                                   terrain=rejected("minimap_lost"))
         return MinimapEvidence(status="lost", evidence="missing", reason="minimap_lost")
+    trace = dict(reader.trace) if registered else None
+    if terrain is not None:
+        trace = terrain.align(sample)
+        if trace["corrected_x"] is None:
+            return MinimapEvidence("terrain_uncertain", "hard_veto", trace["reason"], terrain=trace)
+        xy = (trace["corrected_x"], xy[1])
 
     left, right, y, tol = bounds_tuple
     mx, my = xy
@@ -396,8 +422,10 @@ def classify_minimap_sample(
             allowed=(),
             inward=inward,
             off_layer=True,
+            terrain=trace,
         )
-    return _horizontal_evidence(xy, bounds_tuple, turn_margin)
+    result = _horizontal_evidence(xy, bounds_tuple, turn_margin)
+    return replace(result, terrain=trace) if trace is not None else result
 
 
 def _horizontal_evidence(xy, bounds, margin) -> MinimapEvidence:
@@ -690,6 +718,14 @@ class MinimapRecovery:
             self._halted_reason = "recovery_timeout"
             return self._pause_row(row, "minimap_recovery_stopped", "stopped", "hard_veto", "timeout", "recovery_timeout", captured)
 
+        # A long step can put the real glyphs outside the local search box.
+        # Let the original multi-frame verifier finish before nudging the
+        # player. This veto cannot extend the loss, stuck or input deadline.
+        evidence = getattr(pipe, "_player_evidence", None)
+        if isinstance(evidence, PlayerEvidence) and evidence.pending(scene, captured):
+            return self._pause_row(row, "position_recovery", "blocked", "direct", "nameplate",
+                                   "plate_pending", captured)
+
         self._pulse_count += 1
         row.update(command(self._side, "minimap_recovery", self._side), travel=True, valid_until=valid_until)
         _clear_combat_and_move_flags(row)
@@ -714,6 +750,8 @@ class _FrameState:
     last_reason: Optional[str] = None
     recovery_done: bool = False
     recovery_info: Optional[dict[str, Any]] = None
+    confirmed: bool = False
+    return_side: Optional[str] = None
 
     def payload(self, bounds: tuple[float, float, float, float], reason: Optional[str] = None) -> dict[str, Any]:
         left, right, y, tol = bounds
@@ -729,6 +767,8 @@ class _FrameState:
         }
         if self.nameplate:
             data["source"] = "nameplate"
+        if self.return_side:
+            data["return_side"] = self.return_side
         if self.lost_sec is not None:
             data["lost_sec"] = self.lost_sec
         if self.recover_sec is not None:
@@ -741,11 +781,15 @@ class _FrameState:
 class BoundedPatrol:
     """Enforce user-drawn minimap patrol bounds on each PriorityPlatform frame."""
 
-    def __init__(self, reader: Any, sample: Any, bounds: Any, settings: dict) -> None:
+    def __init__(self, reader: Any, sample: Any, bounds: Any, settings: dict, *, terrain=None) -> None:
         self.reader = reader
         self.sample = sample
         self.bounds = bounds
         self.settings = _validate_settings(settings)
+        registered = getattr(reader, "is_route_map", False) is True
+        self.terrain = None if registered else terrain or TerrainReference.capture(sample, settings.get("horizontal_scroll"))
+        self.require_footing = registered or self.terrain is not None
+        self.registered = registered
         self.review = MapReview(settings["map_review"]) if settings.get("map_review") else None
         self.platform_left, self.platform_right, self.y, self.tolerance = _validate_bounds(bounds)
         self.turn_margin = self.settings["turn_margin_px"]
@@ -789,6 +833,7 @@ class BoundedPatrol:
         self._plate_anchor = None
         self.recover_since: Optional[float] = None
         self._prepared: Optional[_FrameState] = None
+        self._return_side = None
         mr_cfg = self.settings.get("minimap_recovery")
         self.recovery: Optional[MinimapRecovery] = (
             MinimapRecovery(self._bounds_tuple, self.turn_margin, mr_cfg) if mr_cfg else None
@@ -814,6 +859,7 @@ class BoundedPatrol:
             self._bounds_tuple,
             self.turn_margin,
             self.same_layer_y,
+            terrain=self.terrain,
         )
 
     def in_attack_jump(self, pipe, captured, y):
@@ -916,7 +962,59 @@ class BoundedPatrol:
             )
 
         evidence = self.assess_minimap(frame)
+        if evidence.terrain is not None:
+            row["minimap_terrain"] = evidence.terrain
         status, xy = evidence.status, evidence.xy
+        tracker = getattr(pipe, "position_fusion", None)
+        fix = tracker.bounded(pipe, frame, captured, row, self, evidence) if tracker else None
+        if fix and fix.state == "conflict" and status not in ("map_mismatch", "terrain_uncertain"):
+            self._plate_anchor = None
+            if status != "lost":
+                return _FrameState(captured, None, "terrain_uncertain", (), "position_recovery")
+        # An occluded title can alternate with a lost terrain fix. Neither
+        # authorizes a key or restarts an in-progress map change deadline.
+        if self.registered and self.review and self.review.start is not None and status == "terrain_uncertain":
+            status = "map_mismatch"
+        if status == "terrain_uncertain":
+            self._plate_anchor = None
+            if (fix and fix.state == "screen" and evidence.reason == "minimap_lost"
+                    and self.recover_since is None and not self._last_off_layer):
+                self.lost_since = self._unlocated_since = None
+                return _FrameState(captured, None, "occluded", (), "marker_hidden", nameplate=True,
+                                   hold_attack_ok=self._last_in_bounds and fix.source != "plate_hud")
+            if self.lost_since is None:
+                self.lost_since = captured
+            elapsed = captured - self.lost_since
+            # Only a fresh dot under the same native title can buy more time.
+            # No position, lease or attack is carried over during this wait.
+            timeout = self.lost_timeout
+            recovering = self.recover_since is not None
+            shared_retry = False
+            if (self.registered and not recovering and self._last_in_bounds
+                    and evidence.reason == "low_confidence"
+                    and evidence.terrain.get("raw_xy") is not None):
+                timeout = max(timeout, self.settings.get("terrain_retry_sec", timeout))
+                # The final pipeline checks tracker.fix.expired too. Share one
+                # deadline without making a weak or projected point actionable.
+                if fix and fix.state == "conflict":
+                    self.lost_since = tracker.terrain_retry(captured, self.lost_since, timeout)
+                    elapsed = captured - self.lost_since
+                    shared_retry = True
+            deadline = self.lost_since + timeout
+            gate = "patrol_bounds"
+            if (not shared_retry and fix and not fix.located and tracker.since is not None
+                    and tracker.since + tracker.timeout < deadline):
+                deadline, gate = tracker.since + tracker.timeout, "position_fusion"
+            if recovering and self.recover_since + self.recover_timeout < deadline:
+                deadline, gate = self.recover_since + self.recover_timeout, "bounds_recovery"
+            row["minimap_terrain"].update(timeout_sec=timeout, deadline=deadline,
+                                          retry_remaining_sec=max(0., deadline - captured), deadline_source=gate)
+            recover_sec = max(0., captured - self.recover_since) if recovering else None
+            stop = "patrol_bounds_lost" if elapsed >= timeout else None
+            if recovering and recover_sec >= self.recover_timeout:
+                stop = "patrol_bounds_off_layer" if self._last_off_layer else "patrol_bounds_timeout"
+            return _FrameState(captured, None, status, (), stop or status, lost_sec=elapsed,
+                               recover_sec=recover_sec, stop_reason=stop)
         same = getattr(pipe, "floor_strategy", None) == "same"
         pos = row.get("position")
         plate = (same and not row.get("head_only") and isinstance(pos, (tuple, list))
@@ -930,7 +1028,9 @@ class BoundedPatrol:
             self._plate_anchor = None
         if self.review and (status == "map_mismatch" or
                             (self.review.start is not None and status == "lost" and header is not True)):
-            current = self.reader.read(frame) if self.review.start is None else None
+            # The frozen canvas has no title bar. Only an exact new native
+            # title AND a new terrain fix may end a registered map review.
+            current = self.reader.read(frame) if not self.registered and self.review.start is None else None
             expired, row["map_review"] = self.review.check(
                 self.sample.crop, getattr(current, "crop", None), captured)
             if not expired:
@@ -953,12 +1053,12 @@ class BoundedPatrol:
                 self.lost_since = captured
             lost_sec = max(0.0, captured - self.lost_since)
             recover_sec = max(0.0, captured - self.recover_since) if self.recover_since is not None else None
-            located = plate and header is True
+            located = fix.state == "screen" if fix else plate and header is True
             if located:
                 self._unlocated_since = None
             elif self._unlocated_since is None:
                 self._unlocated_since = captured
-            if not located and captured - self._unlocated_since >= self.lost_timeout:
+            if not located and (fix.expired if fix else captured - self._unlocated_since >= self.lost_timeout):
                 return _FrameState(
                     captured=captured,
                     xy=None,
@@ -982,10 +1082,11 @@ class BoundedPatrol:
                     recover_sec=recover_sec,
                 )
             if located and self.recover_since is None and not self._last_off_layer:
-                side = self._plate_inward(pipe, row, captured)
+                # Integrated runs never turn screen-only projections into route commands.
+                side = self._plate_inward(pipe, row, captured) if not fix else None
                 return _FrameState(captured, None, "occluded", (side,) if side else (),
                                    "marker_hidden", inward=side, nameplate=True,
-                                   lost_sec=lost_sec, hold_attack_ok=True)
+                                   lost_sec=lost_sec, hold_attack_ok=header is True)
             return _FrameState(
                 captured=captured,
                 xy=None,
@@ -1078,6 +1179,7 @@ class BoundedPatrol:
         return _FrameState(
             captured=captured, xy=xy, state=evidence.status, allowed=evidence.allowed,
             reason=evidence.reason, inward=evidence.inward, recover_sec=recover_sec,
+            confirmed=fix is not None and fix.state == "confirmed",
         )
 
     def _stop_row(self, pipe: Any, row: dict, state: _FrameState) -> None:
@@ -1185,6 +1287,12 @@ class BoundedPatrol:
         if state.stop_reason is not None:
             self._stop_row(pipe, row, state)
             return state.stop_reason
+        if state.state == "terrain_uncertain":
+            if row.get("reason") in LEDGE_MOVE_REASONS:
+                _rollback_ledge(pipe, row, is_hop=row["reason"] in LEDGE_HOP_REASONS)
+            row.update(command("pause", state.reason), travel=False)
+            _clear_combat_and_move_flags(row)
+            return state.reason
 
         # Trim any short-step proposal pointing outside allowed directions.
         step_side = row.get("step_side")
@@ -1203,6 +1311,12 @@ class BoundedPatrol:
 
         action = row.get("action")
         reason = row.get("reason")
+        if (self.require_footing and action in ("pause", "wait")
+                and reason in ("narrow_support", "await_support", "edge_guard", "bounds_return_wait")):
+            # The horizontal map can veto a step, not overturn a local edge or
+            # missing support, even if the marker is outside the inner range.
+            _clear_combat_and_move_flags(row)
+            return reason
         hr_active, _ = _is_home_return(pipe, row)
 
         if hr_active:
@@ -1299,13 +1413,26 @@ class BoundedPatrol:
             return state.last_reason or state.reason
 
         # Out of bounds horizontally: return inward whenever footing is credible, even with mobs.
-        if state.state in _OUTSIDE_STATES and state.inward is not None:
-            # Between the two limits, allow combat without walking further out.
-            if self.dual and self.platform_left <= state.xy[0] <= self.platform_right and _is_facing_eligible_attack(row):
-                if row.get("side") not in state.allowed:
-                    _keep_standing_attack(row)
-                return "platform_combat"
+        if (state.state in _OUTSIDE_STATES or state.return_side) and state.inward is not None:
             inward = state.inward
+            returning = state.return_side == inward
+            footing = _has_credible_footing(pipe, row, inward, confirmed_return=returning and state.confirmed)
+            if returning:
+                # Do not spend a cast or take off during a transient loss of
+                # support. A fresh supported frame can resume the return.
+                footing = (footing and not row.get("local_reacquired") and not row.get("paired_airborne")
+                           and not row.get("travel") and row.get("phase") == "combat")
+            elif self.dual and self.platform_left <= state.xy[0] <= self.platform_right and _is_facing_eligible_attack(row):
+                if getattr(pipe, "floor_strategy", None) != "same":
+                    if row.get("side") not in state.allowed:
+                        _keep_standing_attack(row)
+                    return "platform_combat"
+                # The outer strip absorbs knockback. Even a cooldown proposal
+                # can become a jump at execution time. Restore the inner margin
+                # first, and never trade an attack for a marker-only walk.
+                if not footing or row.get("local_reacquired"):
+                    _keep_standing_attack(row)
+                    return "buffer_ground_attack"
             already_returning = action == inward and reason == "bounds_return"
             if reason in LEDGE_MOVE_REASONS:
                 _rollback_ledge(pipe, row, is_hop=reason in LEDGE_HOP_REASONS)
@@ -1315,7 +1442,7 @@ class BoundedPatrol:
                 _reset_pickup(pipe)
             if not already_returning:
                 _reset_search_for_return(pipe, inward)
-            if self._marked_layer(state) or _has_credible_footing(pipe, row, inward):
+            if footing or (not self.require_footing and self._marked_layer(state)):
                 row.update(command(inward, "bounds_return", inward))
                 _clear_combat_and_move_flags(row)
                 row["travel"] = False
@@ -1364,7 +1491,7 @@ class BoundedPatrol:
                 return f"drop_blocked_{action}"
             if reason in _TURN_AROUND_REASONS and inward is not None and inward in state.allowed:
                 _turn_search_inward(pipe, action, inward, clear_goal=(reason == "distant"))
-                if not self._marked_layer(state) and not _has_credible_footing(pipe, row, inward):
+                if (self.require_footing or not self._marked_layer(state)) and not _has_credible_footing(pipe, row, inward):
                     row.update(command("pause", "bounds_turn_margin"))
                     _clear_combat_and_move_flags(row)
                     return "turn_await_support"
@@ -1416,6 +1543,12 @@ class BoundedPatrol:
         blocked = reason in ("edge_guard", "narrow_support", "await_support", "bounds_return_wait")
         row["platform_memory"] = self.memory.observe(
             state.captured, xy if valid else None, steep=bool(row.get("steep_grade")), blocked=blocked)
+        if self.require_footing:
+            # Scrolling terrain proves horizontal location, never walkable
+            # support. Keep the ordinary footing checks for both walk and renew.
+            if valid and row.get("platform") and row.get("action") in state.allowed:
+                row["patrol_progress_px"] = xy[0] * self.scale
+            return
         if (not valid or row.get("travel") or row.get("supply")
                 or row.get("eligible") or row.get("facing") == "back"):
             return
@@ -1432,9 +1565,44 @@ class BoundedPatrol:
             row["marked_walk"] = row["action"]
             row["patrol_progress_px"] = xy[0] * self.scale
 
+    def _plan_return(self, pipe, row, state):
+        # Retain only the intent across the turn margin. Both the direction
+        # and permission to walk must come from this frame.
+        if (self.dual and self.require_footing and getattr(pipe, "floor_strategy", None) == "same"
+                and state.inward and state.inward in state.allowed and not state.off_layer
+                and not state.stop_reason and not state.bypass_safety
+                and (state.state in _OUTSIDE_STATES or
+                     (state.state in ("near_left", "near_right") and state.inward == self._return_side))):
+            state.return_side = state.inward
+            row["return_intent"] = dict(side=state.inward, action=row.get("action"), reason=row.get("reason"))
+        self._return_side = state.return_side
+
+    def _redirect_local_edge(self, pipe, row, state, search):
+        # local_edge is emitted only after the existing consecutive-edge
+        # check. Brake now, then let the next frame revalidate the other leg.
+        if (not self.require_footing or getattr(pipe, "floor_strategy", None) != "same"
+                or state.state != "inside" or not self._marked_layer(state)
+                or row.get("local_edge") != self.endpoint or row.get("reason") != "edge_guard"
+                or row.get("action") != "pause" or row.get("phase") != "combat"
+                or row.get("supply") or row.get("travel") or row.get("eligible") or row.get("mobs")
+                or row.get("local_reacquired") or row.get("paired_airborne")):
+            return
+        other = _opposite(self.endpoint)
+        if other not in state.allowed or not _has_credible_footing(pipe, row, other):
+            return
+        ref = row["platform"]
+        buffer = getattr(search, "buffer", None)
+        room = abs(ref[other] - ref["x"])
+        if not _is_finite_number(buffer) or room <= buffer:
+            return
+        row["patrol_redirect"] = dict(blocked=self.endpoint, next_side=other, room_px=room)
+        self.endpoint = other
+        _reset_search_for_return(pipe, other)
+
     def prepare(self, pipe: Any, row: dict, frame: Any, captured: float) -> None:
         """Read minimap once and constrain row before ledge.step_idle runs."""
         state = self._classify(pipe, row, frame, captured)
+        self._plan_return(pipe, row, state)
         if self.endpoint and not state.stop_reason and not state.off_layer:
             # Only a fresh same-layer marker in the endpoint margin completes a leg.
             search = getattr(pipe, "search", None)
@@ -1444,6 +1612,7 @@ class BoundedPatrol:
                 if search is not None:
                     _turn_search_inward(pipe, row["patrol_reached"], self.endpoint)
             if search is not None:
+                self._redirect_local_edge(pipe, row, state, search)
                 search.sweep_target = self.endpoint
             row["patrol_target"] = self.endpoint
         reason = self._apply_policy(pipe, row, state)

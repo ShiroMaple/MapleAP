@@ -93,7 +93,9 @@ def test_pirate_ocr_and_client_isolation(monkeypatch):
         assert cfg["english_labels"][job] == job.title()
         monkeypatch.setattr(classic_hud, "_join_boxes", lambda *a: job.title())
         assert classic_hud._read_identity(frame, cfg)[1] == job
-    assert "pirate" not in config.profile_data("mscw")["vision"]["player_identity"]["job_labels"]
+    mscw = config.profile_data("mscw")["vision"]["player_identity"]["job_labels"]
+    for job, localized in expected.items():
+        assert mscw[job] == job.title() != localized
 
 
 @pytest.mark.parametrize("mode", ["--execute", "--read-only"])
@@ -122,6 +124,8 @@ def test_cn_single_platform_worker_turns_and_stops(monkeypatch, tmp_path, mode):
                                input_controller=inputs if mode == "--execute" else None)
 
     args = [mode, "--identity", uid, "--window", "51", "--pid", "7", "--seconds", "4", "--record"]
+    # A regression in the bounds check must never construct a live actuator.
+    monkeypatch.setattr(cs, "ClassicActuator", lambda *a, **kw: pytest.fail("actuator before bounds"))
     with pytest.raises(ValueError, match="范围"):
         cs.run_classic(args, observer=obs)
     pb.save_bounds("classic_cn", uid, sample, bounds, route.options)
@@ -155,7 +159,7 @@ def test_offline_image_cannot_authorize_input(monkeypatch, tmp_path, qapp):
         assert win.transport.starts == [["--classic-patrol", "--edit", "--image", win._offline_path]]
         assert not win.profile_box.isEnabled()
         win._stop_all()
-        assert win.transport.requests == ["takeover"]
+        assert win.transport.requests == ["global_stop"]
     finally:
         win.transport.busy = False
         win.close()
@@ -198,18 +202,23 @@ def test_classic_desktop_only_starts_verified_target_and_honours_stop(monkeypatc
         monkeypatch.setattr(classic_panel.patrol_platform, "is_windows", lambda: True)
         monkeypatch.setattr(win, "check_assets", lambda: True)
         monkeypatch.setattr(win, "track_character", lambda identity: None)
-        monkeypatch.setattr(patrol_window.QMessageBox, "question",
-                            lambda *a, **kw: patrol_window.QMessageBox.StandardButton.Yes)
+        from src.gui.qt_compat import QMessageBox
+        monkeypatch.setattr(QMessageBox, "question", lambda *_: pytest.fail("unexpected modal"))
         win._sync()
         panel = win.classic
         assert win.panel.radio_read_only.isChecked()
         win.panel.radio_execute.click()
         assert win.panel.radio_execute.isChecked()
-        panel.job.setCurrentIndex(panel.job.findData("pirate"))
+        win.panel.job_picker.job_selected.emit("pirate")
+        assert panel.pinned and win.panel._active_job().job == "pirate"
         win.run.click()
         win._identified(4, target, who, "")
-        assert not transport.busy and states == ["scan"]
-        panel.job.setCurrentIndex(panel.job.findData("gunslinger"))
+        assert not transport.busy and states == ["scan", target]
+        req = cs._args(win._deferred_args[1:])
+        assert req.skill_job == "pirate" and req.identity == cs.identity_key(who)
+        win._shortcut("stop")
+        win.panel.job_picker.job_selected.emit("gunslinger")
+        assert win.panel._active_job().job == "gunslinger"
         win.run.click()
         win._identified(4, target, who, "")
         assert states[-1] == target and not transport.busy
@@ -222,14 +231,14 @@ def test_classic_desktop_only_starts_verified_target_and_honours_stop(monkeypatc
         assert transport.busy and not win.profile_box.isEnabled()
         req = cs._args(transport.starts[-1][1:])
         assert req.execute and req.identity == cs.identity_key(who)
-        assert req.combat == "target" and req.attack == "ctrl" and req.seconds == 0
-        assert req.record == panel.record.isChecked()
+        assert req.combat == "target" and req.attack == "a" and req.seconds == 0
+        assert not req.record and req.record_mode == panel.combo_record.currentData() == "final_tail"
         assert (req.window, req.pid) == (target.window, target.pid)
         win._packet(dict(kind="classic", action="right", sent="right", reason="turn_right", xy=[80, 60]))
-        assert "(80, 60)" in win.dashboard.recent.text()
+        assert "(80, 60)" in win.dashboard.recent.toolTip()
         assert win.dashboard.target.text() == tr("patrol_ui.cn_no_target")
         win._shortcut("stop")
-        assert transport.requests == ["takeover"]
+        assert transport.requests == ["global_stop"]
         win._packet(dict(kind="final", stop="human_required"))
         transport.busy = False
         win._finished(0)
@@ -288,7 +297,7 @@ def test_timed_attack_only_after_walk_and_never_at_turn(tmp_path, monkeypatch):
     obs.decision = lambda *a, **k: None
     inputs = RecordingInput()
     frames = iter([_make_cn_client(profile, marker_xy=(x, 60)) for x in (72, 74, 82, 86, 102, 97)]
-                  + [_make_cn_client(profile, hp_ratio=.2)])
+                  + [_make_cn_client(profile, hp_ratio=profile["classic_controls"]["health"]["hp_stop_pct"] / 200)])
     controller = ClassicActuator(profile, 5, 8, obs, execute=True, input_controller=inputs,
                                  window_finder=lambda: (5, 8), front_probe=lambda *_: True,
                                  hotkey_probe=lambda _: False, ocr_runner=lambda _: [])

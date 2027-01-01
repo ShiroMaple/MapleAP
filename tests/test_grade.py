@@ -28,6 +28,26 @@ def _draw_surface(width, height, profile, bg=(30, 30, 30), fg=(150, 200, 230), t
     return img
 
 
+@pytest.mark.parametrize("rows", [1, 2, 3, 4])
+def test_grade_block_matches_individual_pixel_checks(rows):
+    from src.scene.grade import _grade_scores
+    cfg = GradeSettings(**dict(_opts(), surface_rows=rows))
+    image = np.random.default_rng(rows).integers(0, 256, (54, 63, 3), dtype=np.uint8)
+    masks = ((7, 9, 18, 14), (50, 41, 70, 60), (-1, -2, 5, 5))
+    ref = np.array([122., 108.5, 132.])
+    l, r, top, bot = 3, 59, 1, len(image) - rows
+    scores = _grade_scores(image, l, r, top, bot, masks, ref, cfg)
+    for x in range(l, r):
+        for y in range(top, bot):
+            edge = int(np.abs(image[y+1, x].astype(int) - image[y-1, x]).max())
+            below = np.median(image[y+1:y+1+rows, x], axis=0)
+            if any(a <= x < c and b <= y < d for a, b, c, d in masks):
+                edge = -1
+            elif edge < cfg.contrast or (below-ref) @ (below-ref) > cfg.surface_dist**2:
+                edge = 0
+            assert scores[x-l][y-top] == edge
+
+
 def test_real_frame_2020_extends_right_grade_past_850():
     if not SAMPLE_PATH.exists():
         pytest.skip("Local excavation recording absent")

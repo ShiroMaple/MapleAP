@@ -73,3 +73,12 @@ config/appearance.json
 config/characters/
 config/local_characters/
 screenshots/
+
+# Local read-only incident exports
+MapleAP-Diagnosis-*.json
+MapleAP-Reader.json
+MapleAP-Session.json
+MapleAP-Share*.zip
+MapleAP-SSH-Ready.json
+MapleAP-SSH-Pair.json
+MapleAP-SSH-*.zip

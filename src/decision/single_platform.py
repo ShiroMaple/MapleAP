@@ -13,10 +13,13 @@ import cv2
 from src.core.config import config
 from src.core.context import context
 from src.decision.scene_loop import SceneLoop
+from src.decision.session_recovery import suspension
+from src.decision.patrol_bounds import MinimapReader
+from src.vision.player_identity import identity_ink
 from src.decision.v09 import NameplateUnavailable, command, locate
 from src.decision.v10 import SupplyGuard
 from src.decision.v112 import trial_profile
-from src.safety.lie_detector import ProfileWarningStrategy
+from src.safety.lie_detector import ProfileWarningStrategy, WarningScanDelayed
 from src.safety.appearance import AppearanceWatch
 from src.safety.notifier import announce_appearance
 from src.vision.mob_templates import with_candidate_templates
@@ -120,6 +123,9 @@ class PlatformSession:
     def __init__(self, profile, window, keys):
         self.profile, self.window, self.keys = profile, window, keys
         self.executor = None
+        self.waiting = False
+        self._warning = self._appearance = self._supply = None
+        self._reference = self._ink = None
         opts = profile["navigation"].get(MODE, {})
         safety = profile["safety"]
         if (opts.get("enabled") is not True or not window or not safety["focus_guard"]["enabled"]
@@ -138,6 +144,7 @@ class PlatformSession:
         self.deadline = monotonic()+3600*float(safety["session"]["max_runtime_hours"])
         if not isfinite(self.deadline) or self.deadline <= monotonic():
             raise ValueError("Invalid session runtime limit")
+        self._reader = MinimapReader(profile["profile_name"])
 
     def changed(self):
         return (config.get("active_profile") != self.profile["active_profile"]
@@ -167,7 +174,10 @@ class PlatformSession:
         captured, window = identity
         if window != self.window:
             raise RuntimeError("Game window changed")
-        return seq, captured, calibrated_frame(frame, self.profile, sys.platform)
+        try:
+            return seq, captured, calibrated_frame(frame, self.profile, sys.platform)
+        except ValueError:
+            return seq, captured, None
 
     def _source(self, first):
         packet = first
@@ -182,39 +192,80 @@ class PlatformSession:
 
     def run(self, guard):
         """Each resume needs a new seed and fresh observations from the pinned window."""
+        self.waiting = False
         profile = self.profile
-        warning = ProfileWarningStrategy(profile["safety"]["lie_detector"])
-        appearance = AppearanceWatch(profile)
+        if self._warning is None:
+            self._warning = ProfileWarningStrategy(profile["safety"]["lie_detector"])
+            self._appearance = AppearanceWatch(profile)
+        else:
+            self._warning.invalidate()
+        warning, appearance = self._warning, self._appearance
         strikes = SimpleQueue()
         start, seq = monotonic(), context.latest_frame_seq
         pipe = None
+        confirmed = None
         while monotonic()-start < self.timeout:
+            if monotonic() >= self.deadline:
+                return "runtime_limit"
             reason = guard()
             if reason:
+                self.waiting = reason == "focus"
                 return reason
             packet = self._next(seq)
             if packet is None:
                 sleep(.01)
                 continue
             seq, at, frame = packet
-            if warning.poll(frame)[0]:
-                return "human_required"
+            if frame is None:
+                confirmed = None
+                continue
+            try:
+                if warning.poll(frame)[0]:
+                    return "human_required"
+            except WarningScanDelayed:
+                self.waiting = True
+                return "warning_ocr_pending"
             if appearance.poll(frame, at):
                 announce_appearance(appearance.hit)
                 return "appearance_alert"
             try:
                 plate = locate(frame, profile)
             except NameplateUnavailable:
+                confirmed = None
                 continue
             if pipe is None:
                 pipe = PlatformCombat(profile, plate, warning, self.window, strikes)
                 pipe.warmup_frame(frame)
                 continue
-            if not warning.waiting:
-                pipe.center = plate
-                pipe.scene.seed = replace(pipe.scene.seed, plate=plate)
-                break
+            if warning.waiting:
+                confirmed = None
+                continue
+            if self._supply is not None:
+                hp = pipe.read_vitals(frame)[0]
+                if hp is not None and 0 <= hp <= self._supply.hp_stop_pct:
+                    return "health"
+                sample = self._reader.read(frame)
+                scale = profile["vision"]["camera"]["pixels_per_minimap_px"]
+                if (hp is None or not self._supply.hp_stop_pct < hp <= 100
+                        or not self._ink or identity_ink(frame, profile) != self._ink
+                        or not sample or not self._reference or not self._reader.same_map(self._reference, sample)
+                        or abs(sample.xy[1]-self._reference.xy[1])*scale > pipe.search.options["floor_slop_px"]
+                        or not 0 <= monotonic()-at <= pipe.policy.cfg.grace):
+                    confirmed = None
+                    continue
+                if confirmed is None or not 0 < at-confirmed <= pipe.policy.cfg.gap:
+                    confirmed = at
+                    continue
+                pipe.supply_guard = self._supply
+            else:
+                self._reference = self._reader.read(frame)
+                self._ink = identity_ink(frame, profile)
+                self._supply = pipe.supply_guard
+            pipe.center = plate
+            pipe.scene.seed = replace(pipe.scene.seed, plate=plate)
+            break
         else:
+            self.waiting = True
             return "startup_unconfirmed"
 
         e = PlatformExecutor(
@@ -238,6 +289,10 @@ class PlatformSession:
         loop.rows = deque(maxlen=128)
         try:
             loop.run(self._source(packet))
+            self.waiting = bool(suspension(loop))
+            if self.waiting:
+                context.set_decision_analysis(dict(patrol_mode=MODE, state="waiting", action="pause",
+                                                   reason=e.reason))
             if appearance.hit:
                 announce_appearance(appearance.hit)
             return e.reason

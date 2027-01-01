@@ -174,6 +174,22 @@ class ThrowPolicy(CrowdPolicy):
             choice.update(action=self.reposition, side=self.reposition, reason="reposition")
         return choice
 
+    def ground_path(self, row, offset, captured):
+        """Only a fully observed ground ray can replace an authorized low arc."""
+        ref, pos = row.get("platform"), row.get("position")
+        dx, dy = row.get("target_dx"), row.get("target_dy")
+        if (not ref or not pos or dx is None or dy is None or self.frame_time != captured
+                or not self.terrain or not self.surface or self.seen != captured):
+            return "unknown"
+        if not self._range().in_range(dx, dy):
+            return "cone"
+        x, y = pos[0] - offset[0], pos[1] - self.origin_offset - offset[1]
+        if self.surface.height(x) is None or self.surface.height(x + dx) is None:
+            return "unknown"
+        if not self.surface.clear(x, y, x + dx, y + dy, self.terrain["clearance_px"]):
+            return "blocked"
+        return "clear"
+
     def obstructed_fallback(self, row, offset, now):
         """A lost observation cannot turn a known upper shot into a flat shot."""
         if (not self.upper_sightings or not row.get("stationary") or not row.get("position")

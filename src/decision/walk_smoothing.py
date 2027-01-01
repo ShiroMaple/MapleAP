@@ -197,7 +197,7 @@ class MoveLease:
         search_buffer: float,
     ) -> None:
         """Record or clear the single full-decision movement anchor on publish()."""
-        if not cfg:
+        if not cfg or row.get("supply"):
             self.clear_auth()
             return
         action, reason, side = row.get("action"), row.get("reason"), row.get("side")

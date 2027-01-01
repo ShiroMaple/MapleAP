@@ -453,15 +453,80 @@ def _read_minimap_title(client: np.ndarray, mm_cfg: Mapping[str, Any]) -> str:
     min_conf = float(title_cfg.get("ocr_confidence", 0.70))
     prepared = _upscale_with_pad(crop, scale, pad_px)
     text = _join_boxes(_run_ocr(prepared, use_det=True), min_conf)
-    if title_cfg.get("roman_floor_suffix") and text.endswith(("!", "！")):
-        # Only reinterpret a trailing OCR exclamation when the original ink
-        # is one continuous vertical stroke (an exclamation has a detached dot).
-        cols = np.flatnonzero((gray >= bright_min).any(axis=0))
-        if len(cols) > 1 and cols[-1] > cols[-2] + 1:
-            rows = np.flatnonzero(gray[:, cols[-1]] >= bright_min)
-            if len(rows) > 1 and np.all(np.diff(rows) == 1):
-                text = text[:-1].rstrip() + " I"
+    if title_cfg.get("roman_floor_suffix"):
+        from src.vision.map_title_ocr import normalize_floor_suffix
+        return normalize_floor_suffix(text, gray >= bright_min)
     return text
+
+
+def _compact_diamonds(mm, hsv, bright, spec):
+    """Match a complete small CN diamond, never a lone yellow speck.
+
+    The large phase also has the same pale center. Its inner rim is bright
+    rather than shaded, so the two tests cannot count that phase twice.
+    """
+    if not isinstance(spec, Mapping):
+        return []
+    try:
+        color = tuple(spec["core_bgr"])
+        shade_min, shade_max = map(tuple, spec["shade_hsv"])
+        pattern, anchor = spec["pattern"], tuple(spec["anchor"])
+        if (len(color) != 3 or len(shade_min) != 3 or len(shade_max) != 3
+                or any(type(c) is not int or not 0 <= c <= 255 for c in color + shade_min + shade_max)
+                or len(anchor) != 2 or not pattern or not pattern[0]
+                or any(len(row) != len(pattern[0]) for row in pattern)
+                or any(type(a) is not int or not 0 <= a < n
+                       for a, n in zip(anchor, (len(pattern[0]), len(pattern))))
+                or set("".join(pattern)) != set(".CYS")):
+            return []
+        core = cv2.inRange(mm, color, color)
+        if not cv2.countNonZero(core):
+            return []
+        shape = np.array([list(row) for row in pattern])
+
+        def match(mask, kind):
+            kernel = (shape == kind).astype(np.uint8)
+            return cv2.erode(mask, kernel, anchor=anchor,
+                             borderType=cv2.BORDER_CONSTANT, borderValue=0)
+
+        hits = match(core, "C") & match(bright, "Y")
+        if not cv2.countNonZero(hits):
+            return []
+        hits &= match(cv2.inRange(hsv, shade_min, shade_max), "S")
+        points = cv2.findNonZero(hits)
+        return [] if points is None else [tuple(map(int, p)) for p in points.reshape(-1, 2)[:2]]
+    except (TypeError, KeyError, ValueError, cv2.error):
+        return []
+
+
+def _marker_candidates(mm: np.ndarray, mm_cfg: Mapping[str, Any]) -> list[Tuple[int, int]]:
+    hsv_cfg = mm_cfg.get("player_hsv")
+    mcfg = mm_cfg.get("player_marker")
+    if not isinstance(hsv_cfg, Mapping) or not isinstance(mcfg, Mapping):
+        return []
+    try:
+        lower = tuple(int(hsv_cfg[k]) for k in ("h_min", "s_min", "v_min"))
+        upper = tuple(int(hsv_cfg[k]) for k in ("h_max", "s_max", "v_max"))
+        min_area, max_area = int(mcfg["min_area"]), int(mcfg["max_area"])
+        min_dim, max_dim = int(mcfg["min_bbox_size"]), int(mcfg["max_bbox_size"])
+        max_aspect = float(mcfg["max_aspect_ratio"])
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return []
+    hsv = cv2.cvtColor(mm, cv2.COLOR_BGR2HSV)
+    mask = cv2.inRange(hsv, lower, upper)
+    candidates = _compact_diamonds(mm, hsv, mask, mcfg.get("compact_diamond"))
+    num_labels, _, stats, centroids = cv2.connectedComponentsWithStats(mask)
+    for idx in range(1, num_labels):
+        _, _, bw, bh, area = (int(v) for v in stats[idx])
+        if not (min_area <= area <= max_area and min_dim <= bw <= max_dim and min_dim <= bh <= max_dim):
+            continue
+        if max(bw / float(bh), bh / float(bw)) > max_aspect:
+            continue
+        cx, cy = centroids[idx]
+        candidates.append((int(round(cx)), int(round(cy))))
+        if len(candidates) > 1:
+            break
+    return candidates
 
 
 def _find_player_marker(
@@ -470,39 +535,8 @@ def _find_player_marker(
     mm_cfg: Mapping[str, Any],
 ) -> Optional[Tuple[int, int]]:
     mm = _crop(client, canvas_box)
-    if mm is None:
-        return None
-    hsv_cfg = mm_cfg.get("player_hsv")
-    if not isinstance(hsv_cfg, Mapping):
-        return None
-    hsv = cv2.cvtColor(mm, cv2.COLOR_BGR2HSV)
-    lower = (int(hsv_cfg.get("h_min", 25)), int(hsv_cfg.get("s_min", 220)), int(hsv_cfg.get("v_min", 230)))
-    upper = (int(hsv_cfg.get("h_max", 35)), int(hsv_cfg.get("s_max", 255)), int(hsv_cfg.get("v_max", 255)))
-    mask = cv2.inRange(hsv, lower, upper)
-    mcfg = mm_cfg.get("player_marker")
-    mcfg = mcfg if isinstance(mcfg, Mapping) else {}
-    min_area = int(mcfg.get("min_area", 6))
-    max_area = int(mcfg.get("max_area", 40))
-    min_dim = int(mcfg.get("min_bbox_size", 3))
-    max_dim = int(mcfg.get("max_bbox_size", 10))
-    max_aspect = float(mcfg.get("max_aspect_ratio", 1.8))
-
-    num_labels, _, stats, centroids = cv2.connectedComponentsWithStats(mask)
-    candidates: list[Tuple[float, float]] = []
-    for idx in range(1, num_labels):
-        _, _, bw, bh, area = (int(v) for v in stats[idx])
-        if not (min_area <= area <= max_area):
-            continue
-        if not (min_dim <= bw <= max_dim and min_dim <= bh <= max_dim):
-            continue
-        aspect = max(bw / float(bh), bh / float(bw))
-        if aspect > max_aspect:
-            continue
-        candidates.append((float(centroids[idx][0]), float(centroids[idx][1])))
-    if len(candidates) != 1:
-        return None
-    cx, cy = candidates[0]
-    return (int(round(cx)), int(round(cy)))
+    candidates = _marker_candidates(mm, mm_cfg) if mm is not None else []
+    return candidates[0] if len(candidates) == 1 else None
 
 
 def read_classic_hud(frame: Any, profile: Mapping[str, Any]) -> dict[str, Any]:

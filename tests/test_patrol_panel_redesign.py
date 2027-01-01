@@ -72,7 +72,7 @@ def test_defaults_and_no_legacy_attack_widgets(qapp):
         assert panel._env_order == ["stationary", "same", "paired", "auto"]
 
         # No hidden legacy attack dropdown or separate jump-macro checkbox.
-        assert panel.findChildren(QComboBox) == [panel.combo_record]
+        assert set(panel.findChildren(QComboBox)) == {panel.combo_record, panel.combat_mode}
         for jw in panel._job_widgets.values():
             assert not hasattr(jw, "combo_attack")
             assert not hasattr(jw, "cb_jump_macro")
@@ -108,6 +108,7 @@ def test_defaults_and_no_legacy_attack_widgets(qapp):
             "--pet-food-key", "5",
             "--floor-strategy", "same",
             "--predict-attacks",
+            "--hp-stop-pct", "10",
             "--attack-reach", "300",
             "--hp-pct", "50",
             "--mp-pct", "50",
@@ -181,31 +182,36 @@ def test_job_picker_tree_and_select_job(qapp):
     panel = PatrolPanel("mscw_classic")
     try:
         picker = panel.job_picker
-        # Verify exact classic taxonomy: beginner + 4 parents + 10 second-job classes.
-        total_second = sum(len(children) for _p, children in JOB_TREE)
-        assert [p for p, _c in JOB_TREE] == ["beginner", "warrior", "magician", "bowman", "thief"]
-        assert total_second == 10
+        assert [p for p, _c in JOB_TREE] == ["beginner", "warrior", "magician", "bowman", "thief", "pirate"]
+        assert sum(1 + len(children) for _p, children in JOB_TREE) == 22
 
-        # Parent 'thief' is uncalibrated & unselectable, YET enabled and expandable.
+        # Parent and child can be selected without granting uncalibrated actions.
         thief_item = picker.item_for_job("thief")
         assassin_item = picker.item_for_job("assassin")
         bandit_item = picker.item_for_job("bandit")
         assert thief_item is not None and assassin_item is not None and bandit_item is not None
         assert bool(thief_item.flags() & Qt.ItemFlag.ItemIsEnabled) is True
-        assert bool(thief_item.flags() & Qt.ItemFlag.ItemIsSelectable) is False
+        assert bool(thief_item.flags() & Qt.ItemFlag.ItemIsSelectable) is True
         assert bool(assassin_item.flags() & Qt.ItemFlag.ItemIsSelectable) is True
-        assert bool(bandit_item.flags() & Qt.ItemFlag.ItemIsSelectable) is False
+        assert bool(bandit_item.flags() & Qt.ItemFlag.ItemIsSelectable) is True
         assert "Thief" in thief_item.text(0)
         assert "Assassin" in assassin_item.text(0)
         assert thief_item.text(1) == str(tr("patrol_panel.status_pending"))
         assert assassin_item.text(1) == str(tr("patrol_panel.status_verified"))
 
-        # Clicking uncalibrated parent toggles expand/collapse instead of selecting.
-        initial_expanded = thief_item.isExpanded()
         picker._activate_item(thief_item)
-        assert thief_item.isExpanded() is (not initial_expanded)
-        picker._activate_item(thief_item)
-        assert thief_item.isExpanded() is initial_expanded
+        assert picker.current_job() == "thief" and panel._active_job().local_preset
+        assert not panel.job_tabs.isHidden() and not panel.health_pause.isHidden()
+        assert panel.radio_execute.isChecked() and panel.env_tabs.isEnabled()
+        assert panel.hk_hp.isEnabled()
+        # A preset alone cannot authorize execution against an unknown character.
+        with pytest.raises(ValueError):
+            panel.arguments()
+        for job in panel.pending_jobs:
+            assert panel.select_job(job)
+            assert picker.current_job() == job and picker.button.text() != ""
+        assert panel.select_job("assassin") and panel._active_job().job == "assassin"
+        assert not panel.job_tabs.isHidden() and panel.radio_execute.isChecked()
 
         # select_job API contracts.
         assert panel.select_job("magician") is True
@@ -213,8 +219,8 @@ def test_job_picker_tree_and_select_job(qapp):
         assert panel.job_tabs.currentIndex() == panel._job_order.index("assassin")
         assert picker.current_job() == "assassin"
         assert panel.select_job("assassin") is True  # already active
-        assert panel.select_job("bandit") is False  # unconfigured
-        assert panel.select_job("thief") is False  # unconfigured parent
+        assert panel.select_job("bandit") is True
+        assert panel.select_job("thief") is True
         assert panel.select_job("no_such_job") is False  # missing
 
         # Programmatic job_tabs.setCurrentIndex keeps picker synced.
@@ -402,7 +408,7 @@ def test_reparented_run_mode_box_and_locking(qapp):
 
 
 def test_unconfigured_profile_disables_controls_without_fallback(qapp):
-    panel = PatrolPanel("classic_cn")
+    panel = PatrolPanel("missing_profile")
     try:
         assert panel.job_picker.isEnabled() is False
         assert panel.top_bar.isEnabled() is False

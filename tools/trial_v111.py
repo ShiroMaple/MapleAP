@@ -3,19 +3,25 @@ from benchmarks.mobs.v11.protocol import SECONDS
 from hashlib import sha256
 import argparse
 import json
+import os
 from collections import Counter
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
-from time import monotonic
+from threading import Thread
+from time import monotonic, perf_counter
 
 import cv2
 import yaml
 
 from src.core.config import config
 from src.core.context import context
+from src.core.frame_work import elapsed
+from src.core.patrol_images import TrialImages
 from src.vision.hide_buff import HideBuff
 from src.decision.exit_hide import run_exit_hide
+from src.decision.health_exit import automatic_trigger, run_health_exit
 from src.decision.scene_loop import SceneLoop
 from src.decision.v09 import NameplateUnavailable, locate
 from src.decision.v10 import v10_settings
@@ -55,31 +61,6 @@ def seed_first_frame(rt, image, profile):
     return rt.center
 
 
-class TrialImages:
-    def __init__(self, output, final_only):
-        self.output = output
-        self.final_only = final_only
-        self.latest = None
-
-    def capture(self, index, image):
-        if self.final_only and image is not None:
-            self.latest = (index, image)
-
-    def record(self, index, image):
-        if not self.final_only:
-            self.write(f"{index}.jpg", image)
-
-    def write(self, name, image):
-        if not cv2.imwrite(str(self.output / name), image):
-            raise OSError(f"Evidence write failed: {name}")
-
-    def finish(self):
-        if self.latest is not None:
-            index, image = self.latest
-            self.write("final.jpg", image)
-            return index
-
-
 def pump_events(seconds):
     from tools.patrol_platform import pump_events as _pump_events
     _pump_events(seconds)
@@ -100,10 +81,44 @@ def combo_counts(rows):
     return dict(result)
 
 
+def _prepare_warning_model(prepare, guard, deadline):
+    """Finish model loading before seeding, while polling the startup guards.
+
+    This worker never sees an image. Only normal warning.poll() can check a
+    frame, consume a result or change the first-scan input interlock.
+    """
+    ready = Future()
+
+    def load():
+        try:
+            prepare()
+        except Exception as exc:
+            ready.set_exception(exc)
+        else:
+            ready.set_result(None)
+
+    thread = Thread(target=load, name="WarningLoad", daemon=True)
+    while True:
+        reason = guard()
+        if reason:
+            raise RuntimeError(f"预热被安全守卫中止 ({reason})")
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            raise RuntimeError("文字识别模型预热超时，未发送按键")
+        if thread.ident is None:
+            thread.start()
+        if wait((ready,), timeout=min(.02, remaining)).done:
+            return ready.result()
+
+
 def timed_capture(cap, clock=monotonic):
     """Retain the complete screenshot latency, excluding window lookup only."""
+    from tools.patrol_platform import CaptureUnavailable
     started = clock()
-    image = cap.grab_frame()
+    try:
+        image = cap.grab_frame()
+    except CaptureUnavailable:
+        return started, None
     requested = getattr(cap, "request_started_at", None)
     if image is not None and type(requested) is float and started <= requested <= clock():
         return requested, image
@@ -236,17 +251,39 @@ def _emit_observer_event(observer, kind, *, strict=False, **payload):
 
 
 def run(args, *, variant=None, stationary_variant=None, integrated=False, observer=None):
+    from src.telemetry.runtime import observe_run
+    enabled = integrated and not any(getattr(args, flag, False) for flag in
+                                     ("check_loadout", "check_startup", "edit_bounds", "annotate_only"))
+    with observe_run(profile=getattr(args, "profile", None), execute=getattr(args, "execute", False),
+                     mode="stationary" if getattr(args, "stationary", False) else "patrol",
+                     enabled=enabled) as monitor:
+        if observer is not None and enabled:
+            monitor.notice = getattr(observer, "event", None)
+        try:
+            return _run_session(args, variant=variant, stationary_variant=stationary_variant,
+                                integrated=integrated, observer=observer, monitor=monitor)
+        except Exception as exc:
+            reason = "appearance_alert" if isinstance(exc, StartupAppearanceAlert) else "error"
+            monitor.finish(getattr(exc, "reason", reason))
+            raise
+
+
+def _run_session(args, *, variant, stationary_variant, integrated, observer, monitor):
     desktop = None
 
     def _check_observer_cancel(stage):
         stop = _observer_stop(observer)
         if stop:
+            monitor.finish(stop)
             if desktop:
                 desktop.check(stop)
             raise RuntimeError(f"{stage} ({stop})")
     stationary = getattr(args, "stationary", False)
     return_enabled = getattr(args, "stationary_return", False)
+    return_priority = getattr(args, "stationary_return_priority_px", None)
     loot_enabled = getattr(args, "stationary_loot", False)
+    if return_priority is not None and not return_enabled:
+        raise ValueError("--stationary-return-priority-px requires --stationary-return")
     if return_enabled and not stationary:
         raise ValueError("--stationary-return requires --stationary")
     if loot_enabled and not stationary:
@@ -261,12 +298,13 @@ def run(args, *, variant=None, stationary_variant=None, integrated=False, observ
         raise ValueError("Unknown profile")
     from src.core.asset_pack import check_installation
     check_installation()
-    profile = config.profile_data(name)
-    raw_profile = deepcopy(profile)
     from src.decision.runtime_bindings import BINDING_FIELDS, apply_runtime_bindings
     binding_overrides = {field: getattr(args, field, None) for field in BINDING_FIELDS}
     if not integrated and any(value is not None for value in binding_overrides.values()):
         raise ValueError("自定义键位仅适用于 V0.15 集成入口")
+    from src.decision.loadout import with_identity_job
+    profile = with_identity_job(config.profile_data(name), getattr(args, "identity_job", None))
+    raw_profile = deepcopy(profile)
     macro_config = None
     if integrated and getattr(args, "jump_macros", False) and not (args.execute or args.check_loadout):
         raise ValueError("--jump-macros 需要执行权限，不能与只读模式共用")
@@ -276,7 +314,9 @@ def run(args, *, variant=None, stationary_variant=None, integrated=False, observ
                           attack_key=getattr(args, "attack_key", None))
         loadout = profile["loadout"]
         if not loadout["character"].get("poses_ready", True):
-            raise ValueError("自动巡航缺少人物朝向，请在控制台的「采集人物形象」中补齐左、右和背面。")
+            print("名牌已核对，缺少人物朝向。暂停依赖朝向的同向免转身与预测出手。", flush=True)
+            args.skip_aligned_turn = False
+            args.predict_attacks = args.one_shot = False
         if integrated:
             if not (args.check_loadout and loadout.get("mode_status") == "blocked"):
                 profile = apply_runtime_bindings(profile, **binding_overrides)
@@ -286,6 +326,7 @@ def run(args, *, variant=None, stationary_variant=None, integrated=False, observ
                 profile = trial_profile(profile, getattr(args, "attack_reach", None))
                 print(f"本轮水平攻击距离 {profile['combat']['attack_reach_x']:g} px", flush=True)
             from src.decision.patrol_options import apply_support_options, configure_run, executor_bindings
+            loadout["combat_mode"] = getattr(args, "combat", "target")
             profile = configure_run(
                 profile,
                 predict_attacks=bool(args.predict_attacks),
@@ -297,6 +338,8 @@ def run(args, *, variant=None, stationary_variant=None, integrated=False, observ
                 disabled_buffs=getattr(args, "disable_buff", ()),
                 no_pet_food=getattr(args, "no_pet_food", False),
             )
+            from src.safety.health_pause import validate_mscw_exit
+            validate_mscw_exit(profile, args)
             loadout = profile["loadout"]
         elif getattr(args, "one_shot", False):
             local = loadout["job"].get("local_battle")
@@ -304,6 +347,10 @@ def run(args, *, variant=None, stationary_variant=None, integrated=False, observ
                 raise ValueError("--one-shot 仅适用于启用局部战斗推理的巡航模式")
             loadout["job"]["local_battle"] = dict(local, one_shot=True)
             print("秒杀模式已开启，同一目标出手后仅凭当前怪物或血条补攻。", flush=True)
+        if return_enabled:
+            from src.decision.stationary import return_priority_limits
+            return_priority = return_priority_limits(loadout["job"], return_priority)[2]
+            print(f"原地复位优先阈值 {return_priority} px", flush=True)
         print(f"职业 {loadout['job']['job']} / 角色 {loadout['character']['character']} / "
               f"技能 {loadout['job']['skill']} / 攻击方式 {loadout['attack_mode']}", flush=True)
         if loadout.get("mode_status") == "trial":
@@ -402,6 +449,8 @@ def run(args, *, variant=None, stationary_variant=None, integrated=False, observ
         settings.append(trial_options)
     if stationary:
         trial_options["stationary_return"] = return_enabled
+        if return_enabled:
+            trial_options["stationary_return_priority_px"] = return_priority
         trial_options["stationary_loot"] = loot_enabled
         settings.append({"stationary": True})
 
@@ -460,8 +509,25 @@ def run(args, *, variant=None, stationary_variant=None, integrated=False, observ
             stop = "focus"
         return desktop.check(stop) if desktop else stop
 
+    exit_block = None
+
+    def exit_guard():
+        # The normal watchdog has already stopped. Latch cancellation, even
+        # if focus returns or the operator lets go of the emergency key.
+        nonlocal exit_block
+        if not exit_block:
+            exit_block = guard()
+            if not exit_block:
+                # Window checks can be slow. Recheck cancellation after them.
+                if global_stop and focus._is_key_pressed(global_stop):
+                    exit_block = "global_stop"
+                else:
+                    exit_block = _observer_stop(observer)
+        return exit_block
+
     timeout = float(v10_cfg["warmup"]["max_sec"])
     if desktop and not needs_focus:
+        monitor.event("await_focus")
         desktop.wait_read_only(guard, pump_events)
     diagnostics = None if args.check_startup else args.output
     _, preview, plate = wait_for_plate(cap, window, guard, profile, appearance, timeout,
@@ -476,6 +542,7 @@ def run(args, *, variant=None, stationary_variant=None, integrated=False, observ
             patrol = PatrolSetup(profile["profile_name"], loadout["character"]["character"], patrol_cfg)
         _check_observer_cancel("巡航边界选择前已中止")
         _emit_observer_event(observer, "bounds", strict=True)
+        monitor.event("bounds")
         if observer is None:
             patrol_meta = patrol.select(preview, redraw=redraw, check_only=args.check_startup)
         else:
@@ -492,9 +559,9 @@ def run(args, *, variant=None, stationary_variant=None, integrated=False, observ
         if patrol.edited:
             if desktop:
                 # The editor owns focus. Saving metadata cannot grant a new
-                # authorization to play, even if the browser closes instantly.
+                # authorization to play, even if the dialog closes instantly.
                 desktop.handoff("focus")
-            # Reacquire the same window and fresh plate after the browser yields focus.
+            # Reacquire the same window and fresh plate after the editor yields focus.
             _, _, plate = wait_for_plate(cap, window, guard, profile, appearance, timeout,
                                          activate=needs_focus, output=diagnostics)
     active_variant = stationary_variant if stationary else variant
@@ -507,13 +574,16 @@ def run(args, *, variant=None, stationary_variant=None, integrated=False, observ
                             **rt_options)
         if trial_options:
             supply = rt.supply_guard
+            cutoff = getattr(args, "hp_stop_pct", None)
+            if integrated and cutoff is not None:
+                supply.set_health_pause(cutoff)
             trial_options.update(hp_pct=supply.hp_heal_pct, mp_pct=supply.mp_heal_pct)
             v10_cfg["supply"] = rt.v10_cfg["supply"]
             duration_label = "不限时长" if unlimited else f"{seconds} 秒"
             print(f"测试 {duration_label}，怪物 {len(rt.probe.poses_by_species)} 类，"
                   f"{len(rt.probe.poses)} 个姿态", flush=True)
-            print(f"补给 HP < {supply.hp_heal_pct:g}% / MP < {supply.mp_heal_pct:g}%，"
-                  f"HP ≤ {supply.hp_stop_pct:g}% 停机", flush=True)
+            pause = f"HP ≤ {supply.hp_stop_pct:g}% 停机" if supply.hp_stop_pct else "低血量暂停已关闭"
+            print(f"补给 HP < {supply.hp_heal_pct:g}% / MP < {supply.mp_heal_pct:g}%，{pause}", flush=True)
             if 0 < supply.hp_heal_pct <= supply.hp_stop_pct:
                 print("注意：回血阈值未高于停机线，低血量保护会先停机，无法自动回血。", flush=True)
     elif args.baseline:
@@ -529,6 +599,9 @@ def run(args, *, variant=None, stationary_variant=None, integrated=False, observ
             "version": getattr(rt, "version", None),
             "predict_attacks": bool(loadout["predict_attacks"]),
             "mode": "stationary" if stationary else args.floor_strategy,
+            "hp_stop_pct": rt.supply_guard.hp_stop_pct,
+            "hp_stop_action": getattr(args, "hp_stop_action", "stop"),
+            "town_key": getattr(args, "town_key", None),
             "disabled_buffs": list(loadout["disabled_buffs"]),
             "no_pet_food": bool(loadout["no_pet_food"]),
         }
@@ -551,12 +624,25 @@ def run(args, *, variant=None, stationary_variant=None, integrated=False, observ
     # Read-only warmup before starting timers and stalled watchdog.
     _check_observer_cancel("预热前已中止")
     _emit_observer_event(observer, "warmup", strict=True)
+    monitor.event("warmup")
+    # Read optional assets before capturing the seed. A cold disk read
+    # must not use up the lifetime of the first decision frame.
+    icon_cfg = profile.get("vision", {}).get("exit_hide_icon")
+    buff = HideBuff(icon_cfg) if not args.check_startup and icon_cfg and hide_plan is not None else None
     warmup_n = int(v10_cfg["warmup"]["frames"])
     warmup_deadline = monotonic() + float(v10_cfg["warmup"]["max_sec"])
+    startup_timing = {}
+    warmup_start = perf_counter()
+    if integrated and patrol_platform.is_windows():
+        prepare = getattr(warning, "prepare_ocr", None)
+        if callable(prepare):
+            _prepare_warning_model(prepare, guard, warmup_deadline)
+            startup_timing["ocr_load_ms"] = elapsed(warmup_start)
     warmed = 0
     while warmed < warmup_n and monotonic() < warmup_deadline:
         reason = guard()
         if reason:
+            monitor.finish(reason)
             raise RuntimeError(f"预热被安全守卫中止 ({reason})")
         wf = cap.grab_frame()
         if wf is not None and cap.hwnd == window:
@@ -568,14 +654,27 @@ def run(args, *, variant=None, stationary_variant=None, integrated=False, observ
 
     reason = guard()
     if reason:
+        monitor.finish(reason)
         raise RuntimeError(f"预热后安全检查未通过 ({reason})")
     if warmed < warmup_n:
         raise RuntimeError("画面采集预热未完成")
     # The first decision must use the exact frame that produced the final seed.
+    reader = None
+    if integrated and not args.check_startup:
+        from src.core.patrol_performance import preset
+        performance = preset(os.environ.get("MAPLEAP_PERFORMANCE"))
+        reader = monitor.prepare_accounting(profile, requested=getattr(args, "efficiency", False))
+        if observer is not None or getattr(args, "incident_clips", False):
+            from src.replay.run_review import RunReview
+    startup_timing["warmup_ms"] = elapsed(warmup_start)
+    seed_start = perf_counter()
     first_at, first_image, plate = wait_for_plate(cap, window, guard, profile, appearance,
                                                  timeout, rt=rt, output=diagnostics)
+    startup_timing["first_frame_ms"] = elapsed(seed_start)
     if patrol is not None:
+        bind_start = perf_counter()
         patrol.bind(rt, first_image)
+        startup_timing["bounds_bind_ms"] = elapsed(bind_start)
     if atlas is not None:
         support = rt.scene.support
         loc = atlas.locate(first_image)
@@ -613,22 +712,28 @@ def run(args, *, variant=None, stationary_variant=None, integrated=False, observ
             raise ValueError("Invalid or colliding loot keybinding")
 
     _check_observer_cancel("启动已中止")
+    output_start = perf_counter()
     args.output.mkdir(parents=True, exist_ok=False)
+    startup_timing["output_ms"] = elapsed(output_start)
+    setup_start = perf_counter()
     start = monotonic()
     deadline = UNBOUNDED_SECONDS if unlimited else start + seconds
-    executor = actor(
-        keys,
-        executor_bindings(profile) if integrated else profile["keybindings"],
-        timing,
-        replace(rt.policy.cfg, gap=float(v10_cfg["runtime"]["max_gap_sec"])),
-        guard,
-        deadline,
-        rt.supply_guard.hp_stop_pct,
-        cfg=rt.cfg,
-        supply_keys=supply_keys,
-        supply_guard=rt.supply_guard,
-        supply_pulse=v10_cfg["supply"]["pulse_sec"],
-    )
+    def make_actor(factory, pipe):
+        return factory(
+            keys,
+            executor_bindings(profile) if integrated else profile["keybindings"],
+            timing,
+            replace(pipe.policy.cfg, gap=float(v10_cfg["runtime"]["max_gap_sec"])),
+            guard,
+            deadline,
+            pipe.supply_guard.hp_stop_pct,
+            cfg=pipe.cfg,
+            supply_keys=supply_keys,
+            supply_guard=pipe.supply_guard,
+            supply_pulse=v10_cfg["supply"]["pulse_sec"],
+        )
+
+    executor = make_actor(actor, rt)
     if desktop:
         desktop.bind(executor)
     if macro_config:
@@ -643,12 +748,21 @@ def run(args, *, variant=None, stationary_variant=None, integrated=False, observ
     else:
         images = TrialImages(args.output, args.final_only)
 
+    index = 0
+
     def frames():
-        index = 0
+        nonlocal index
+        seed = True
+        pace = cap.wait_frame_slot if integrated and isinstance(cap, patrol_platform.WindowsPatrolCapturer) else None
         while not executor.stopped.is_set():
-            if index == 0:
+            if seed:
+                if index == 0:
+                    startup_timing["worker_start_ms"] = elapsed(worker_start)
+                seed = False
                 at, image = first_at, first_image
             else:
+                if pace is not None and pace(executor.stopped):
+                    return
                 at, image = timed_capture(cap)
             index += 1
             valid = image if cap.hwnd == window else None
@@ -663,20 +777,29 @@ def run(args, *, variant=None, stationary_variant=None, integrated=False, observ
                 images.capture(index, valid, at)
             else:
                 images.capture(index, valid)
-            yield index, at, valid
+            capture = getattr(cap, "capture_timing", None)
+            if isinstance(capture, dict):
+                yield index, at, valid, capture.copy()
+            else:
+                yield index, at, valid
 
-    icon_cfg = profile.get("vision", {}).get("exit_hide_icon")
-    buff = HideBuff(icon_cfg) if icon_cfg and hide_plan is not None else None
     loop_kwargs = dict(appearance=appearance, discovery=rt.discovery)
     if observer is not None:
         loop_kwargs["observer"] = observer
     loop = SceneLoop(executor, rt, lambda frame: rt.read_vitals(frame)[0], images.record, **loop_kwargs)
+    if monitor.enabled:
+        loop.telemetry = monitor
     stop = _observer_stop(observer)
     if stop:
         executor.halt(stop)
+        monitor.finish(stop)
         raise RuntimeError(f"启动已中止 ({stop})")
     try:
         _emit_observer_event(observer, "running", strict=True, start=start, seconds=seconds)
+        supply = getattr(rt, "supply_guard", None)
+        initial_vitals = dict(hp_pct=getattr(supply, "hp_heal_pct", None),
+                              mp_pct=getattr(supply, "mp_heal_pct", None))
+        monitor.event("running", timing=startup_timing, **initial_vitals)
     except Exception:
         executor.halt("interlock")
         raise
@@ -695,15 +818,72 @@ def run(args, *, variant=None, stationary_variant=None, integrated=False, observ
         )
         loop.rows = journal
         journal.start()
-    hide_result = None
+    hide_result = health_result = None
     announce_reason = None
     loop_ended = start
     journal_meta = None
+    review = None
+    if integrated and (observer is not None or getattr(args, "incident_clips", False)):
+        review = RunReview(args, profile, executor, observer, quality=performance.incident_quality)
+        loop.review, loop.clips = review, review.clips
+    if integrated:
+        monitor.start_accounting(profile, observer, started=start, reader=reader,
+                                 requested=getattr(args, "efficiency", False))
+        if monitor.accounting is not None:
+            loop.telemetry, loop.accounting = monitor, monitor.accounting
+    startup_timing["session_setup_ms"] = elapsed(setup_start)
+    worker_start = perf_counter()
+    recovery = None
+
+    def rebuild(plate):
+        from tools import trial_v15
+        from tools.patrol_recovery import carry_actor, carry_pipeline
+        platform_cls, executor_cls, _ = (trial_v15.stationary_variant if stationary else trial_v15.variant)()
+        fresh = platform_cls(profile, plate, warning, window_id=window, executing=args.execute, **rt_options)
+        if atlas is not None:
+            fresh.use_atlas(atlas)
+        carry_pipeline(rt, fresh)
+        replacement = make_actor(executor_cls, fresh)
+        carry_actor(executor, replacement)
+        if macro_config:
+            read_macro.reset()
+            replacement.enable_macros(macro_config, read_macro)
+        return fresh, replacement
+
     try:
-        loop.run(frames())
+        if integrated and stable and (observer is None or getattr(observer, "recover_transient", False) is True):
+            from src.decision.session_recovery import suspension
+            from tools.patrol_recovery import PatrolRecovery, fresh_loop
+            recovery = PatrolRecovery(observer, monitor, profile, first_image, window, pid, patrol, paired, atlas,
+                                      log=args.output / "recovery.jsonl")
+        while True:
+            if integrated and patrol_platform.is_windows():
+                # Release keys and retire every frame worker before replacing the planner.
+                with ThreadPoolExecutor(max_workers=performance.vision_workers, thread_name_prefix="FramePixels") as pool:
+                    loop.vision_pool = pool
+                    loop.run(frames())
+            else:
+                loop.run(frames())
+            if not recovery or not (reason := suspension(loop)):
+                break
+            resumed = recovery.wait(reason, loop, cap, timed_capture, guard, rebuild, index + 1)
+            if resumed is None:
+                break
+            rt, executor, first_at, first_image = resumed
+            loop = fresh_loop(loop, executor, rt)
+            loop.prior_index = index
+            if journal is not None:
+                journal.rebind(executor)
+            recovery.resume()
     finally:
         try:
             loop_ended = monotonic()
+            monitor.event("stopping", reason=executor.reason, frame=loop.stop_timing.get("frame"),
+                          hp=loop.stop_timing.get("hp"), mp=loop.stop_timing.get("mp"),
+                          status=loop.stop_timing.get("status"),
+                          player_evidence=loop.stop_timing.get("player_evidence"),
+                          localization=loop.stop_timing.get("localization"),
+                          timing=loop.stop_timing.get("timing", loop.stop_timing))
             if observer is not None:
                 if not executor.stopped.is_set():
                     executor.halt("interlock")
@@ -714,14 +894,27 @@ def run(args, *, variant=None, stationary_variant=None, integrated=False, observ
             if executor.reason == "human_required":
                 LieDetectorGuard(keys).trigger_alarm("V111")
                 print("测谎提示，已停止并释放按键，请人工接管", flush=True)
-            if hide_plan is not None:
+            if integrated and executor.reason == "health":
+                # This branch owns all HP stops, including unreadable or zero HP.
+                # Do not fall through to a separate end-of-patrol stealth action.
+                health_result = run_health_exit(
+                    profile=profile, args=args, executor=executor, keys=keys, guard=exit_guard,
+                    cap=cap, window=window, warning=warning, read_hp=lambda frame: rt.read_vitals(frame)[0],
+                    trigger_hp=automatic_trigger(loop), rows=loop.rows, errors=loop.errors,
+                    appearance=appearance, buff=buff,
+                )
+                print(f"低血量收尾 {health_result['action']} · {health_result['reason']}", flush=True)
+                if health_result["reason"] == "lie_detector":
+                    LieDetectorGuard(keys).trigger_alarm("V111_health_exit", health_result.get("warning_score", 1.0))
+            elif hide_plan is not None and not (recovery and recovery.reason):
                 hide_result = run_exit_hide(
                     hide_plan,
                     execute=args.execute,
                     executor=executor,
                     keys=keys,
-                    guard=guard,
+                    guard=exit_guard,
                     cap=cap,
+                    integrated=integrated,
                     window=window,
                     warning=warning,
                     read_hp=lambda frame: rt.read_vitals(frame)[0],
@@ -741,11 +934,17 @@ def run(args, *, variant=None, stationary_variant=None, integrated=False, observ
                 else:
                     print(f"收尾隐身：请人工确认隐身，已跳过（reason={hide_result['reason']}, "
                           f"stop={hide_result['stop_reason']}）", flush=True)
+            outcome = health_result or hide_result
+            if outcome is not None and exit_block:
+                outcome["interlock"] = exit_block
             if args.execute:
-                announce_reason = ("human_required"
-                                   if hide_result is not None and hide_result["reason"] == "lie_detector"
-                                   else (executor.reason or "error"))
-                if not desktop or announce_reason not in ("focus", "paused"):
+                cause = exit_block or (outcome or {}).get("reason", "").rsplit(":", 1)[-1]
+                announce_reason = executor.reason or "error"
+                if cause in ("lie_detector", "human_required"):
+                    announce_reason = "human_required"
+                elif cause in ("appearance_alert", "global_stop"):
+                    announce_reason = cause
+                if not desktop or announce_reason not in ("focus", "paused", "global_stop"):
                     announce_stop("巡航", announce_reason)
             final_frame = None
             try:
@@ -753,7 +952,19 @@ def run(args, *, variant=None, stationary_variant=None, integrated=False, observ
             except (OSError, cv2.error) as exc:
                 loop.errors.append(repr(exc))
                 print(f"结束截图保存失败: {exc}", flush=True)
-            extra = {}
+            from src.telemetry.combat_review import journal_limits
+            extra = {"combat_review": journal_limits(profile), "keyboard_layout": profile.get("keyboard_layout")}
+            if recovery:
+                extra["wait_reasons"] = dict(recovery.counts)
+            if integrated:
+                extra["performance_preset"] = performance.name
+            report = monitor.end_accounting(loop_ended)
+            if report is not None:
+                extra["efficiency"] = report
+            if review is not None:
+                clip_info = review.finish(executor.reason, loop.stop_timing)
+                if clip_info is not None:
+                    extra["incidents"] = clip_info
             for kind, (details, image) in getattr(loop, "incidents", {}).items():
                 extra[kind] = details
                 try:
@@ -767,7 +978,13 @@ def run(args, *, variant=None, stationary_variant=None, integrated=False, observ
                 extra["atlas_sha256"] = atlas_digest
             if hide_result is not None:
                 extra["exit_hide"] = hide_result
+            if health_result is not None:
+                extra["health_exit"] = health_result
+            if integrated:
+                extra["hp_stop_action"] = getattr(args, "hp_stop_action", "stop")
             if trial_options:
+                if integrated and getattr(args, "hp_stop_pct", None) is not None:
+                    extra["hp_stop_override"] = args.hp_stop_pct
                 extra.update(include_candidates=args.include_candidates, no_tail=args.no_tail,
                              hp_pct=rt.supply_guard.hp_heal_pct, mp_pct=rt.supply_guard.mp_heal_pct,
                              hp_stop_pct=rt.supply_guard.hp_stop_pct,
@@ -777,6 +994,8 @@ def run(args, *, variant=None, stationary_variant=None, integrated=False, observ
                     if stationary:
                         extra["stationary"] = True
                         extra["stationary_return"] = return_enabled
+                        if return_enabled:
+                            extra["stationary_return_priority_px"] = return_priority
                         extra["stationary_loot"] = loot_enabled
                     extra.update(job=loadout["job"]["job"], character=loadout["character"]["character"],
                                  attack_mode=loadout["attack_mode"],
@@ -793,7 +1012,15 @@ def run(args, *, variant=None, stationary_variant=None, integrated=False, observ
                               down=profile["combat"]["attack_reach_down"])
                 )
                 extra.update(
+                    potion_keys={k: supply_keys[k] for k in ("potion_hp", "potion_mp")},
+                    initial_settings={
+                        **initial_vitals,
+                        "skip_aligned_turn": bool(args.skip_aligned_turn),
+                        "one_shot": bool(getattr(args, "one_shot", False)),
+                    },
+                    one_shot=bool(getattr(getattr(rt, "local_battle", None), "one_shot", False)),
                     predict_attacks=bool(loadout["predict_attacks"]),
+                    combat_mode=loadout.get("combat_mode", "target"),
                     disabled_buffs=list(loadout["disabled_buffs"]),
                     no_pet_food=bool(loadout["no_pet_food"]),
                     jump_macros=bool(macro_config),
@@ -814,10 +1041,12 @@ def run(args, *, variant=None, stationary_variant=None, integrated=False, observ
                 announce_appearance(appearance.hit)
             if stable:
                 extra["attack_reach_px"] = rt.policy.cfg.reach
-                extra.update(skip_aligned_turn=args.skip_aligned_turn, strike_samples=args.strike_samples)
+                extra.update(skip_aligned_turn=executor.skip_aligned_turn, strike_samples=args.strike_samples)
                 extra.update(recoveries=rt.scene.recoveries, last_camera=rt.scene.camera.metrics)
                 try:
                     extra["tail"] = images.dump(executor.reason)
+                    if args.strike_samples:
+                        extra["samples"] = images.sample_index(final_frame, extra["tail"])
                 except (OSError, cv2.error) as exc:
                     loop.errors.append(repr(exc))
                     print(f"异常截图保存失败: {exc}", flush=True)
@@ -842,6 +1071,12 @@ def run(args, *, variant=None, stationary_variant=None, integrated=False, observ
                 sent_counts = dict(Counter(r["sent"] for r in loop.rows))
             if loop.stop_timing:
                 stats["stop_timing"] = loop.stop_timing
+            if getattr(loop, "recent_timings", None):
+                stats["timing"] = loop.timing_summary()
+            if integrated:
+                stats["startup_timing"] = startup_timing
+                if monitor.run_id:
+                    stats["run_id"] = monitor.run_id
             stats.update(
                 mode="execute" if args.execute else "read_only",
                 stop=executor.reason,
@@ -879,10 +1114,12 @@ def run(args, *, variant=None, stationary_variant=None, integrated=False, observ
                 reason=announce_reason or executor.reason,
                 **({"support": desktop.receipt(executor, loop.rows)} if desktop else {}),
                 hide=hide_result,
+                **({"health_exit": health_result} if health_result is not None else {}),
                 elapsed=max(0.0, loop_ended - start),
             )
             print(stats)
         finally:
+            monitor.finish(announce_reason or executor.reason or "error", stop_timing=loop.stop_timing)
             if journal is not None and not journal.closed:
                 journal.finish()
 
@@ -908,6 +1145,14 @@ def main(*, variant=None, stationary_variant=None, description=__doc__, custom_t
     parser.set_defaults(baseline=False, no_tail=False)
     if custom_trial:
         if integrated:
+            from src.safety.health_pause import add_health_options
+            add_health_options(parser)
+            parser.add_argument("--incident-clips", action="store_true",
+                                help="Save bounded local incident clips unless --no-tail is set")
+            parser.add_argument("--efficiency", action="store_true",
+                                help="Track session efficiency locally from sampled HUD crops")
+            parser.add_argument("--show-evidence", action="store_true",
+                                help="Attach same-frame diagnostics to desktop previews")
             duration = parser.add_mutually_exclusive_group()
             duration.add_argument("--seconds", type=int, default=default_seconds,
                                   help="Trial duration in seconds (default %(default)s)")
@@ -925,6 +1170,9 @@ def main(*, variant=None, stationary_variant=None, description=__doc__, custom_t
             parser.add_argument("--one-shot", action="store_true",
                                 help="Skip blind repeat attacks on previously attacked patrol targets")
             if integrated:
+                parser.add_argument("--combat", choices=("target", "walk", "timed"), default="target",
+                                    help="Select target search, patrol only, or periodic ground attacks")
+                parser.add_argument("--identity-job", help="Verified HUD job if borrowing a different skill preset")
                 parser.add_argument("--predict-attacks", action=argparse.BooleanOptionalAction,
                                     default=False,
                                     help="允许仅凭预测出手。怪物短暂消失时可朝当前方向攻击，预测本身不授权移动或起跳")
@@ -946,6 +1194,8 @@ def main(*, variant=None, stationary_variant=None, description=__doc__, custom_t
                                 help="auto: explore other floors after clearing (default), same: patrol this floor only, paired: two marked floors and a rope")
             parser.add_argument("--stationary-return", action="store_true",
                                 help="Attempt short same-floor returns after knockback in --stationary mode")
+            parser.add_argument("--stationary-return-priority-px", type=int, metavar="PX",
+                                help="Favor a verified return over combat beyond this horizontal distance")
             parser.add_argument("--stationary-loot", action="store_true",
                                 help="Periodic same-layer drop sweep and return to origin in --stationary mode")
             parser.add_argument("--stationary", action="store_true",

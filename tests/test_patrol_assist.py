@@ -20,7 +20,7 @@ from src.decision.buff_timers import BuffTimers
 from tools import patrol_assist as pa
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-RAW_PROFILE = yaml.safe_load((REPO_ROOT / "config/profiles/mscw.yaml").read_text())
+RAW_PROFILE = yaml.safe_load((REPO_ROOT / "config/profiles/mscw.yaml").read_text(encoding="utf8"))
 
 
 class _FakeClock:
@@ -410,7 +410,7 @@ def test_make_and_restore_support_positional_disabled_and_strict_binding():
 # ---------------------------------------------------------------------------
 
 def test_load_macro_config_and_rejects_non_throw():
-    raw_copy = yaml.safe_load((REPO_ROOT / "config/profiles/mscw.yaml").read_text())
+    raw_copy = yaml.safe_load((REPO_ROOT / "config/profiles/mscw.yaml").read_text(encoding="utf8"))
     cfg = pa.load_macro_config(raw_copy, "assassin", "assassin_main")
     assert raw_copy == RAW_PROFILE
     assert cfg["triggers"] == {"normal": "c", "high": "v"}
@@ -830,6 +830,141 @@ def test_manual_uses_the_automatic_profiles_health_cutoff(monkeypatch):
         t.join(timeout=2.)
 
 
+@pytest.mark.parametrize("flags,hp", [
+    (("--hp-stop-pct", "10"), 10.),
+    (("--no-hp-stop",), 0.),
+])
+def test_manual_health_override_preserves_zero_hp_stop(monkeypatch, flags, hp):
+    harness = _FakeHarness(monkeypatch, hp=11.)
+    obs = _FakeObserver()
+
+    def step(n):
+        if n >= 2:
+            harness.hp = hp
+        if n > 2:
+            obs.set_stop("paused")
+        return np.zeros(harness.frame_shape, dtype=np.uint8)
+
+    harness.grab_hook = step
+    pa.run_manual(_base_argv(*flags, job="magician", character="shiftgolf"), observer=obs)
+    final, = obs.of_kind("final")
+    assert harness.grab_count == 2 and final["reason"] == "health"
+    assert not final["health_exit"]["attempted"] and not final["health_exit"]["pressed"]
+    assert not any(op[0] == "down" for op in harness.keys.calls)
+
+
+@pytest.mark.parametrize("flags", [
+    ("--hp-stop-action", "town"),
+    ("--hp-stop-action", "town", "--town-key", "u", "--hp-key", "u"),
+    ("--hp-stop-action", "hide"),
+])
+def test_manual_health_exit_preflight_validates_actor_and_remapped_keys(monkeypatch, flags):
+    harness = _FakeHarness(monkeypatch)
+    with pytest.raises(ValueError):
+        pa.run_manual(_base_argv(*flags, job="magician", character="shiftgolf"), observer=_FakeObserver())
+    assert not harness.input_init_count and not harness.grab_count
+
+
+@pytest.mark.parametrize("action", ["hide", "town"])
+def test_manual_health_exit_handoff_after_release(monkeypatch, action):
+    from src.decision import health_exit
+    harness = _FakeHarness(monkeypatch, hp=10.)
+    obs = _FakeObserver()
+    calls = []
+
+    def checked_exit(**kw):
+        calls.append(kw["args"].hp_stop_action)
+        assert kw["trigger_hp"] == kw["executor"].hp_min == 10
+        assert kw["executor"].stopped.is_set() and kw["executor"].reason == "health"
+        assert harness.keys.calls[-1] == ("release_all",) and not harness.keys.held
+        assert kw["guard"]() is None
+        assert kw["read_hp"](kw["cap"].grab_frame()) == 10.
+        harness.focused = False
+        assert kw["guard"]() == "focus"
+        return dict(action=action, reason="focus", attempted=False, pressed=False)
+
+    monkeypatch.setattr(health_exit, "run_health_exit", checked_exit)
+    extra = ["--town-key", "u"] if action == "town" else []
+    pa.run_manual(_base_argv("--hp-stop-pct", "10", "--hp-stop-action", action, *extra), observer=obs)
+    final, = obs.of_kind("final")
+    assert calls == [action] and final["reason"] == "health"
+    assert final["health_exit"]["action"] == action and not final["health_exit"]["pressed"]
+    assert not harness.focus_window_calls and not harness.keys.held
+
+
+@pytest.mark.parametrize("veto", [
+    "zero", "invalid", "read_only", "stale", "focus", "paused", "global_stop", "human_required", "ocr",
+])
+def test_manual_low_health_does_not_authorize_unsafe_exit(monkeypatch, veto):
+    from src.decision import health_exit
+    obs = _FakeObserver()
+    harness = _FakeHarness(monkeypatch, hp={"zero": 0., "invalid": None}.get(veto, 10.))
+    clock = _FakeClock()
+    monkeypatch.setattr(pa, "monotonic", clock)
+    monkeypatch.setattr(health_exit, "run_health_exit", lambda **_: pytest.fail("unexpected safety action"))
+    original = obs.event
+
+    def interrupt(kind, **payload):
+        original(kind, **payload)
+        if kind == "macro_feedback" and payload.get("status") == "safety":
+            if veto == "stale":
+                clock.advance(10.)
+            elif veto == "focus":
+                harness.focused = False
+            elif veto in ("paused", "global_stop", "human_required"):
+                obs.set_stop(veto)
+
+    obs.event = interrupt
+    if veto == "ocr":
+        def pending(warning, _frame):
+            warning.waiting = True
+            return False, 0.
+        monkeypatch.setattr(pa.ProfileWarningStrategy, "poll", pending)
+    mode = "--read-only" if veto == "read_only" else "--execute"
+    pa.run_manual(_base_argv("--hp-stop-pct", "10", "--hp-stop-action", "town",
+                             "--town-key", "u", mode=mode), observer=obs)
+    final, = obs.of_kind("final")
+    assert not final["health_exit"]["attempted"] and not final["health_exit"]["pressed"]
+    assert final["reason"] == (veto if veto in ("global_stop", "human_required") else "health")
+    assert not any(op[0] == "down" for op in harness.keys.calls)
+    assert bool(harness.alarms) == (veto == "human_required")
+
+
+@pytest.mark.parametrize("second", ["low", "recovered", "foreign", "warning", "stop", "global_stop", "human_required"])
+def test_manual_town_rechecks_after_release_and_never_assumes_arrival(monkeypatch, second):
+    from src.decision import health_exit
+    obs = _FakeObserver()
+    interrupt = second in ("global_stop", "human_required")
+    harness = _FakeHarness(monkeypatch, hp=10., on_key_down=(lambda _: obs.set_stop(second)) if interrupt else None)
+    monkeypatch.setattr(pa.ProfileWarningStrategy, "detect",
+                        lambda *_: (second == "warning", 1.), raising=False)
+    monkeypatch.setattr(health_exit, "identify_player", lambda *_: SimpleNamespace(
+        matched=True, job="magician", character="other" if second == "foreign" else "shiftgolf"))
+
+    def capture(n):
+        if n == 2:
+            assert harness.keys.calls == [("release_all",)]
+            if second == "recovered":
+                harness.hp = 40.
+            if second == "stop":
+                obs.set_stop("global_stop")
+        return np.zeros(harness.frame_shape, dtype=np.uint8)
+
+    harness.grab_hook = capture
+    pa.run_manual(_base_argv("--hp-stop-pct", "10", "--hp-stop-action", "town", "--town-key", "u",
+                             job="magician", character="shiftgolf"), observer=obs)
+    final, = obs.of_kind("final")
+    assert harness.grab_count == 2
+    expected = [("down", "u"), ("up", "u")] if second == "low" or interrupt else []
+    assert [op for op in harness.keys.calls if op[0] != "release_all"] == expected
+    assert not harness.keys.held and not final["health_exit"]["confirmed"]
+    assert final["health_exit"]["pressed"] == bool(expected)
+    if interrupt:
+        assert final["reason"] == second and final["health_exit"]["interrupted"]
+    else:
+        assert final["reason"] == {"warning": "human_required", "stop": "global_stop"}.get(second, "health")
+
+
 def test_guarded_keys_cancels_key_down_at_lock_boundary():
     raw = _FakeKeys()
     state = pa._ManualState(initial_last_cast=None)
@@ -994,3 +1129,33 @@ def test_different_window_or_pid_never_authorizes_recovery(monkeypatch):
     obs.set_stop("paused")
     t.join(timeout=2.0)
     assert not t.is_alive()
+
+
+@pytest.mark.parametrize("end", ["resumed", "health", "global_stop"])
+def test_recovery_manual_loses_authority_until_fresh_same_hud(monkeypatch, end):
+    harness = _FakeHarness(monkeypatch, focused=True)
+    monkeypatch.setattr(pa.ProfileWarningStrategy, "invalidate", lambda self: None, raising=False)
+    obs = _FakeObserver()
+    obs.recover_transient = True
+    def grab(n):
+        assert n < 12
+        frame = np.full(harness.frame_shape, 255, dtype=np.uint8)
+        if n == 2:
+            harness.hp = None
+        if n >= 3:
+            harness.hp = 1. if end == "health" else 90.
+        if n == 3 and end == "global_stop":
+            obs.set_stop("global_stop")
+        if n == 4:
+            return np.zeros_like(frame)
+        if n <= 6:
+            assert not obs.of_kind("resumed")
+        if n == 7:
+            obs.set_stop("paused")
+        return frame
+    harness.grab_hook = grab
+    pa.run_manual(_base_argv("--disable-buff", "haste", "--disable-buff", "booster"), observer=obs)
+    assert obs.of_kind("waiting") == [dict(reason="health_unreadable")]
+    assert bool(obs.of_kind("resumed")) == (end == "resumed")
+    assert obs.of_kind("final")[0]["reason"] == ("paused" if end == "resumed" else end)
+    assert not harness.keys.held and not any(v[0] == "down" for v in harness.keys.calls)

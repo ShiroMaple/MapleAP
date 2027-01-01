@@ -97,6 +97,10 @@ class PairedPatrol:
         trip = pipe.route
         row["paired_floor"] = self.name
         row["paired_arrivals"] = self.arrivals
+        tracker = getattr(pipe, "position_fusion", None)
+        if tracker and (tracker.last != at or not tracker.fix.can_transfer):
+            self.clear_since = self.entry = None
+            return
         state = row.get("patrol_bounds") or {}
         xy = state.get("xy")
         b = self.floors[self.name]
@@ -148,14 +152,21 @@ class PairedPatrol:
                 return
         row.update(command("pause", "confirm_landing"))
 
+    def _transfer_sample(self, pipe, row, frame, at):
+        sample = self.reader.read(frame)
+        tracker = getattr(pipe, "position_fusion", None)
+        if tracker:
+            fix = tracker.transfer(frame, at, row, self, sample)
+            return sample if fix.can_transfer else None
+        return sample if sample is not None and self.reader.same_map(self.sample, sample) else None
+
     def start_hanging(self, trip, pipe, row, frame, at):
         row.update(command("pause", "paired_confirm_hang"), travel=True, paired_travel=True)
-        sample = self.reader.read(frame)
+        sample = self._transfer_sample(pipe, row, frame, at)
         if at >= trip.until:
             pipe.stop("start_unconfirmed")
             return
-        if (sample is None or not self.reader.same_map(self.sample, sample)
-                or not row.get("position") or row.get("facing") != "back"
+        if (sample is None or not row.get("position") or row.get("facing") != "back"
                 or abs(sample.xy[0]-self.rope_x) > self.options["turn_margin_px"]
                 or not self.floors["upper"].y < sample.xy[1] < self.floors["lower"].y):
             trip.count = 0
@@ -164,17 +175,18 @@ class PairedPatrol:
         if trip.count >= trip.c["stable_frames"]:
             trip.phase, trip.switch_dir = "switch", "up"
             trip.switch_until = min(trip.until, trip.deadline)
-            self.travel(trip, pipe, row, frame, at)
+            self.travel(trip, pipe, row, frame, at, sample=sample)
 
-    def travel(self, trip, pipe, row, frame, at):
+    def travel(self, trip, pipe, row, frame, at, *, sample=None):
         c = trip.c
         row.update(command("pause", "observe_switch"), travel=True, paired_travel=True,
                    paired_floor=self.name, paired_target=self.target, valid_until=trip.switch_until)
         if at >= trip.switch_until:
             pipe.stop("switch_timeout")
             return
-        sample = self.reader.read(frame)
-        if sample is None or not self.reader.same_map(self.sample, sample):
+        if sample is None:
+            sample = self._transfer_sample(pipe, row, frame, at)
+        if sample is None:
             self.landing = 0
             self.settle = self.previous_gap = None
             row["reason"] = "paired_marker_wait"

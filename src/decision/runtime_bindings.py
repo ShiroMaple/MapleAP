@@ -7,27 +7,36 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
+import cv2
 import yaml
 
 from src.core.config import config
-from src.core.keys import VALID_KEYS, _conflict_key, normalize_binding_key
+from src.core.game_profiles import game_version
+from src.core.image_io import decode_image, read_image
+from src.core.keys import VALID_KEYS, _conflict_key, normalize_binding_key, profile_capture_keys
+from src.core.template_library import TemplateLibrary
 from src.decision.loadout import avatar_dir, profile_templates
+from src.vision.pet_feed import PetFeed
 
 BINDING_FIELDS: tuple[str, ...] = (
     "attack_binding",
     "pet_food_key",
     "low_trigger",
     "high_trigger",
+    "hp_key",
+    "mp_key",
 )
 BINDING_CLI_FLAGS: tuple[tuple[str, str], ...] = (
     ("--attack-binding", "attack_binding"),
     ("--pet-food-key", "pet_food_key"),
     ("--low-trigger", "low_trigger"),
     ("--high-trigger", "high_trigger"),
+    ("--hp-key", "hp_key"),
+    ("--mp-key", "mp_key"),
 )
 
 _BASIC_MODES = frozenset(("basic", "jump_basic"))
-_FIXED_BINDING_FIELDS = ("left", "right", "up", "down", "jump", "potion_hp", "potion_mp", "loot")
+_FIXED_BINDING_FIELDS = ("left", "right", "up", "down", "jump", "loot")
 
 
 class UniqueStringAction(argparse.Action):
@@ -58,7 +67,7 @@ def _non_empty_str(value: Any) -> str | None:
     return None
 
 
-def profile_hotkeys(profile: Mapping[str, Any]) -> dict[str, str]:
+def profile_hotkeys(profile: Mapping[str, Any], *, include_capture: bool = True) -> dict[str, str]:
     """Read emergency stop and desktop hotkeys profile-first with config_default fallback."""
     hotkeys: dict[str, str] = {}
     safety = profile.get("safety") if isinstance(profile.get("safety"), Mapping) else {}
@@ -76,11 +85,18 @@ def profile_hotkeys(profile: Mapping[str, Any]) -> dict[str, str]:
         raw = fg[field] if field in fg else default_fg.get(field)
         if text := _non_empty_str(raw):
             hotkeys[f"safety.focus_guard.{field}"] = _conflict_key(text)
-    desktop = profile.get("desktop_hotkeys")
-    if isinstance(desktop, Mapping):
-        for name, raw in desktop.items():
-            if isinstance(name, str) and (text := _non_empty_str(raw)):
-                hotkeys[f"desktop_hotkeys.{name}"] = _conflict_key(text)
+    classic = profile.get("classic_controls")
+    for path, keys in (
+        ("desktop_hotkeys", profile.get("desktop_hotkeys")),
+        ("classic_controls.hotkeys", classic.get("hotkeys") if isinstance(classic, Mapping) else None),
+    ):
+        if isinstance(keys, Mapping):
+            for name, raw in keys.items():
+                if isinstance(name, str) and (text := _non_empty_str(raw)):
+                    hotkeys[f"{path}.{name}"] = _conflict_key(text)
+    if include_capture:
+        for key in profile_capture_keys(profile):
+            hotkeys[f"desktop_capture_keys.{key}"] = key
     return hotkeys
 
 
@@ -131,14 +147,68 @@ def pet_template(profile_name: str, character: str, settings: Mapping[str, Any])
     return profile_templates(profile_name) / "pets" / name
 
 
-def desktop_pet(profile: Mapping[str, Any]) -> dict:
-    """Prefer the calibrated character. Shared pet support is explicitly opt-in per run."""
+def configured_pet(profile: Mapping[str, Any]) -> dict:
+    """Return client-authorized settings, even if the user still needs to add an image."""
+    name = profile["profile_name"]
     avatar = profile["loadout"]["character"]
+    client = game_version(name)
+    if profile.get("game_version", client) != client or avatar.get("profile") != name:
+        return {}
     settings = avatar.get("pet_food") or profile.get("vision", {}).get("pet_food")
     if not isinstance(settings, dict) or not _non_empty_str(settings.get("key")):
         return {}
-    path = pet_template(profile["profile_name"], avatar["character"], settings)
-    return settings if path.is_file() else {}
+    return settings
+
+
+def _resolve_pet_feed(profile: Mapping[str, Any]) -> tuple[str, PetFeed]:
+    """Resolve once per check or pipeline. Never trust a path supplied by a local pose."""
+    settings = configured_pet(profile)
+    if not settings:
+        raise ValueError("Missing pet configuration")
+    name = profile["profile_name"]
+    # An invalid activation must fail closed, never silently choose a different pet.
+    data = TemplateLibrary().active_pet_hunger(game_version(name))
+    if data is not None:
+        source = "local"
+        image = decode_image(data, cv2.IMREAD_GRAYSCALE)
+    else:
+        source = "builtin"
+        path = pet_template(name, profile["loadout"]["character"]["character"], settings)
+        root = profile_templates(name)
+        if (not path.is_file() or path.is_symlink()
+                or not path.resolve().is_relative_to(root.parent.resolve() / root.name)):
+            raise ValueError("Missing or invalid built-in pet template")
+        image = read_image(path, cv2.IMREAD_GRAYSCALE)
+    # A crop larger than the configured search area can never be observed.
+    w, h = settings["radius"]
+    if (type(w) is not int or type(h) is not int or image is None
+            or image.shape[0] > 2 * h or image.shape[1] > 2 * w):
+        raise ValueError("Invalid pet template size")
+    return source, PetFeed(settings, image)
+
+
+def pet_template_source(profile: Mapping[str, Any]) -> str:
+    """Desktop availability check for a resolved character, not a per-frame query."""
+    try:
+        return _resolve_pet_feed(profile)[0]
+    except (KeyError, TypeError, ValueError, OSError, cv2.error):
+        return "none"
+
+
+def desktop_pet(profile: Mapping[str, Any]) -> dict:
+    """Shared pet support is explicitly opt-in per run and requires a usable image."""
+    return configured_pet(profile) if pet_template_source(profile) != "none" else {}
+
+
+def load_pet_feed(profile: Mapping[str, Any]) -> PetFeed:
+    """A shared client preset needs an explicit runtime binding to enable feeding."""
+    loadout = profile["loadout"]
+    if loadout.get("no_pet_food") or not loadout["character"].get("pet_food"):
+        raise ValueError("Automatic pet feeding is disabled")
+    try:
+        return _resolve_pet_feed(profile)[1]
+    except (KeyError, TypeError, ValueError, OSError, cv2.error) as exc:
+        raise ValueError("当前客户端的宠物饥饿模板缺失或无效，请先在模板管理中核对，或关闭自动喂宠。") from exc
 
 
 def apply_runtime_bindings(
@@ -148,10 +218,12 @@ def apply_runtime_bindings(
     pet_food_key: str | None = None,
     low_trigger: str | None = None,
     high_trigger: str | None = None,
+    hp_key: str | None = None,
+    mp_key: str | None = None,
 ) -> dict[str, Any]:
     """Validate and apply per-run key overrides to a detached copy of a resolved profile.
 
-    All four parameters default to ``None`` (keep character defaults unchanged).
+    All override parameters default to ``None`` (keep character defaults unchanged).
     Any non-``None`` value is strictly validated as a single known key and checked
     against movement, jump, supply, unselected attack keys, timed buffs, exit hide,
     macro triggers, loot, emergency stop hotkeys, and profile desktop hotkeys.
@@ -166,6 +238,8 @@ def apply_runtime_bindings(
         "pet_food_key": pet_food_key,
         "low_trigger": low_trigger,
         "high_trigger": high_trigger,
+        "hp_key": hp_key,
+        "mp_key": mp_key,
     }
     if all(val is None for val in raw_overrides.values()):
         return deepcopy(dict(profile))
@@ -193,7 +267,7 @@ def apply_runtime_bindings(
     if overrides["pet_food_key"] is not None:
         pet_cfg = desktop_pet(result)
         if not pet_cfg:
-            raise ValueError("--pet-food-key 当前配置未启用自动喂宠或缺少 hungry.png 模板")
+            raise ValueError("--pet-food-key 当前配置不支持喂宠，或宠物饥饿模板无效，请在模板管理中复核或检查内置 hungry.png。")
         avatar["pet_food"] = deepcopy(pet_cfg)
 
     if overrides["low_trigger"] is not None or overrides["high_trigger"] is not None:
@@ -227,6 +301,13 @@ def apply_runtime_bindings(
         eff_high = overrides["high_trigger"] if overrides["high_trigger"] is not None else _non_empty_str(raw_keys.get("jump_throw_high_trigger"))
         if eff_high:
             effective["high_trigger"] = _conflict_key(eff_high)
+
+    for field, name in (("hp_key", "potion_hp"), ("mp_key", "potion_mp")):
+        value = overrides[field] or _non_empty_str(bindings.get(name))
+        if value:
+            effective[field] = _conflict_key(value)
+        if overrides[field] is not None:
+            bindings[name] = raw_keys[name] = overrides[field]
 
     reserved = _collect_fixed_reserved(result, bindings, avatar, mode)
     owners: dict[str, str] = {}

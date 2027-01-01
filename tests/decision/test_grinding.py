@@ -204,7 +204,7 @@ def test_observed_patrol_progress_allows_combat_at_the_next_encounter():
     assert decisions[-1].target == "mob-2"
 
 
-def test_failed_recovery_latches_pause_until_new_goal():
+def test_failed_recovery_does_not_rearm_from_one_sample():
     decisions = replay(
         *(tick(at, 10) for at in range(6)),
         tick(6, 9, target="mob-1", hp=20),
@@ -215,6 +215,14 @@ def test_failed_recovery_latches_pause_until_new_goal():
     assert decisions[6].action is Action.HOLD
     assert decisions[6].state.session is Session.PAUSED
     assert decisions[7].action is Action.MOVE
+
+
+def test_failed_recovery_waits_for_consecutive_fresh_progress_on_original_goal():
+    decisions = replay(*(tick(at, 10) for at in range(6)), tick(6, 9), tick(7, 10),
+                       tick(8, 9), tick(9, 8))
+    assert all(item.action is Action.HOLD for item in decisions[5:9])
+    assert decisions[-1].action is Action.MOVE
+    assert decisions[-1].state.session is Session.RUNNING
 
 
 def test_new_run_after_stop_requires_new_observation():

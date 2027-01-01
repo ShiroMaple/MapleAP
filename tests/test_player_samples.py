@@ -177,30 +177,219 @@ def test_verified_id_only_reaches_selected_worker(gui, profile, mode):
     assert args[args.index("--character")+1] == who.character
     assert (args[0] == "--manual-assist") == (mode == "manual")
     assert who.name in win.panel.lbl_char.text()
-    body = W.QMessageBox.question.call_args.args[2]
+    W.QMessageBox.question.assert_not_called()
     avatar = loadout.resolve(profile, who.job, who.character)["loadout"]["character"]
-    assert avatar["keybindings"]["potion_mp"].upper() in body
+    for resource, button in (("hp", win.panel.hk_hp), ("mp", win.panel.hk_mp)):
+        assert button.key_name.casefold() == avatar["keybindings"]["potion_" + resource].casefold()
 
 
-def test_plate_only_never_authorizes_automatic_handoff(gui, profile, monkeypatch, capsys):
+@pytest.mark.parametrize("mode", ["auto", "manual"])
+def test_plate_only_enters_with_pose_dependent_actions_suspended(gui, profile, monkeypatch, capsys, mode):
     win, entry, tx = gui
     _, _, who = _enroll(profile, full=False)
     assert who.matched and not who.poses_ready
-    win.run.click()
+    win._choose_mode(mode)
     entry.found(who)
-    assert not tx.busy and not win.plan and not entry.arm.called
-    assert win.dashboard.note.text() == label("sample_manual_hint")
-    win.manual.click()
-    entry.found(who)
-    entry.focused.emit()
-    assert tx.busy and tx.start_args[-1][0] == "--manual-assist"
-    entry.shortcut.emit("toggle")
-    assert not win.run.isEnabled() and not tx.commands
+    if mode == "auto":
+        assert entry.arm.called and not tx.busy
+        entry.focused.emit()
+    assert tx.busy and (tx.start_args[-1][0] == "--manual-assist") == (mode == "manual")
     monkeypatch.setattr("sys.argv", ["trial", "--profile", "mscw_classic", "--job", who.job,
-                                     "--character", who.character, "--check-loadout"])
-    with pytest.raises(SystemExit) as exc:
-        trial_v15.main()
-    assert exc.value.code == 1 and "朝向" in capsys.readouterr().err
+                                     "--character", who.character, "--attack-key", "jump+a", "--check-loadout",
+                                     "--predict-attacks", "--one-shot", "--skip-aligned-turn"])
+    trial_v15.main()
+    outcome = capsys.readouterr().out
+    assert "缺少人物朝向" in outcome and "预测权限 关闭" in outcome
+
+
+def test_direct_preset_requires_verified_nameplate_and_uses_own_actions(gui, profile, monkeypatch):
+    win, entry, tx = gui
+    who = PlayerIdentity("Bandit", "Example7", "bandit")
+    monkeypatch.setattr(samples, "identify_player", lambda *a: who)
+    win._choose_mode("auto")
+    entry.found(who)
+    panel = win.panel
+    assert panel.job_picker.current_job() == who.job and panel._active_job().local_preset
+    assert win.sample_player.isEnabled() and who.name in panel.lbl_char.text()
+    with pytest.raises(ValueError, match="名牌"):
+        panel.arguments()
+    panel._job_widgets[who.job].spin_reach.setValue(179)
+    assert not tx.busy and not entry.arm.called
+    frame = _frame(profile)
+    chars = panel.sample_characters()
+    assert chars[who.job] is None
+    dialog = PlayerSampleDialog(win, profile, chars, lambda: frame, win.appearance.theme)
+    assert dialog.keys.text() != label("sample_actions_pending")
+    dialog.confirm.click()
+    dialog.commit.click()
+    assert dialog.saved and not dialog.saved.complete
+    matched = identify_player(frame, profile, chars.items(), read_line=Mock(side_effect=[who.job_text, who.name]))
+    assert matched.matched and matched.job == who.job and matched.character == dialog.saved.album.character
+    entry.found(matched)
+    assert panel._active_job().character == matched.character
+    args = panel.arguments()
+    assert args[args.index("--attack-reach")+1] == "179"
+    assert "--execute" in args and "--jump-macros" not in args
+    resolved = loadout.resolve(profile, who.job, matched.character, execute=True)
+    assert resolved["loadout"]["attack_strategy"] == "direct"
+    assert not loadout.exit_plan(resolved)
+    from src.gui.patrol_state import Round
+    from tools import patrol_assist
+    plan = Round.prepare(win.profile, args)
+    manual_args = patrol_assist._parse_args(plan.manual_arguments()[1:])
+    assisted, macros = patrol_assist._resolve_manual_profile(profile, manual_args)
+    assert assisted["loadout"]["character"]["character"] == matched.character and macros is None
+    from tests.test_v15 import run_pair
+    pipe, executor, keys = run_pair(resolved)
+    assert executor.pose_missing and not pipe.pose.samples and not keys.mock_calls
+    assert pipe.policy.attack_range.kind == "rect"
+    from src.decision import health_exit
+    monkeypatch.setattr(health_exit, "identify_player", lambda *_: matched)
+    assert health_exit._matches_player(frame, resolved)
+    monkeypatch.setattr(health_exit, "identify_player", lambda *_: HERO)
+    assert not health_exit._matches_player(frame, resolved)
+    assert panel.select_job("magician") and win.run.isEnabled()
+    entry.found(matched)
+    assert panel.job_picker.current_job() == "magician"  # passive rescan preserves manual choice
+    entry.found(HERO)
+    assert panel.job_picker.current_job() == "assassin" and panel.radio_execute.isChecked()
+
+
+@pytest.mark.parametrize("manual", [True, False])
+def test_verified_thief_can_use_assassin_skills_without_inheriting_its_identity(gui, profile, monkeypatch, manual):
+    from src.gui.patrol_state import Round
+    from tools import patrol_assist, patrol_annotation
+    win, entry, tx = gui
+    p = win.panel
+    who = PlayerIdentity("Thief", "Example7", "thief")
+    monkeypatch.setattr(samples, "identify_player", lambda *a: who)
+    pack = samples.SampleSet(profile, p.sample_characters())
+    for idx, side in enumerate(POSES):
+        pack.take(_frame(profile, idx), side)
+    saved = pack.save()
+    matched = identify_player(_frame(profile), profile, p.sample_characters().items(),
+                              read_line=Mock(side_effect=[who.job_text, who.name]))
+    assert matched.matched and matched.character == saved.album.character
+    entry.found(matched)
+    assert p._active_job().job == "thief" and p._active_job().character == matched.character
+    assert not p._active_job().capabilities.has_jump_macros and win.run.isEnabled()
+    p.job_picker.job_selected.emit("assassin")
+    assert p._active_job().character == matched.character
+    assert p._active_job().identity_job == "thief" and win.run.isEnabled()
+    p.radio_execute.setChecked(True)
+    plan = Round.prepare(win.profile, p.arguments())
+    assert plan.job == "assassin" and plan.character == matched.character and plan.jump_macros
+    assert not plan.hide_key
+    argv = plan.manual_arguments()[1:]
+    args = patrol_assist._parse_args(argv)
+    assert args.identity_job == "thief"
+    raw = loadout.with_identity_job(profile, args.identity_job)
+    resolved, macros = patrol_assist._resolve_manual_profile(raw, args)
+    assert macros and resolved["loadout"]["character"]["job"] == "thief"
+    assert not loadout.exit_plan(resolved)
+    assert resolved["loadout"]["templates"] == {k: saved.hashes[k] for k in ("plate", *POSES)}
+    with pytest.raises(ValueError):
+        loadout.resolve(profile, "assassin", matched.character)
+    with pytest.raises(ValueError):
+        loadout.resolve(loadout.with_identity_job(profile, "bandit"), "assassin", matched.character)
+    if p._active_mode() in ("paired", "same"):
+        assert patrol_annotation.parse_args(p.annotation_arguments()[1:]).identity_job == "thief"
+    win._choose_mode("manual" if manual else "auto")
+    entry.found(matched)
+    if manual:
+        assert not entry.arm.called  # manual assist waits for foreground without forcing it
+    else:
+        assert entry.arm.called and not tx.busy
+        entry.focused.emit()
+    assert tx.busy and "--identity-job" in tx.start_args[-1]
+    assert tx.start_args[-1][tx.start_args[-1].index("--character")+1] == matched.character
+
+
+def test_borrowed_preset_keeps_bundled_visuals_and_can_be_cleared(gui, profile):
+    win, entry, tx = gui
+    entry.found(HERO)
+    p = win.panel
+    p.job_picker.job_selected.emit("magician")
+    assert p._active_job().character == HERO.character and p._active_job().identity_job == HERO.job
+    raw = loadout.with_identity_job(profile, HERO.job)
+    other = loadout.resolve(raw, "magician", HERO.character)["loadout"]
+    original = loadout.resolve(profile, HERO.job, HERO.character)["loadout"]
+    assert other["templates"] == original["templates"]
+    assert other["character"]["pose_region"] == original["character"]["pose_region"]
+    assert other["job"]["job"] == "magician" and other["exit_strategy"] == "release"
+    p.job_picker.automatic.click()
+    assert p._active_job().job == HERO.job and not p.skill_override
+    p.job_picker.job_selected.emit("magician")
+    entry.found(PlayerIdentity("Magician", "Other", "magician", "shiftgolf", .99))
+    assert not p.skill_override and p._active_job().character == "shiftgolf" and not tx.busy
+
+
+def test_feeding_prompt_opens_same_client_and_disables_if_missing(gui, monkeypatch):
+    win, entry, tx = gui
+    p = win.panel
+    p.cb_pet_food.setChecked(False)
+    assert p.pet_template.isHidden()
+    monkeypatch.setattr("src.gui.patrol_panel.pet_template_source", lambda _: "none")
+    p.cb_pet_food.setChecked(True)
+    assert not p.pet_template.isHidden() and p.pet_template.toolTip()
+    assert p._selection().no_pet_food and not p._selection().pet_food_key
+    select = Mock()
+    def open_manager():
+        win._manager = SimpleNamespace(select_category=select)
+    monkeypatch.setattr(win, "open_manager", open_manager)
+    p.pet_template.click()
+    select.assert_called_once_with("pet_hungry", profile="mscw")
+    monkeypatch.setattr("src.gui.patrol_panel.pet_template_source", lambda _: "local")
+    win._manager_closed()
+    assert not p._selection().no_pet_food
+    p.set_session_locked(True, allow_live=True)
+    assert not p.pet_template.isEnabled()
+    p.set_session_locked(False)
+    assert p.pet_template.isEnabled() and not tx.busy
+
+
+@pytest.mark.parametrize("previous,save", [(False, True), (False, False), (True, True), (True, False)])
+def test_read_frame_owns_only_temporary_preview(gui, profile, monkeypatch, previous, save):
+    from src.core.context import context
+
+    win, entry, tx = gui
+    capture = Mock()
+    win.preview_factory = Mock(return_value=capture)
+    win.timer.stop()
+    if previous:
+        win._toggle_preview()
+    image = _frame(profile)
+
+    def exercise(dialog):
+        assert win._monitor is previous
+        dialog.use_frame.click()
+        assert win._monitor and win.source is capture and dialog._poll.isActive()
+        assert not dialog.samples.identity
+        # Simulate delivery through the normal preview widget only after a new frame.
+        win._picture = QtGui.QPixmap.fromImage(QtGui.QImage(
+            image.data, image.shape[1], image.shape[0], image.strides[0], QtGui.QImage.Format.Format_BGR888))
+        if not previous:
+            win._seq = context.latest_frame_seq
+            dialog._read_pending()
+            assert not dialog.samples.identity
+        win._seq = context.latest_frame_seq + 1
+        dialog._read_pending()
+        assert dialog.samples.identity and not dialog._poll.isActive()
+        if save:
+            dialog.confirm.click()
+            dialog.commit.click()
+            assert dialog.saved
+        else:
+            dialog.reject()
+        return dialog.result()
+
+    monkeypatch.setattr(PlayerSampleDialog, "exec", exercise)
+    win.open_samples()
+    capture.start.assert_called_once()
+    assert capture.stop.call_count == int(not previous)
+    assert win._monitor is previous and not win._sampling and not tx.busy and not entry.arm.called
+    if previous:
+        win._toggle_preview()
 
 
 def test_dialog_capture_review_and_pending_character(gui, profile, qapp):

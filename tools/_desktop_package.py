@@ -9,8 +9,8 @@ from typing import Iterable
 
 DEFAULT_CONFIG = "config/config_default.yaml"
 
-PROFILE_CONFIGS = ("config/profiles/classic_cn.yaml", "config/profiles/mscw.yaml")
-LAYOUT_CONFIGS = ("config/layouts/mscw/modern.yaml",)
+PROFILE_CONFIGS = ("config/profiles/classic_cn.yaml", "config/profiles/classic_cn/loadouts.yaml", "config/profiles/mscw.yaml")
+LAYOUT_CONFIGS = ("config/layouts/mscw/modern.yaml", "config/layouts/classic_cn/modern.yaml")
 MSCW_CLASSIC_CONFIGS = tuple(
     f"config/profiles/mscw_classic/{name}"
     for name in (
@@ -23,8 +23,6 @@ MSCW_CLASSIC_CONFIGS = tuple(
     )
 )
 DESKTOP_RESOURCES = (
-    "tools/paired_editor.html",
-    "tools/patrol_bounds.html",
     "resources/icons/MSAP.ico",
     *(f"resources/ui/{name}.png" for name in (
         "logo", "autumn", "moon", "meadow", "sakura", "check-light", "check-dark",
@@ -49,12 +47,18 @@ def _norm(path: str) -> str:
     return posixpath.normpath(path.replace("\\", "/")).lower()
 
 
+def _linked(path: Path) -> bool:
+    # Windows junctions can point back into private subdirectories of the
+    # export. A root-containment check alone would accept such a redirect.
+    return path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction())
+
+
 def _require_file(root: Path, root_resolved: Path, rel: str) -> None:
     current = root
     for part in PurePosixPath(rel).parts:
         current = current / part
-        if current.is_symlink():
-            raise RuntimeError(f"Symlink not allowed in config path: {rel}")
+        if _linked(current):
+            raise RuntimeError(f"Symlink or junction not allowed in config path: {rel}")
     if not current.is_file():
         raise RuntimeError(f"Missing required config file: {rel}")
     if not current.resolve().is_relative_to(root_resolved):
@@ -69,8 +73,8 @@ def config_files(root: Path) -> tuple[str, ...]:
     for rel in selected:
         _require_file(base, base_resolved, rel)
     layouts_dir = base / "config" / "layouts"
-    if layouts_dir.is_symlink():
-        raise RuntimeError("Symlink not allowed in config path: config/layouts")
+    if _linked(layouts_dir):
+        raise RuntimeError("Symlink or junction not allowed in config path: config/layouts")
     # Old source exports have the retired top-level profile instead. Never
     # include it, and require the current layout for every migrated export.
     if layouts_dir.exists() or not (base / "config/profiles/mscw_modern.yaml").is_file():

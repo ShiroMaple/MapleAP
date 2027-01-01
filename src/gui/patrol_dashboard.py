@@ -76,9 +76,86 @@ class VitalBar(QtWidgets.QProgressBar):
         self.setValue(0)
         self.setFormat(name + "  —")
         self.setAccessibleName(name)
-        self.setFixedHeight(30)
+        self.setFixedHeight(44)
         self.setSizePolicy(_IGNORED, _FIXED)
         self.setFont(make_ui_font(pixel_size=MIN_UI_FONT_PX, bold=True))
+
+    def bind_threshold(self, spin, key):
+        """Move the existing editors here so dragging and typing share one value."""
+        self._spin = spin
+        self._dragging = False
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        row = QtWidgets.QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 15)
+        row.setSpacing(5)
+        row.addStretch(1)
+        self._caption = _make_label("patrolThreshold", MIN_UI_FONT_PX, h_policy=_PREFERRED)
+        self._caption.setTextFormat(Qt.TextFormat.PlainText)
+        self._caption.setBuddy(spin)
+        row.addWidget(self._caption)
+        spin.setRange(0, 100)
+        spin.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        spin.setButtonSymbols(QtWidgets.QAbstractSpinBox.ButtonSymbols.NoButtons)
+        spin.setKeyboardTracking(False)
+        spin.setSuffix("%")
+        spin.setFixedWidth(55)
+        spin.setSpecialValueText("")
+        spin.setAccessibleName(self.accessibleName() + " %")
+        row.addWidget(spin)
+        key.setMinimumWidth(54)
+        key.setMaximumWidth(78)
+        row.addWidget(key)
+        spin.valueChanged.connect(self.sync_threshold)
+        self.sync_threshold()
+
+    def sync_threshold(self):
+        self.setCursor(Qt.CursorShape.SizeHorCursor if self._spin.isEnabled() else Qt.CursorShape.ArrowCursor)
+        self.setToolTip(str(tr("patrol_controls.threshold_tip")))
+        self._spin.setToolTip(self.toolTip())
+        self._caption.setText(str(tr("patrol_controls.threshold_label")) + " <" if self._spin.value()
+                              else str(tr("patrol_controls.threshold_off")))
+        self.update()
+
+    def commit_threshold(self):
+        if self._spin.isEnabled() and self._spin.hasFocus():
+            self._spin.interpretText()
+
+    def _seek(self, event):
+        x = event.position().x() if hasattr(event, "position") else event.pos().x()
+        self._spin.setValue(round(100 * (x - 6) / max(1, self.width() - 12)))
+
+    def mousePressEvent(self, event):
+        if (event.button() == Qt.MouseButton.LeftButton and hasattr(self, "_spin")
+                and self._spin.isEnabled()):
+            self._dragging = True
+            self._seek(event)
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if getattr(self, "_dragging", False) and self._spin.isEnabled():
+            self._seek(event)
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and getattr(self, "_dragging", False):
+            self._dragging = False
+            if self._spin.isEnabled():
+                self._seek(event)
+            return
+        super().mouseReleaseEvent(event)
+
+    def keyPressEvent(self, event):
+        if hasattr(self, "_spin") and self._spin.isEnabled():
+            if event.key() in (Qt.Key.Key_Left, Qt.Key.Key_Down):
+                self._spin.stepDown()
+                return
+            if event.key() in (Qt.Key.Key_Right, Qt.Key.Key_Up):
+                self._spin.stepUp()
+                return
+        super().keyPressEvent(event)
 
     def paintEvent(self, event):
         p = QtGui.QPainter(self)
@@ -87,6 +164,8 @@ class VitalBar(QtWidgets.QProgressBar):
         color = QtGui.QColor("#f16d77" if self._hp else "#5793ef")
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(color)
+        p.save()
+        p.translate(0, 6)
         if self._hp:
             heart = QtGui.QPainterPath(QtCore.QPointF(6, 15))
             heart.cubicTo(-7, 5, 3, 0, 6, 5)
@@ -99,10 +178,12 @@ class VitalBar(QtWidgets.QProgressBar):
         p.setPen(QtGui.QColor(t.text))
         metric, _, reading = self.text().partition(" ")
         p.drawText(QtCore.QRect(17, 0, 25, 17), Qt.AlignmentFlag.AlignVCenter, metric)
-        width = max(0, self.width() - 42)
+        right = self._caption.x() - 4 if hasattr(self, "_caption") else self.width()
+        width = max(0, right - 42)
         value = p.fontMetrics().elidedText(reading.strip(), Qt.TextElideMode.ElideRight, width)
-        p.drawText(QtCore.QRect(42, 0, width, 17),
-                   Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, value)
+        p.drawText(QtCore.QRect(42, 0, width, 17), Qt.AlignmentFlag.AlignVCenter, value)
+        p.restore()
+        p.translate(0, 14)
         p.setPen(Qt.PenStyle.NoPen)
         track = QtGui.QColor(color)
         track.setAlpha(60 if t.dark else 45)
@@ -113,6 +194,16 @@ class VitalBar(QtWidgets.QProgressBar):
                     p.drawRect(x, 21, min(9, length - x), 8)
             elif length:
                 p.drawRoundedRect(0, 21, length, 6, 3, 3)
+        if hasattr(self, "_spin"):
+            x = 6 + round((self.width() - 12) * self._spin.value() / 100)
+            edge = QtGui.QColor(t.text)
+            if not self._spin.isEnabled():
+                edge.setAlpha(120)
+            p.setPen(QtGui.QPen(edge, 2 if self.hasFocus() else 1))
+            p.setBrush(QtGui.QColor(t.panel))
+            p.drawRoundedRect(x - 4, 18, 8, 11, 0 if t.pixel else 4, 0 if t.pixel else 4)
+            p.setPen(QtGui.QPen(color, 2))
+            p.drawLine(x, 21, x, 26)
         p.end()
 
 
@@ -131,6 +222,7 @@ class PatrolPreview(QtWidgets.QLabel):
         self._frame = None
         self.idle = True
         self.frame_badge = ""
+        self.evidence = None
         self.radius = 12
 
     # QTabWidget consults page hints even when the label uses Ignored.
@@ -175,6 +267,15 @@ class PatrolPreview(QtWidgets.QLabel):
     def paintEvent(self, event):
         if not self.idle or not self.text() or self.art.isNull():
             super().paintEvent(event)
+            if self.evidence and self._frame is not None:
+                from src.gui.patrol_evidence import paint_evidence
+                area = QtCore.QRectF(self.pixmap().rect())
+                area.moveCenter(QtCore.QRectF(self.contentsRect()).center())
+                painter = QtGui.QPainter(self)
+                try:
+                    paint_evidence(painter, area, self.evidence, layers=getattr(self, "evidence_layers", None))
+                finally:
+                    painter.end()
             if self._frame is not None and self.frame_badge:
                 # Overlay on the widget only. Keep the saved capture unchanged.
                 painter = QtGui.QPainter(self)
@@ -219,7 +320,7 @@ class StatusFields(QtWidgets.QFrame):
     def __init__(self, rows):
         super().__init__()
         self.setObjectName("patrolFacts")
-        self.setMinimumHeight(92)
+        self.setMinimumHeight(87)
         self.setMaximumHeight(186)
         self.setSizePolicy(_PREFERRED, _IGNORED)
         self.rows = []
@@ -243,8 +344,8 @@ class StatusFields(QtWidgets.QFrame):
             self.rows.append((icon, labels, title, value))
         self._arrange(False)
 
-    def apply_theme(self, theme: Theme, classic: bool):
-        names = ("pin", "target", "preview") if classic else ("activity", "target", "keys")
+    def apply_theme(self, theme: Theme):
+        names = ("activity", "target", "keys")
         for name, (icon, *_) in zip(names, self.rows):
             icon.setPixmap(symbol(name, theme.accent).pixmap(16, 16))
 
@@ -274,14 +375,17 @@ class PatrolDashboard(QtWidgets.QWidget):
         self.setObjectName("PatrolDashboard")
         self.setFont(make_ui_font(pixel_size=MIN_UI_FONT_PX))
         self._theme = MAPLE
-        self._classic = bool(getattr(parent, "_cn", False))
         self._compact = False
         self._build_ui()
 
     def apply_theme(self, theme: Theme) -> None:
         self._theme = theme
         self.preview.set_scene(theme, self._compact)
-        self.fields.apply_theme(theme, self._classic)
+        self.efficiency.apply_theme(theme)
+        self.tabs.setTabIcon(2, symbol("activity", theme.accent))
+        for button, icon in ((self.layers, "layers"), (self.mark, "camera"), (self.review, "play")):
+            button.setIcon(symbol(icon, theme.accent))
+        self.fields.apply_theme(theme)
         for gauge in (self.hp, self.mp):
             gauge.theme = theme
             gauge.update()
@@ -304,28 +408,15 @@ class PatrolDashboard(QtWidgets.QWidget):
             direction.RightToLeft if self._theme.pixel else direction.LeftToRight))
         self.layout().setSpacing(9 if compact else 19 if self._theme.pixel else 15)
         self.tabs.tabBar().setVisible(not compact)
+        self.tabs.setMinimumHeight(80 if compact else 112)
         self.folder_holder.setVisible(not compact)
         self.media.setMaximumHeight(126 if compact else 16777215)
         self.layout().setStretch(0, 2 if compact else 7)
         self.layout().setStretch(1, 6 if compact else 3)
-        side = self._theme.pixel or compact
-        parent = self.card if side else self.media
-        if self.vitals.parentWidget() != parent:
-            if side:
-                self.card.layout().insertWidget(1, self.vitals)
-            else:
-                self.media.layout().addWidget(self.vitals)
-            self.vitals.show()
-        tone(self.vitals, "side" if side else "strip")
-        self.vitals.layout().setDirection(direction.TopToBottom if side else direction.LeftToRight)
-        margins = (0, 1, 0, 3) if side else (15, 9, 15, 9)
-        self.vitals.layout().setContentsMargins(*margins)
-        self.vitals.layout().setSpacing(6 if side else 17)
-        self.vitals.layout().setStretch(0, 0 if side else 2)
-        self.vitals.layout().setStretch(1, 0 if side else 4)
+        self.identity.setVisible(compact and bool(self.identity.text()))
         layout = self.card.layout()
-        layout.setContentsMargins(14, 11, 14, 11)
-        layout.setSpacing(5 if side else 9)
+        layout.setContentsMargins(14, 8, 14, 8)
+        layout.setSpacing(4 if compact else 5)
 
     def paintEvent(self, event):
         super().paintEvent(event)
@@ -364,6 +455,9 @@ class PatrolDashboard(QtWidgets.QWidget):
 
         self.tabs.addTab(self.preview, "")
         self.tabs.addTab(self.history, "")
+        from src.gui.patrol_efficiency import EfficiencyPanel
+        self.efficiency = EfficiencyPanel()
+        self.tabs.addTab(self.efficiency, "")
 
         self.folder = QtWidgets.QPushButton(self.tabs)
         self.folder.setObjectName("patrolFolderBtn")
@@ -373,6 +467,15 @@ class PatrolDashboard(QtWidgets.QWidget):
         self.folder_holder = QtWidgets.QWidget(self.tabs)
         folder_row = QtWidgets.QHBoxLayout(self.folder_holder)
         folder_row.setContentsMargins(0, 0, 0, 0)
+        folder_row.setSpacing(4)
+        self.layers, self.mark, self.review = (QtWidgets.QPushButton(self.tabs) for _ in range(3))
+        self.layers.setCheckable(True)
+        for button in (self.layers, self.mark, self.review):
+            button.setObjectName("patrolFolderBtn")
+            button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.setFont(make_ui_font(pixel_size=MIN_UI_FONT_PX))
+            folder_row.addWidget(button)
         folder_row.addWidget(self.folder)
         self.tabs.setCornerWidget(self.folder_holder, Qt.Corner.TopRightCorner)
         self.media = QtWidgets.QWidget(self)
@@ -380,21 +483,7 @@ class PatrolDashboard(QtWidgets.QWidget):
         media.setContentsMargins(0, 0, 0, 0)
         media.setSpacing(7)
         media.addWidget(self.tabs, 1)
-        self.tabs.setMinimumHeight(112)
 
-        self.vitals = QtWidgets.QFrame(self.media)
-        self.vitals.setObjectName("patrolReadings")
-        readings = QtWidgets.QHBoxLayout(self.vitals)
-        self.identity = _make_label("patrolIdentity", 13, bold=True, word_wrap=True, v_policy=_PREFERRED)
-        self.identity.setMaximumHeight(37)
-        readings.addWidget(self.identity, 2)
-        metrics = QtWidgets.QHBoxLayout()
-        metrics.setSpacing(16)
-        self.hp, self.mp = VitalBar("HP"), VitalBar("MP")
-        metrics.addWidget(self.hp, 1)
-        metrics.addWidget(self.mp, 1)
-        readings.addLayout(metrics, 4)
-        media.addWidget(self.vitals)
         root.addWidget(self.media, 7)
 
         self.card = card = QtWidgets.QFrame(self)
@@ -416,9 +505,8 @@ class PatrolDashboard(QtWidgets.QWidget):
         head.addWidget(self.caption, 1)
         head.addWidget(self.clock, 0)
         layout.addLayout(head)
-        self.authority_row = QtWidgets.QHBoxLayout()
-        self.authority_row.setContentsMargins(0, 0, 0, 0)
-        layout.addLayout(self.authority_row)
+        self.identity = _make_label("patrolIdentity", 13, bold=True)
+        layout.addWidget(self.identity)
 
         top_left = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop
         self.decision = _make_label("patrolDecision", 19, bold=True, word_wrap=True, align=top_left, v_policy=_PREFERRED)
@@ -429,9 +517,7 @@ class PatrolDashboard(QtWidgets.QWidget):
         self.detail.setMaximumHeight(38)
         layout.addWidget(self.decision)
         layout.addWidget(self.detail)
-        layout.addSpacing(3)
         layout.addWidget(_make_divider())
-        layout.addSpacing(3)
 
         self.feedback_title = _make_label("patrolFieldTitle", MIN_UI_FONT_PX)
         self.feedback = _make_label("patrolFeedback", 13, bold=True)
@@ -443,10 +529,24 @@ class PatrolDashboard(QtWidgets.QWidget):
                                     (self.target_title, self.target),
                                     (self.recent_title, self.recent)))
         layout.addWidget(self.fields, 1)
+        self.vitals = QtWidgets.QFrame(card)
+        self.vitals.setObjectName("patrolReadings")
+        tone(self.vitals, "side")
+        readings = QtWidgets.QVBoxLayout(self.vitals)
+        readings.setContentsMargins(0, 0, 0, 0)
+        readings.setSpacing(7)
+        self.hp, self.mp = VitalBar("HP"), VitalBar("MP")
+        readings.addWidget(self.hp)
+        readings.addWidget(self.mp)
+        layout.addWidget(self.vitals)
+
+        # The footer owns the permission switch and its active safety message.
+        self.authority = QtWidgets.QWidget()
+        self.authority_row = QtWidgets.QHBoxLayout(self.authority)
+        self.authority_row.setContentsMargins(0, 0, 0, 0)
         self.note = _make_label("patrolNote", MIN_UI_FONT_PX, word_wrap=True, v_policy=_PREFERRED)
-        self.note.setMinimumHeight(44)
-        self.note.setMaximumHeight(78)
-        layout.addWidget(self.note)
+        self.note.setMinimumHeight(36)
+        self.note.setMaximumHeight(80)
 
         root.addWidget(card, 3)
         self._arrange()

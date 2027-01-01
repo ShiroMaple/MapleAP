@@ -21,9 +21,10 @@ KEYS = ("shift", "end")
 @pytest.fixture
 def calibration(tmp_path, monkeypatch):
     def locate(path):
-        prefix = f"assets/templates/profiles/{PROFILE}/"
-        assert path.startswith(prefix)
-        return str(tmp_path / path.removeprefix(prefix))
+        prefix = Path("assets/templates/profiles") / PROFILE
+        asset = Path(path)
+        assert asset.is_relative_to(prefix) and ".." not in asset.parts
+        return str(tmp_path / asset.relative_to(prefix))
 
     monkeypatch.setattr(stock_module, "resolve_resource_path", locate)
 

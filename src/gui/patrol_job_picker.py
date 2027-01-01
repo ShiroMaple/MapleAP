@@ -24,13 +24,14 @@ from src.gui.qt_compat import (
 from src.gui.patrol_theme import MOON, Theme
 from src.gui.theme import MIN_UI_FONT_PX, make_ui_font
 
-# Classic advancement hierarchy using jobs.names IDs: beginner + 4 first-job branches + 10 second-job classes.
+# Desktop groups are shared. A row's capabilities still come from its own client profile.
 JOB_TREE: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("beginner", ()),
     ("warrior", ("fighter", "page", "spearman")),
     ("magician", ("fp_wizard", "il_wizard", "cleric")),
     ("bowman", ("hunter", "crossbowman")),
     ("thief", ("assassin", "bandit")),
+    ("pirate", ("brawler", "gunslinger", "marauder", "outlaw", "buccaneer", "corsair")),
 )
 
 _JOB_ID_ROLE = int(Qt.ItemDataRole.UserRole) + 1
@@ -79,10 +80,12 @@ class PatrolJobPicker(QWidget):
     """Compact dropdown button opening a frameless QTreeWidget popup for job selection."""
 
     job_selected = Signal(str)
+    automatic_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._jobs: dict[str, JobSpec] = {}
+        self._pending: frozenset[str] = frozenset()
         self._current_job: str = ""
         self._unavailable_reason: str = ""
         self._items: dict[str, QTreeWidgetItem] = {}
@@ -114,6 +117,12 @@ class PatrolJobPicker(QWidget):
         pop_layout.setContentsMargins(4, 4, 4, 4)
         pop_layout.setSpacing(0)
 
+        self.automatic = QPushButton(tr("patrol_controls.auto_job"), self.popup)
+        self.automatic.setFont(base_font)
+        self.automatic.setMinimumHeight(28)
+        self.automatic.clicked.connect(self.hide_popup)
+        self.automatic.clicked.connect(lambda: self.automatic_requested.emit())
+        pop_layout.addWidget(self.automatic)
         self.tree = QTreeWidget(self.popup)
         self.tree.setObjectName("patrolJobTree")
         self.tree.setColumnCount(2)
@@ -159,8 +168,9 @@ class PatrolJobPicker(QWidget):
         for job_id, item in self._items.items():
             self._apply_item_text(item, job_id, self._jobs.get(job_id))
 
-    def set_jobs(self, jobs: Sequence[JobSpec], *, unavailable_reason: str = "") -> None:
+    def set_jobs(self, jobs: Sequence[JobSpec], *, pending_jobs=(), unavailable_reason: str = "") -> None:
         self._jobs = {job.job: job for job in jobs}
+        self._pending = frozenset(pending_jobs).difference(self._jobs)
         self._unavailable_reason = unavailable_reason
         if self._current_job and not self.is_selectable(self._current_job):
             self._current_job = ""
@@ -173,7 +183,7 @@ class PatrolJobPicker(QWidget):
 
     def is_selectable(self, job_id: str) -> bool:
         spec = self._jobs.get(job_id)
-        return bool(spec is not None and not spec.error)
+        return job_id in self._pending or bool(spec is not None and not spec.error)
 
     def item_for_job(self, job_id: str) -> QTreeWidgetItem | None:
         return self._items.get(job_id)
@@ -198,7 +208,7 @@ class PatrolJobPicker(QWidget):
 
     def _make_item(self, job_id: str) -> QTreeWidgetItem:
         spec = self._jobs.get(job_id)
-        selectable = bool(spec is not None and not spec.error)
+        selectable = self.is_selectable(job_id)
         item = QTreeWidgetItem()
         item.setData(0, _JOB_ID_ROLE, job_id)
         item.setData(0, _SELECTABLE_ROLE, selectable)
@@ -222,7 +232,7 @@ class PatrolJobPicker(QWidget):
         return item
 
     def _apply_item_text(self, item: QTreeWidgetItem, job_id: str, spec: JobSpec | None) -> None:
-        selectable = bool(spec is not None and not spec.error)
+        selectable = self.is_selectable(job_id)
         item.setText(0, job_display_name(job_id))
         item.setText(1, job_status_text(spec))
 
@@ -235,6 +245,10 @@ class PatrolJobPicker(QWidget):
             else:
                 item.setForeground(1, QColor(self._theme.disabled))
             tip = f"{job_id} / {spec.character} · {job_status_text(spec)}"
+        elif job_id in self._pending:
+            item.setForeground(0, QColor(self._theme.text))
+            item.setForeground(1, QColor(self._theme.warn))
+            tip = str(tr("patrol_ui.sample_identity_only"))
         elif spec is not None and spec.error:
             item.setForeground(0, QColor(self._theme.disabled))
             item.setForeground(1, QColor(self._theme.disabled))
@@ -266,7 +280,7 @@ class PatrolJobPicker(QWidget):
             if children:
                 parent_item.setExpanded(expanded.get(parent_id, True))
 
-        for extra_id in self._jobs:
+        for extra_id in (*self._jobs, *sorted(self._pending)):
             if extra_id not in known:
                 self.tree.addTopLevelItem(self._make_item(extra_id))
 
@@ -275,7 +289,7 @@ class PatrolJobPicker(QWidget):
 
     def _update_button(self) -> None:
         spec = self._jobs.get(self._current_job)
-        if not self._jobs or spec is None:
+        if not self.is_selectable(self._current_job):
             empty_text = str(tr("patrol_controls.job_picker_empty"))
             self.button.setText(empty_text)
             tip = (
@@ -286,12 +300,13 @@ class PatrolJobPicker(QWidget):
             self.button.setToolTip(tip)
             return
         sep = str(tr("patrol_controls.job_header_sep"))
-        text = f"{job_display_name(spec.job)}{sep}{job_status_text(spec)}"
+        text = f"{job_display_name(self._current_job)}{sep}{job_status_text(spec)}"
         self.button.setText(text)
         fm = self.button.fontMetrics()
         min_w = max(210, fm.horizontalAdvance(text) + 38)
         self.button.setMinimumWidth(min_w)
-        self.button.setToolTip(f"{spec.job} / {spec.character} · {str(tr('patrol_controls.job_picker_tip'))}")
+        self.button.setToolTip(self._items[self._current_job].toolTip(0) if spec is None else
+                               f"{spec.job} / {spec.character} · {str(tr('patrol_controls.job_picker_tip'))}")
 
     def _row_height(self) -> int:
         return max(28, self.tree.fontMetrics().height() + 8)
@@ -317,7 +332,7 @@ class PatrolJobPicker(QWidget):
         self.tree.setColumnWidth(1, max_status)
         width = max(280, self.button.width(), min(480, max_name + max_status + 24))
         row_h = max(self._row_height(), self.tree.sizeHintForRow(0))
-        height = max(140, max(row_count, 1) * row_h + 14)
+        height = max(140, max(row_count, 1) * row_h + 14) + self.automatic.sizeHint().expandedTo(self.automatic.minimumSize()).height()
         return width, height
 
     def _position_popup(self) -> None:
@@ -388,6 +403,7 @@ class PatrolJobPicker(QWidget):
         return super().eventFilter(obj, event)
 
     def retranslate_ui(self) -> None:
+        self.automatic.setText(tr("patrol_controls.auto_job"))
         for job_id, item in self._items.items():
             self._apply_item_text(item, job_id, self._jobs.get(job_id))
         if self.popup.isVisible():

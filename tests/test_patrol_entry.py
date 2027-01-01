@@ -51,6 +51,90 @@ def test_desktop_hotkey_edges_and_stop_wins():
     assert keys.poll() is None
 
 
+def test_capture_shortcut_uses_physical_edges_and_yields_to_mode_and_stop(monkeypatch):
+    from types import SimpleNamespace
+    monkeypatch.setattr(patrol_entry, "sys", SimpleNamespace(platform="win32"))
+    for profile in ("mscw_classic", "mscw_modern", "classic_cn"):
+        choices = patrol_entry.capture_keys(config.profile_data(profile))
+        assert next(iter(choices)) == "f7" and "f11" not in choices
+        assert choices["f7"] == 0x76 and choices["pause"] == 0x13
+    held = {choices["f7"]}
+    guard = Mock()
+    guard._resolve_hotkey_vk.side_effect = [9, 8]
+    guard._is_key_pressed.side_effect = held.__contains__
+    keys = DesktopKeys(dict(toggle="one", stop="two"), guard)
+    keys.set_capture(choices["f7"])
+    assert keys.poll() is None
+    for chord, action in ((set(), "capture"), ({8}, "toggle"), ({8, 9}, "stop")):
+        held.clear()
+        assert keys.poll() is None
+        held.update(chord | {choices["f7"]})
+        assert keys.poll() == action and keys.poll() is None
+        held.difference_update(chord)
+        assert keys.poll() is None
+    keys.set_capture(0)
+    held.clear()
+    assert keys.poll() is None
+    held.add(choices["f7"])
+    assert keys.poll() is None
+
+
+@pytest.mark.parametrize("profile", ("mscw_classic", "mscw_modern", "classic_cn"))
+def test_capture_prefers_f7_and_skips_occupied_shortcuts(profile, monkeypatch):
+    from types import SimpleNamespace
+    import sys
+    options = config.profile_data(profile)
+    monkeypatch.setattr(patrol_entry, "sys", SimpleNamespace(platform="darwin"))
+    members = {name: SimpleNamespace(value=SimpleNamespace(vk=code))
+               for name, code in (("f7", 0x62), ("f13", 0x69))}
+    monkeypatch.setitem(sys.modules, "pynput.keyboard", SimpleNamespace(Key=SimpleNamespace(__members__=members)))
+    assert patrol_entry.capture_keys(options) == {"f7": 0x62, "f13": 0x69}
+    options["desktop_hotkeys"]["toggle"] = "F7"
+    assert patrol_entry.capture_keys(options) == {"f13": 0x69}
+    options["desktop_hotkeys"]["toggle"] = "f8"
+    options["keybindings"]["attack"] = "F7"
+    assert patrol_entry.capture_keys(options) == {"f13": 0x69}
+    monkeypatch.setattr(patrol_entry, "sys", SimpleNamespace(platform="win32"))
+    assert next(iter(patrol_entry.capture_keys(options))) == "pause"
+    options["keybindings"]["attack"] = "ctrl"
+    options.setdefault("safety", {})["focus_guard"] = {"terminate_hotkey": "F7"}
+    assert "f7" not in patrol_entry.capture_keys(options)
+
+
+@pytest.mark.parametrize("assignment", (
+    {"keybindings": {"timed_buffs": {"keys": {"haste": "f7"}}}},
+    {"keybindings": {"exit_hide": {"key": "F7"}}},
+    {"vision": {"pet_food": {"key": "F7"}}},
+    {"loadout": {"character": {"buff_keys": {"booster": "F7"}}}},
+    {"loadout": {"character": {"keybindings": {"attack": "F7"}}}},
+    {"patrol_desktop": {"hp_stop_action": "town", "town_key": "F7"}},
+))
+def test_capture_shortcut_yields_to_nested_actions(assignment, monkeypatch):
+    from types import SimpleNamespace
+    monkeypatch.setattr(patrol_entry, "sys", SimpleNamespace(platform="win32"))
+    options = config.profile_data("classic_cn")
+    options.update(assignment)
+    assert next(iter(patrol_entry.capture_keys(options))) == "pause"
+
+
+def test_cn_preview_shortcut_on_mac_cannot_toggle_patrol(monkeypatch, qapp):
+    from types import SimpleNamespace
+    import sys
+    keys = Mock()
+    keys.poll.side_effect = ["toggle", "capture"]
+    monkeypatch.setattr(patrol_entry, "DesktopKeys", lambda *_: keys)
+    monkeypatch.setattr(patrol_entry.patrol_platform, "is_windows", lambda: False)
+    monkeypatch.setattr(patrol_entry, "sys", SimpleNamespace(platform="darwin"))
+    monkeypatch.setitem(sys.modules, "Quartz", SimpleNamespace(CGPreflightListenEventAccess=lambda: True))
+    entry = DesktopEntry(None, config.profile_data("classic_cn"), [])
+    entry.poller.stop()
+    results = []
+    entry.shortcut.connect(results.append)
+    entry._poll()
+    entry._poll()
+    assert results == ["capture"]
+
+
 class Transport(QtCore.QObject):
     packet = Signal(object)
     log = Signal(str)
@@ -151,7 +235,7 @@ def test_automatic_scan_switches_job_then_waits_for_focus_before_worker(gui, exe
     assert not tx.busy and entry.arm.call_count == 2
     entry.focused.emit()
     assert tx.busy and win.mode_switch.active is win.run
-    assert QMessageBox.question.call_count == int(execute)
+    assert not QMessageBox.question.called
 
 
 @pytest.mark.parametrize("phase", ["scan", "focus", "worker", "handoff"])
@@ -169,16 +253,60 @@ def test_global_stop_discards_late_scan_focus_and_transitions(gui, phase):
     entry.scanned.emit(epoch, GAME, HERO, "")
     entry.focused.emit()
     if phase in ("worker", "handoff"):
-        assert tx.commands[-1] == "takeover"
-        tx.finish("paused")
-        assert win._locked
-        entry.shortcut.emit("stop")
-        assert win._locked
-        win.takeover.click()
-        assert not win._locked
+        assert tx.commands[-1] == "global_stop"
+        assert not win.takeover.isEnabled()
+        tx.finish("global_stop")
+        assert not win._locked and win.state == "ended"
     assert not tx.busy and win.plan is None
     assert len(tx.start_args) == int(phase in ("worker", "handoff"))
     assert win.profile_box.isEnabled() and win.mode_switch.active is None
+
+
+def test_capture_requires_foreground_and_obeys_stop(gui):
+    win, entry, tx = gui
+    win.preview_factory = Mock()
+    win.capture_key = "F7"
+    entry.accepts_toggle = Mock(return_value=False)
+    entry.shortcut.emit("capture")
+    win.preview_factory.assert_not_called()
+    entry.accepts_toggle.return_value = True
+    entry.shortcut.emit("capture")
+    source = win.preview_factory.return_value
+    source.start.assert_called_once()
+    assert win._monitor and label("preview_off") in win.capture.text()
+    entry.shortcut.emit("capture")
+    source.stop.assert_called_once()
+    assert not win._monitor and label("preview_on") in win.capture.text()
+    entry.shortcut.emit("capture")
+    entry.shortcut.emit("stop")
+    assert not win._monitor and win.source is None and not tx.start_args
+    win.capture_actions[""].trigger()
+    entry.shortcut.emit("capture")
+    assert not win.capture_key and not win._monitor
+
+
+@pytest.mark.parametrize("manual", [False, True])
+def test_f8_uses_worker_capture_without_second_grabber(gui, manual):
+    win, entry, tx = gui
+    win.preview_factory = Mock()
+    win.capture_key = "F7"
+    entry.shortcut.emit("toggle")
+    if manual:
+        entry.shortcut.emit("toggle")
+    entry.found()
+    if not manual:
+        entry.focused.emit()
+    assert tx.busy and win._active_mode == ("manual" if manual else "auto")
+    assert not win.capture.isHidden() and not win.capture.isEnabled()
+    assert label("preview_off") in win.capture.text()
+    assert win.capture.toolTip() == label("capture_required")
+    entry.shortcut.emit("capture")
+    assert tx.busy and not tx.commands
+    entry.shortcut.emit("stop")
+    tx.finish("global_stop")
+    assert win.capture.isEnabled() and label("preview_on") in win.capture.text()
+    assert not win._monitor and win.source is None
+    win.preview_factory.assert_not_called()
 
 
 def test_f8_during_delayed_activation_cancels_the_transfer(gui):
@@ -213,19 +341,13 @@ def test_visible_switch_slides_both_ways_across_worker_handoffs(gui, qapp):
         assert selected.property("overThumb") and not previous.property("overThumb")
 
 
-def test_stop_during_confirmation_invalidates_even_a_late_yes(gui):
+def test_stop_after_identity_invalidates_late_activation_without_prompt(gui):
     win, entry, tx = gui
-
-    def interrupted(*args):
-        entry.shortcut.emit("stop")
-        return QMessageBox.StandardButton.Yes
-
-    QMessageBox.question.side_effect = interrupted
     win.run.click()
     entry.found()
+    entry.shortcut.emit("stop")
     entry.focused.emit()
-    assert win.plan is None and not tx.start_args
-    entry.arm.assert_not_called()
+    assert win.plan is None and not tx.start_args and not QMessageBox.question.called
 
 
 def test_rejected_toggle_binding_does_not_start_automation(gui):

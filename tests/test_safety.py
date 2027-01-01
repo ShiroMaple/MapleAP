@@ -269,6 +269,9 @@ def test_watchdog_disabled_toggle_and_engine_runtime_sync():
     prev_wd = config.get("safety.watchdog.enabled", True)
     prev_det = config.get("vision.detection.enabled", True)
     try:
+        # This engine has no platform or local session. Select the matching
+        # mode so a user's saved patrol choice cannot trigger a mode change.
+        config.set("navigation.patrol_mode", "generic")
         context.is_running = True
         context.is_paused = False
         context.last_move_time = time.time() - 10.0

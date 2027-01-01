@@ -313,7 +313,7 @@ def test_rejects_insufficient_or_non_flat_evidence(monkeypatch, case):
     (_sample(x=90.5, y=145.5), False),
     (_sample(x=20.0, y=145.5), True),
     (_sample(x=135.0, y=145.5), True),
-    (_sample(x=90.5, y=152.0), True),
+    (_sample(x=90.5, y=145.5 + ASSASSIN_JOB["patrol_bounds"]["same_layer_y_px"] + 1), True),
     (_sample(x=float("nan"), y=145.5), True),
     (_sample(x=True, y=145.5), True),
 ])

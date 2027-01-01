@@ -29,6 +29,10 @@ class ClassicScene:
         if client is None:
             return None, []
         player = self.locator.locate(client)
+        return self.scan(client, player)
+
+    def scan(self, client, player):
+        """Search near an already measured player, without another nameplate scan."""
         if player is None:
             return None, []
         left, top, width, height = self.field

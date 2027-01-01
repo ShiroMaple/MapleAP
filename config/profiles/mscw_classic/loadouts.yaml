@@ -6,6 +6,47 @@ default_job: magician
 default_characters:
   magician: shiftgolf
   assassin: assassin_main
+  beginner: beginner_default
+  warrior: warrior_default
+  fighter: fighter_default
+  page: page_default
+  spearman: spearman_default
+  fp_wizard: fp_wizard_default
+  il_wizard: il_wizard_default
+  cleric: cleric_default
+  bowman: bowman_default
+  hunter: hunter_default
+  crossbowman: crossbowman_default
+  thief: thief_default
+  bandit: bandit_default
+  pirate: pirate_default
+  brawler: brawler_default
+  gunslinger: gunslinger_default
+  marauder: marauder_default
+  outlaw: outlaw_default
+  buccaneer: buccaneer_default
+  corsair: corsair_default
+
+# These are editable direct-attack suggestions, never bundled avatar identities.
+# Use only this client's bindings and its own visual calibration.
+direct_preset:
+  jobs: [beginner, warrior, fighter, page, spearman, fp_wizard, il_wizard, cleric,
+         bowman, hunter, crossbowman, thief, bandit, pirate, brawler, gunslinger,
+         marauder, outlaw, buccaneer, corsair]
+  keybindings: {attack: a, jump: alt, potion_hp: shift, potion_mp: end}
+  supply: {hp_heal_pct: 50, mp_heal_pct: 50}
+  skill: basic_attack
+  attack_strategy: direct
+  exit_strategy: release
+  settle_sec: 0.16
+  patrol_settle_frames: 3
+  input_timing: {turn_sec: 0.035, attack_hold_sec: 0.055, move_sec: 0.095}
+  followup_sec: 0.55
+  repeat_sec: 0.85
+  prediction: {memory_repeat_mult: 1.0, memory_pad_sec: 0.15, max_predicted_attacks: 1}
+
+# Movement measurements belong to the MSCW map, independent of attack geometry.
+movement_source: assassin
 
 # MSCW tracking and HP-bar evidence. Attack authorization and timing stay per run/job.
 battle_evidence:

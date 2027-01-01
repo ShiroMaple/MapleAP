@@ -255,17 +255,202 @@ def test_round_timer_variants_and_strict_manual_whitelist(env):
     ]
 
 
-def test_standalone_manual_confirm_feedback_vitals_and_no_synthetic_decision(qapp, env, monkeypatch):
-    prompts: list[tuple[str, str]] = []
-    buttons = QMessageBox.StandardButton
-    answers = iter((buttons.No, buttons.Yes))
+def test_live_thresholds_one_shot_keys_and_manual_handoff(qapp, env, monkeypatch):
+    win, tx, _ = _make_window(env)
+    try:
+        _select_job(win, "assassin")
+        _select_env(win, "same")
+        p = win.panel
+        p.cb_timer.setChecked(True)
+        p.spin_seconds.setValue(30)
+        p.radio_execute.setChecked(True)
+        updates = []
+        tx.update_settings = lambda opts: updates.append(opts) or True
+        win.run.click()
+        tx.packet.emit({"kind": "running", "start": monotonic()})
+        assert p.cb_one_shot.isEnabled() and p.spin_hp.isEnabled() and p.hk_mp.isEnabled()
+        assert not p.job_picker.isEnabled() and not p.combo_record.isEnabled() and not p.cb_timer.isEnabled()
+        assert not p.run_mode_box.isEnabled() and not p.env_tabs.tabBar().isEnabled()
+        p.cb_one_shot.click()
+        p.spin_hp.setValue(68)
+        p.spin_mp.setValue(41)
+        assert win._live_timer.isActive()
+        win._apply_live_changes()
+        assert updates[-1].one_shot and (updates[-1].hp_pct, updates[-1].mp_pct) == (68, 41)
+        p.spin_hp.setValue(0)
+        p.spin_mp.setValue(100)
+        win._apply_live_changes()
+        assert (updates[-1].hp_pct, updates[-1].mp_pct) == (0, 100)
+        p.spin_hp.setValue(68)
+        p.spin_mp.setValue(41)
+        win._apply_live_changes()
+        assert not tx.requests and len(tx.starts) == 1
+        p.cb_one_shot.click()
+        win._apply_live_changes()
+        assert not updates[-1].one_shot
+        before = p.hk_hp.key_name
+        p.hk_hp.hotkey_changed.emit(p.hk_hp.config_path, p.hk_mp.key_name)
+        assert p.hk_hp.key_name == before
+        win._apply_live_changes()
+        assert not tx.requests
+        p.hk_hp.hotkey_changed.emit(p.hk_hp.config_path, "g")
+        p.hk_mp.hotkey_changed.emit(p.hk_mp.config_path, "h")
+        win._apply_live_changes()
+        assert tx.requests == ["pause"] and len(tx.starts) == 1
+        assert win.plan.hp_key == "g" and win.plan.mp_key == "h"
+        tx.complete("paused", elapsed=2.3, support=_support())
+        assert len(tx.starts) == 2 and _flag(tx.starts[1], "--seconds") == "27"
+        assert _flag(tx.starts[1], "--hp-key") == "g" and _flag(tx.starts[1], "--mp-key") == "h"
+        tx.packet.emit({"kind": "running", "start": monotonic()})
+        tx.complete("focus", support=_support())
+        tx.packet.emit({"kind": "manual", "focused": False})
+        assert win._active_mode == "manual" and p.hk_hp.isEnabled()
+        first_manual = win.output
+        assert first_manual.name == _flag(tx.starts[2], "--record-id")
+        p.cb_one_shot.click()
+        win._apply_live_changes()
+        assert "--one-shot" in win.plan.arguments and tx.requests == ["pause"]
+        keys = p._job_widgets["assassin"]
+        keys.hk_low_trigger.hotkey_changed.emit(keys.hk_low_trigger.config_path, "x")
+        win._apply_live_changes()
+        assert tx.requests == ["pause", "pause"] and len(tx.starts) == 3
+        tx.complete("paused", support=_support())
+        assert tx.starts[3][0] == "--manual-assist" and _flag(tx.starts[3], "--low-trigger") == "x"
+        assert win.output != first_manual and win.output.name == _flag(tx.starts[3], "--record-id")
+        assert json.loads(_flag(tx.starts[3], "--resume-support")) == _support()
+        tx.packet.emit({"kind": "manual", "focused": True})
+        keys.buff_checks["haste"].click()
+        win._apply_live_changes()
+        assert win._pending == ("reload", None)
+        win._shortcut("stop")
+        tx.complete("paused", support=_support())
+        assert len(tx.starts) == 4 and win.plan is None and not win._locked
+    finally:
+        _cleanup(win, tx)
 
-    def _ask(_parent, title, text, choices, default):
-        assert choices == (buttons.Yes | buttons.No) and default == buttons.No
-        prompts.append((title, text))
-        return next(answers)
 
-    monkeypatch.setattr(patrol_window.QMessageBox, "question", _ask)
+@pytest.mark.parametrize("reason", ["health", "deadline", "global_stop", "human_required", "appearance_alert"])
+def test_live_edit_cannot_resume_after_terminal_reason(qapp, env, reason):
+    win, tx, _ = _make_window(env)
+    try:
+        _select_job(win, "assassin")
+        win.run.click()
+        tx.packet.emit({"kind": "running", "start": monotonic()})
+        win.panel.cb_candidates.click()
+        win._apply_live_changes()
+        assert tx.requests == ["pause"]
+        tx.complete(reason, support=_support())
+        assert len(tx.starts) == 1 and win._pending is None
+        assert win._locked == (reason in ("human_required", "appearance_alert"))
+        if reason == "global_stop":
+            assert win.state == "ended" and win.plan is None and win.run.isEnabled()
+    finally:
+        _cleanup(win, tx)
+
+
+@pytest.mark.parametrize("mode", ["full", "final_tail", "final_only", "strikes"])
+def test_manual_recording_uses_panel_choice_and_review_controls(qapp, env, monkeypatch, mode):
+    win, transport, _ = _make_window(env)
+    opened, review = [], []
+    monkeypatch.setattr(patrol_window.QtGui.QDesktopServices, "openUrl",
+                        lambda url: opened.append(Path(url.toLocalFile())))
+    monkeypatch.setattr(transport, "review", lambda msg: review.append(msg) or True, raising=False)
+    try:
+        win.panel.radio_execute.setChecked(True)
+        combo = win.panel.combo_record
+        combo.setCurrentIndex(combo.findData(mode))
+        win.actions_menu["record_incidents"].setChecked(True)
+        win.actions_menu["show_evidence"].setChecked(True)
+        win.manual.click()
+        args = transport.starts[0]
+        assert _flag(args, "--record-mode") == mode
+        assert not {"--output", "--scene", "--seconds", "--attack-key", "--floor-strategy",
+                    "--final-only", "--no-tail", "--strike-samples"}.intersection(args)
+        assert "--show-evidence" in args
+        assert ("--incident-clips" in args) == (mode != "final_only")
+        record_id = _flag(args, "--record-id")
+        datetime.strptime(record_id, "manual_%Y%m%d_%H%M%S_%f")
+        assert win.output == env / "build/v015/gui" / win.plan.character / record_id
+        assert not win.output.exists() and not win.dashboard.folder.isEnabled()
+        win.output.mkdir(parents=True)
+        transport.packet.emit({"kind": "manual", "focused": True})
+        assert win.dashboard.folder.isEnabled() and win.dashboard.folder.toolTip() == str(win.output)
+        win.dashboard.folder.click()
+        assert opened == [win.output]
+        assert win.dashboard.mark.isHidden() == (mode == "final_only")
+        if mode != "final_only":
+            win.dashboard.mark.click()
+            assert review == ["review_mark"]
+        evidence = {"size": [128, 128], "decision": {"frame": 7, "action": "manual", "hp": 0.9}}
+        transport.packet.emit({"kind": "preview", "jpeg": _tiny_jpeg_b64(), "review": evidence})
+        assert win._live_view["decision"]["frame"] == 7
+        win.dashboard.layers.setChecked(False)
+        assert win._live_view is None and review[-1] == "evidence_off"
+        win.dashboard.layers.setChecked(True)
+        assert review[-1] == "evidence_on"
+        transport.packet.emit({"kind": "manual", "focused": False})
+        assert win.dashboard.mark.isHidden()
+        transport.complete("global_stop")
+        assert win.dashboard.folder.isEnabled()
+    finally:
+        _cleanup(win, transport)
+
+
+@pytest.mark.parametrize("notify_error", [True, False])
+def test_manual_recording_warning_is_nonfatal_once_per_segment(qapp, env, monkeypatch, notify_error):
+    win, transport, _ = _make_window(env)
+    try:
+        monkeypatch.setattr(win.panel, "arguments", lambda: _base_args())
+        win.panel.radio_read_only.setChecked(True)
+        win.output = env / "old"
+        win.output.mkdir()
+        win.manual.click()
+        assert "old" != win.output.name and not win.dashboard.folder.isEnabled()
+        transport.packet.emit({"kind": "manual", "focused": True})
+        if notify_error:
+            for _ in range(2):
+                transport.packet.emit({"kind": "recording_error", "reason": "recording_failed"})
+            assert win.dashboard.detail.text() == label("manual_record_failed")
+            assert win.state == "manual_active" and not transport.requests
+        transport.packet.emit({"kind": "final", "reason": "global_stop", "elapsed": 0,
+                               "recording": {"failed": True, "captured": 40, "dropped": 2}})
+        transport.busy = False
+        transport.finished.emit(0)
+        history = win.dashboard.history.toPlainText()
+        assert history.count(label("manual_record_failed")) == 1
+        assert label("manual_record_dropped", count=2) in history
+        assert win.output is None and not win.dashboard.folder.toolTip()
+        assert not win.dashboard.folder.isEnabled()
+
+        win.manual.click()
+        assert not win._manual_record_failed
+        transport.packet.emit({"kind": "final", "reason": "global_stop", "elapsed": 0,
+                               "recording": {"failed": False, "captured": 0, "dropped": 0}})
+        assert label("manual_record_empty") in win.dashboard.history.toPlainText()
+    finally:
+        _cleanup(win, transport)
+
+
+def test_manual_worker_start_failure_never_reuses_last_output(qapp, env, monkeypatch):
+    win, transport, _ = _make_window(env)
+    try:
+        win.output = env / "old"
+        win.output.mkdir()
+        win._sync()
+        assert win.dashboard.folder.isEnabled()
+        def fail_start(_args):
+            raise OSError("worker launch failed")
+        monkeypatch.setattr(transport, "start", fail_start)
+        win.manual.click()
+        assert win.state == "failed" and win.output is None
+        assert not win.dashboard.folder.isEnabled() and not win.dashboard.folder.toolTip()
+    finally:
+        _cleanup(win, transport)
+
+
+def test_standalone_manual_no_modal_feedback_vitals_and_no_synthetic_decision(qapp, env, monkeypatch):
+    prompts = []
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: prompts.append(args))
     win, transport, _ = _make_window(env)
     try:
         args = _base_args(execute=True, seconds=180, disable_buffs=("haste",), jump_macros=True)
@@ -273,23 +458,20 @@ def test_standalone_manual_confirm_feedback_vitals_and_no_synthetic_decision(qap
         win.panel.radio_execute.setChecked(True)
 
         # Interlock blocks standalone manual.
+        win.output = env / "old"
+        win.output.mkdir()
         monkeypatch.setattr(context, "lie_detector_active", True)
         win.manual.click()
         assert prompts == [] and transport.starts == [] and win._problem == label("interlock")
+        assert win.output is None and not win.dashboard.folder.isEnabled()
         monkeypatch.setattr(context, "lie_detector_active", False)
 
-        # Declining confirmation stays standby.
         win.manual.click()
-        assert len(prompts) == 1 and transport.starts == [] and win.plan is None and win.state == "ready"
-        assert "haste" in prompts[0][1] and label("confirm_manual_macros_on") in prompts[0][1]
-        assert "4" in prompts[0][1]
-
-        # Accepting starts manual mode with strict whitelist and no --resume-support.
-        win.manual.click()
-        assert len(prompts) == 2 and len(transport.starts) == 1
+        assert not prompts and len(transport.starts) == 1
         assert transport.starts[0] == [
             "--manual-assist", "--profile", "mscw_classic", "--job", "assassin",
             "--character", "assassin_main", "--execute", "--disable-buff", "haste", "--jump-macros",
+            "--record-mode", "final_only", "--record-id", win.output.name,
         ]
         assert win.state == "manual_starting"
         assert win.manual.property("activeMode") is True and win.run.property("activeMode") is False
@@ -334,7 +516,7 @@ def test_standalone_manual_confirm_feedback_vitals_and_no_synthetic_decision(qap
 
 
 def test_manual_execution_without_any_selected_helpers(qapp, env, monkeypatch):
-    monkeypatch.setattr(patrol_window.QMessageBox, "question", lambda *a, **kw: QMessageBox.StandardButton.Yes)
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **kw: QMessageBox.StandardButton.Yes)
     win, transport, _ = _make_window(env)
     try:
         _select_job(win, "magician")
@@ -355,13 +537,13 @@ def test_auto_manual_execute_transitions_support_guard_and_log_redaction(qapp, e
         prompts.append(text)
         return buttons.Yes
 
-    monkeypatch.setattr(patrol_window.QMessageBox, "question", _ask)
+    monkeypatch.setattr(QMessageBox, "question", _ask)
     win, transport, _ = _make_window(env)
     try:
         monkeypatch.setattr(win.panel, "arguments", lambda: _base_args(execute=True, seconds=100, jump_macros=True))
         win.panel.radio_execute.setChecked(True)
         win.run.click()
-        assert len(prompts) == 1 and len(transport.starts) == 1
+        assert not prompts and len(transport.starts) == 1
         snap = _support()
         transport.packet.emit({"kind": "running", "start": monotonic()})
         transport.packet.emit({"kind": "preview", "jpeg": _tiny_jpeg_b64()})
@@ -372,13 +554,18 @@ def test_auto_manual_execute_transitions_support_guard_and_log_redaction(qapp, e
         assert label("macro_high") in win.dashboard.recent.text()
 
         # Explicit auto -> manual reuses execute permission without prompting again.
+        previous_auto = win.output
+        previous_auto.mkdir(parents=True)
         win.manual.click()
-        assert transport.requests[-1] == "pause" and len(prompts) == 1
+        assert transport.requests[-1] == "pause" and not prompts
         assert len(transport.starts) == 1  # waits for final + finished
         transport.complete("paused", elapsed=4.2, support=snap, hide={"confirmed": True})
-        assert len(transport.starts) == 2 and len(prompts) == 1
+        assert len(transport.starts) == 2 and not prompts
         manual_args = transport.starts[1]
         assert manual_args[:1] == ["--manual-assist"] and "--resume-support" in manual_args
+        manual_output = win.output
+        assert manual_output != previous_auto and manual_output.name == _flag(manual_args, "--record-id")
+        assert not win.dashboard.folder.isEnabled()
         assert json.loads(_flag(manual_args, "--resume-support")) == snap
         assert win._remaining == 95
         assert win._picture is not None and not win._picture.isNull()  # old auto preview retained
@@ -389,10 +576,12 @@ def test_auto_manual_execute_transitions_support_guard_and_log_redaction(qapp, e
         # Manual elapsed never subtracts auto remaining time; returning to auto in same round does not re-confirm.
         transport.packet.emit({"kind": "manual", "focused": True})
         win.run.click()
-        assert transport.requests[-1] == "pause" and len(prompts) == 1
+        assert transport.requests[-1] == "pause" and not prompts
         transport.complete("paused", elapsed=0, support=snap)
-        assert len(prompts) == 1 and len(transport.starts) == 3
+        assert not prompts and len(transport.starts) == 3
         auto_args = transport.starts[2]
+        assert win.output == Path(_flag(auto_args, "--output")) and win.output not in (previous_auto, manual_output)
+        assert "--record-id" not in auto_args and "--record-mode" not in auto_args
         assert _flag(auto_args, "--seconds") == "95"
         assert json.loads(_flag(auto_args, "--resume-support")) == snap
 
@@ -406,7 +595,7 @@ def test_auto_manual_execute_transitions_support_guard_and_log_redaction(qapp, e
         _cleanup(win, transport)
 
 
-def test_active_and_protected_pause_require_reconfirm(qapp, env, monkeypatch):
+def test_active_and_protected_pause_require_explicit_restart_without_dialog(qapp, env, monkeypatch):
     prompts: list[str] = []
     buttons = QMessageBox.StandardButton
     answers = iter((buttons.Yes, buttons.No, buttons.Yes, buttons.Yes))
@@ -415,39 +604,37 @@ def test_active_and_protected_pause_require_reconfirm(qapp, env, monkeypatch):
         prompts.append(text)
         return next(answers)
 
-    monkeypatch.setattr(patrol_window.QMessageBox, "question", _ask)
+    monkeypatch.setattr(QMessageBox, "question", _ask)
     win, transport, _ = _make_window(env)
     try:
         monkeypatch.setattr(win.panel, "arguments", lambda: _base_args(execute=True, seconds=100))
         win.panel.radio_execute.setChecked(True)
-        # Initial execute start confirms once.
         win.run.click()
-        assert len(prompts) == 1 and len(transport.starts) == 1
+        assert not prompts and len(transport.starts) == 1
         snap = _support()
         transport.packet.emit({"kind": "running", "start": monotonic()})
 
-        # Protected pause (health) must explicitly confirm before resuming auto.
+        # A health pause cannot restart without a user action.
         transport.complete("health", elapsed=1.0, support=snap)
         assert win.state == "paused" and win.reason == "health"
-        win.run.click()  # declined
-        assert len(prompts) == 2 and len(transport.starts) == 1 and win.state == "paused"
-        win.run.click()  # accepted
-        assert len(prompts) == 3 and len(transport.starts) == 2
+        assert not win.panel.spin_hp.isEnabled()
+        assert not prompts and len(transport.starts) == 1
+        win.run.click()
+        assert not prompts and len(transport.starts) == 2
 
-        # Active pause via internal _run() must also explicitly confirm before resuming auto.
         transport.packet.emit({"kind": "running", "start": monotonic()})
         win._run()
         assert transport.requests[-1] == "pause"
         transport.complete("paused", elapsed=1.0, support=snap)
         assert win.state == "paused" and win.plan is not None
         win.run.click()
-        assert len(prompts) == 4, "resuming after active pause must require explicit confirmation"
+        assert not prompts and len(transport.starts) == 3
     finally:
         _cleanup(win, transport)
 
 
 def test_window_change_blocks_manual_assist_and_user_pause_beats_focus(qapp, env, monkeypatch):
-    monkeypatch.setattr(patrol_window.QMessageBox, "question", lambda *a, **kw: QMessageBox.StandardButton.Yes)
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **kw: QMessageBox.StandardButton.Yes)
     win, transport, _ = _make_window(env)
     try:
         monkeypatch.setattr(win.panel, "arguments", lambda: _base_args(execute=True, seconds=60))
@@ -540,7 +727,7 @@ def test_live_annotation_session_lock_and_atlas_updates(qapp, env, monkeypatch, 
     lock_calls: list[tuple[bool, bool]] = []
     win, transport, _ = _make_window(env)
     try:
-        def _set_locked(locked: bool, *, allow_map: bool = False) -> None:
+        def _set_locked(locked: bool, *, allow_map: bool = False, allow_live=False) -> None:
             lock_calls.append((locked, allow_map))
 
         win.panel.set_session_locked = _set_locked
@@ -619,6 +806,7 @@ def test_live_annotation_session_lock_and_atlas_updates(qapp, env, monkeypatch, 
         transport.packet.emit({"kind": "manual", "focused": False})
 
         # Cancel/failure during annotation keeps round and returns to manual.
+        previous_manual = win.output
         win._annotate("same")
         transport.complete("paused", elapsed=0, support=snap)
         assert transport.starts[-1][0] == "--annotate-only"
@@ -626,6 +814,7 @@ def test_live_annotation_session_lock_and_atlas_updates(qapp, env, monkeypatch, 
         transport.busy = False
         transport.finished.emit(1)
         assert transport.starts[-1][0] == "--manual-assist" and win.plan is not None
+        assert win.output != previous_manual and win.output.name == _flag(transport.starts[-1], "--record-id")
         assert label("annotation_failed") in win.dashboard.detail.text()
 
         # Protection pause (health) disallows map edits and ignores draw & atlas changes.
@@ -651,8 +840,10 @@ def test_takeover_cancels_pending_transition_and_rename_i18n(qapp, env, monkeypa
         for key in (
             "auto_mode", "auto_start", "manual_start", "manual_waiting", "manual_active",
             "unlimited", "macro_normal", "macro_high", "support_missing", "support_invalid",
+            "manual_record_failed", "manual_record_empty",
         ):
             assert label(key) != key
+        assert "17" in label("manual_record_dropped", count=17)
 
     monkeypatch.setattr(i18n, "current_language", "zh_CN")
     win, transport, _ = _make_window(env)
@@ -669,19 +860,16 @@ def test_takeover_cancels_pending_transition_and_rename_i18n(qapp, env, monkeypa
         win.manual.click()
         assert win._pending == ("manual", None) and win.state == "stopping"
         win.takeover.click()
-        assert win._pending is None and win._locked is True and transport.requests[-1] == "takeover"
+        assert win._pending is None and win._global_stopping and transport.requests[-1] == "global_stop"
         transport.complete("human_required", elapsed=1.0, support=_support())
         assert win.state == "locked" and win.plan is None and len(transport.starts) == 1
         assert win.run.isEnabled() is False and win.manual.isEnabled() is False
 
-        # Ack unlocks and clears the stopped round; re-entrancy guard blocks during confirm.
+        # A genuine alert wins even if global stop and the final arrive together.
+        win._shortcut("stop")
+        assert win._locked
         win.takeover.click()
-        assert win._locked is False and win.state == "ended" and win.plan is None
-        win._confirming = True
-        win._run()
-        win._manual()
-        win._annotate("same")
-        win._confirming = False
+        assert not win._locked and win.state == "ended" and win.plan is None
         assert len(transport.starts) == 1
 
         # Deadline during transition ends round instead of spawning manual.

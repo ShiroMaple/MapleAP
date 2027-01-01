@@ -1,24 +1,19 @@
 """V0.14: decide on each fresh frame, prioritizing combat and same-floor targets."""
-import logging
 import math
 from time import monotonic
+from src.core import frame_work
 from src.decision.shot_feedback import Attempt
 import cv2
 from collections import deque
-from dataclasses import asdict, replace
 from functools import partial
 from queue import SimpleQueue, Empty
-from types import SimpleNamespace
-from src.vision.pet_feed import PetFeed
 from src.vision.floor_drops import FloorDrops
 from src.decision.drop_approach import DropApproach
 from src.decision.attack_strategy import create_strategy, resolve_close_throw_cfg, validate_close_throw_cfg
-from src.decision.throw_cone import ThrowCone
-from src.decision.stationary import select_stationary_target, validate_stationary_profile
-from src.decision.runtime_bindings import pet_template
+from src.decision.adaptive_throw import ThrowSelection
+from src.decision.runtime_bindings import load_pet_feed
 from src.decision import knockback
 
-from src.core.image_io import read_image
 from src.decision.buff_timers import BuffTimers
 from src.decision.hang_recovery import HangRecovery
 from src.decision.ledge_move import LEDGE_HOP_REASONS, LEDGE_MOVE_REASONS, LedgeMover, detect_ledges, ledge_settings
@@ -28,15 +23,7 @@ from src.decision.walk_smoothing import (
     validate_walk_smoothing_runtime,
     walk_smoothing_settings,
 )
-from src.decision.recovery_v132 import RecoveringPlate, recovery_settings
-from src.decision.scene_policy import Policy, ScenePolicy
-from src.decision.v09 import NameplateUnavailable, command, drop_templates, locate, settings as v09_settings, template
-from src.decision.v10 import SupplyGuard, V10Pipeline, V10Pose, v10_settings
-from src.decision.v112 import settings as v112_settings
-from src.decision.v132 import passage_settings
-from src.scene.aggregate import DensitySettings
-from src.scene.dynamic import Seed
-from src.scene.motion import MotionSettings, Nameplate
+from src.decision.v09 import NameplateUnavailable, command, drop_templates, locate, template
 from src.scene.atlas_support import AtlasSupport
 from src.scene.support import RampSupport, TexturedSupport, TileRunSupport
 from src.scene.surface import Surface
@@ -46,374 +33,10 @@ from src.scene.walk_history import WalkHistory
 from src.scene.foreground import ForegroundSupport, endpoints_visible
 from src.decision.occlusion_probe import OcclusionProbe
 from src.decision.v10 import V10Trip
-from src.decision.v111 import HorizontalPatrol
-from src.vision.health import HealthBarReader
-from src.vision.map_species import MapSpeciesProbe
-from src.vision.mob_templates import TemplateProbe, with_candidate_templates
-from src.vision.potion_stock import PotionStockMonitor
-from tools.trial_v113 import EdgePlatform
+from src.decision.platform_search import PriorityPatrol
+from src.decision.patrol_options import DEFAULT_SECONDS
+from src.decision.stationary_pipeline import StationaryPlatform
 from tools.trial_v132 import PassageExecutor, PassagePlatform, PassageTrip, TailImages, main
-
-
-DEFAULT_SECONDS = 180
-
-
-logger = logging.getLogger("MSAP.TrialV14")
-_PATROL_HOLD_REASONS = frozenset(("explore", "local_patrol_bias"))
-_SHORT_RELEASE_MAX_SEC = 0.05
-_CONFLICT_STREAK_LIMIT = 3
-_MAX_CONFLICT_RECHECKS = 2
-_SHORT_RELEASE_REASONS = frozenset((
-    "lost_support", "track_edge", "patrol_limit", "lost_plate",
-    "jump_dx", "jump_dy", "facing_back", "facing_reversal",
-    "edge",
-))
-
-
-class PriorityPatrol(HorizontalPatrol):
-    """Only throttle expensive scans. A scan can guide movement, never authorize a cast."""
-
-    def __init__(self, cfg, profile, policy, options, *, executing=True):
-        self.pickup = None
-        self.sweep_target = None
-        self.explore_events = None
-        self.hold = None
-        self._pending_short_stops = deque(maxlen=8)
-        self._conflict_side = None
-        self._conflict_anchor = None
-        self._conflict_progress_anchor = None
-        self._conflict_level = None
-        self._conflict_count = 0
-        self._conflict_holds = deque(maxlen=_CONFLICT_STREAK_LIMIT)
-        self._conflict_rechecks = 0
-        super().__init__(cfg, profile, policy, options, executing=executing)
-        self.interval = cfg["search"]["interval"]
-
-    def _patrol_ready(self, row, at, offset, scan):
-        if not super()._patrol_ready(row, at, offset, scan):
-            return False
-        if self.sweep_target:
-            # Combat and pickup have their own directions; resume the same leg.
-            self.direction = self.sweep_target
-        return True
-
-    def _visual_edge(self, row, side, at):
-        if self.sweep_target:
-            row["local_edge"] = side
-            return
-        super()._visual_edge(row, side, at)
-
-    def _stalled(self, at):
-        # With input feedback, check the final command after combat and supply
-        # arbitration. A proposed move alone never starts a walking timer.
-        return self.explore_events is None and super()._stalled(at)
-
-    def _reset_leg(self):
-        self._leg_side = None
-        self._leg_anchor = None
-        self._leg_started_at = None
-        self._leg_closed = 0.0
-        self._progress_closed = 0.0
-        self._leg_hold_seq = None
-        self._leg_hold_start = None
-        self._leg_progress_start = None
-
-    def _begin_leg(self, side, world, at):
-        self._reset_leg()
-        self._leg_side = side
-        self._leg_anchor = world
-        self._leg_started_at = at
-        if self.hold is not None and self.hold[1] == side:
-            seq, _, start, _ = self.hold
-            start = max(start, at)
-            self._leg_hold_seq = seq
-            self._leg_hold_start = start
-            self._leg_progress_start = start
-
-    def _sync_leg(self, side, world, at):
-        if self._leg_side != side:
-            self._begin_leg(side, world, at)
-            return
-        advance = (world - self._leg_anchor) * (1 if side == "right" else -1)
-        if advance >= self.options["min_progress_px"]:
-            self._leg_anchor = world
-            self._progress_closed = 0.0
-            if self._leg_hold_seq is not None:
-                self._leg_progress_start = max(self._leg_hold_start, at)
-
-    def drain_events(self):
-        if self.explore_events is None:
-            return
-        while True:
-            try:
-                kind, seq, side, at, reason = self.explore_events.get_nowait()
-            except Empty:
-                break
-            if kind == "start":
-                # Only an executed reversal breaks the previous patrol progress baseline.
-                if self.sweep_target and self._leg_side and side != self._leg_side:
-                    self._reset_leg()
-                self.hold = (seq, side, at, reason)
-                if self._leg_side == side and self._leg_hold_seq is None:
-                    start = at if reason in _PATROL_HOLD_REASONS else max(at, self._leg_started_at)
-                    self._leg_hold_seq = seq
-                    self._leg_hold_start = start
-                    self._leg_progress_start = start
-            elif kind == "stop":
-                if self.hold is not None and self.hold[0] == seq:
-                    _, open_side, open_at, open_reason = self.hold
-                    if open_reason in _PATROL_HOLD_REASONS:
-                        hold_sec = max(0.0, at - open_at)
-                        if reason in _SHORT_RELEASE_REASONS and hold_sec <= _SHORT_RELEASE_MAX_SEC:
-                            self._pending_short_stops.append((open_side, round(hold_sec * 1000, 1), reason))
-                        else:
-                            self._clear_conflict_streak()
-                if self._leg_hold_seq == seq:
-                    self._leg_closed += max(0.0, at - self._leg_hold_start)
-                    self._progress_closed += max(0.0, at - self._leg_progress_start)
-                    self._leg_hold_seq = self._leg_hold_start = self._leg_progress_start = None
-                if self.hold is not None and self.hold[0] == seq:
-                    self.hold = None
-
-    def _clear_conflict_streak(self):
-        self._pending_short_stops.clear()
-        self._conflict_side = None
-        self._conflict_anchor = None
-        self._conflict_count = 0
-        self._conflict_holds.clear()
-
-    def _sync_conflict(self, row, offset):
-        action, reason = row.get("action"), row.get("reason")
-        ref = row.get("platform")
-        world = ref["x"] - offset[0]
-        wy = ref["feet"] - offset[1]
-        min_prog = self.options["min_progress_px"]
-        if (self._conflict_level is not None
-                and abs(wy - self._conflict_level) > self.options["floor_slop_px"]):
-            self._clear_conflict_streak()
-            self._conflict_progress_anchor = world
-            self._conflict_rechecks = 0
-        self._conflict_level = wy
-        if (self._conflict_progress_anchor is None
-                or abs(world - self._conflict_progress_anchor) >= min_prog):
-            self._conflict_progress_anchor = world
-            self._conflict_rechecks = 0
-        if self._conflict_anchor is not None and abs(world - self._conflict_anchor) >= min_prog:
-            self._clear_conflict_streak()
-            return
-        while self._pending_short_stops:
-            ev_side, hold_ms, ev_reason = self._pending_short_stops.popleft()
-            if self._conflict_side != ev_side:
-                self._conflict_side = ev_side
-                self._conflict_anchor = world
-                self._conflict_count = 0
-                self._conflict_holds.clear()
-            elif self._conflict_anchor is None:
-                self._conflict_anchor = world
-            self._conflict_count += 1
-            self._conflict_holds.append(hold_ms)
-            if self._conflict_count >= _CONFLICT_STREAK_LIMIT:
-                disp = abs(world - self._conflict_anchor)
-                self._conflict_rechecks += 1
-                exhausted = self._conflict_rechecks > _MAX_CONFLICT_RECHECKS
-                review = row.get("track_renew")
-                compact_review = (
-                    {k: review[k] for k in ("status", "reason", "evidence", "source", "at", "auth_at") if k in review}
-                    if isinstance(review, dict) else None
-                )
-                info = dict(
-                    action="defer_to_stall_timer" if exhausted else "reevaluate",
-                    side=ev_side,
-                    streak=self._conflict_count,
-                    rechecks=self._conflict_rechecks,
-                    max_rechecks=_MAX_CONFLICT_RECHECKS,
-                    displacement_px=round(disp, 1),
-                    last_release=ev_reason,
-                    holds_ms=list(self._conflict_holds),
-                    command_action=action,
-                    command_reason=reason,
-                    review=compact_review,
-                )
-                logger.warning(
-                    "move_conflict action=%s side=%s streak=%d rechecks=%d/%d disp_px=%.1f "
-                    "last_release=%s holds_ms=%s cmd=%s:%s review=%s",
-                    info["action"], ev_side, info["streak"], info["rechecks"], _MAX_CONFLICT_RECHECKS,
-                    info["displacement_px"], ev_reason, info["holds_ms"], action, reason, compact_review,
-                )
-                self._clear_conflict_streak()
-                row["move_conflict"] = info
-                if exhausted:
-                    # A short local veto is not proof of a global stall. After the
-                    # bounded retries only the normal execution timers may stop us.
-                    return
-                self.forget_scan()
-                if self._conflict_rechecks == _MAX_CONFLICT_RECHECKS:
-                    # A preference for the next empty sweep, never an input grant.
-                    self.direction = "right" if ev_side == "left" else "left"
-                row.update(command("pause", "move_conflict_recheck", ev_side))
-                return
-
-    def _leg_elapsed(self, at):
-        if self._leg_hold_seq is None:
-            return self._leg_closed, self._progress_closed
-        return (self._leg_closed + max(0.0, at - self._leg_hold_start),
-                self._progress_closed + max(0.0, at - self._leg_progress_start))
-
-    def reset(self):
-        self._reset_leg()
-        self._clear_conflict_streak()
-        super().reset()
-        self.forget_scan()
-
-    def step(self, row, at, offset, scan):
-        if not self.executing or self.explore_events is None:
-            return super().step(row, at, offset, scan)
-        self.drain_events()
-        if (self.sweep_target and row.get("action") == "pause"
-                and row.get("reason") in ("await_support", "edge_guard", "narrow_support")):
-            # HorizontalPatrol.reset would erase the held-key timer before
-            # the minimap can adjudicate this local pause.
-            self.leg = None
-            self.edge_frames = 0
-            return
-        super().step(row, at, offset, scan)
-        if self.sweep_target:
-            # Bounds arbitration runs later and tracks actual yellow-dot progress.
-            return
-        if self.leg is None or row.get("reason") != "explore":
-            self._reset_leg()
-            return
-        self._sync_leg(row["action"], row["platform"]["x"] - offset[0], at)
-
-    def check_stall(self, row, at, offset):
-        if not self.executing or self.explore_events is None:
-            return False
-        self.drain_events()
-        if self.fault:
-            return False
-        action, reason = row.get("action"), row.get("reason")
-        if reason == "local_attack" or action == "attack":
-            self._reset_leg()
-            self._clear_conflict_streak()
-            return False
-        if (row.get("supply") or row.get("hungry") or row.get("travel")
-                or row.get("phase") != "combat"):
-            return False
-        ref = row.get("platform")
-        if reason not in _PATROL_HOLD_REASONS or action not in ("left", "right"):
-            return False
-        if row.get("marked_walk") == action:
-            self._sync_leg(action, row["patrol_progress_px"], at)
-        elif ref:
-            self._sync_conflict(row, offset)
-            if self._leg_side != action:
-                self._sync_leg(action, ref["x"] - offset[0], at)
-        else:
-            return False
-        leg_sec, stall_sec = self._leg_elapsed(at)
-        row["patrol_elapsed"] = dict(leg=round(leg_sec, 3), stalled=round(stall_sec, 3))
-        c = self.options
-        if stall_sec >= c["stalled_sec"] or leg_sec >= c["max_leg_sec"]:
-            self.fault = "exploration_stalled"
-            row.pop("marked_walk", None)
-            row.update(command("pause", self.fault))
-            return True
-        return False
-
-    def forget_scan(self):
-        self.next_scan = float("-inf")
-        self.goal = None
-        self.clear_origin = None
-        self.full_view = False
-        if self.pickup:
-            self.pickup.reset()
-
-    def wait_or_collect(self, row, frame, floor, dx, at, bounds=None):
-        # Endpoint visibility determines if drops can be scanned. Marked width
-        # independently determines whether a clear floor needs a sweep.
-        idle = getattr(bounds, "wait_when_clear", None)
-        if idle is True or (idle is None and floor):
-            row.update(command("wait", "await_spawn"), floor_scan="clear")
-        else:
-            row["floor_scan"] = "sweeping"
-        if self.pickup and floor:
-            points = self.drops.detect(frame, floor)
-            if idle is not None and (points or self.pickup.goal is not None):
-                marker = bounds.assess_minimap(frame)
-                if not marker.xy or not marker.allowed or marker.off_layer:
-                    self.pickup.reset()
-                    return
-                x = row["platform"]["x"]
-                lo = x + (bounds.left - marker.xy[0]) * bounds.scale
-                hi = x + (bounds.right - marker.xy[0]) * bounds.scale
-                points = [p for p in points if lo <= p <= hi]
-                if self.pickup.goal is not None and not lo <= self.pickup.goal + dx <= hi:
-                    self.pickup.reset()
-            move = self.pickup.step(points, row["platform"], dx, self.buffer, at,
-                                    lock_sec=getattr(bounds, "pickup_lock", 0.0))
-            if move:
-                side, x = move
-                row.update(command(side, "approach_drop", side), drop_x=x)
-
-    def inspect_floor(self, pipe, row, frame, at):
-        """Authorize a passage check only after a second empty view during patrol."""
-        ref = row["platform"]
-        dx, _ = pipe.scene.offset
-        floor = pipe.visible_floor(frame, ref) if pipe.floor_strategy == "same" and not row.get("grade") else None
-        bounds = getattr(pipe, "patrol_bounds", None)
-        wait_without_floor = getattr(bounds, "wait_when_clear", None) is True
-        if self.full_view != bool(floor):
-            self.forget_scan()
-            self.full_view = bool(floor)
-        if not pipe.discovery.active_poses:
-            # An empty roster during background discovery says nothing about the floor.
-            self.forget_scan()
-            row["floor_scan"] = "discovering"
-            if floor:
-                row.update(command("wait", "discovering"))
-            return False
-        if self.goal is not None and not ref["left"] <= self.goal+dx < ref["right"]:
-            self.forget_scan()
-            self.full_view = bool(floor)
-        if at >= self.next_scan:
-            points = pipe.visible_targets(frame, floor) if floor else pipe.targets(frame, ref)
-            self.next_scan = at + self.interval
-            if not points:
-                self.goal = None
-                if floor or wait_without_floor:
-                    self.wait_or_collect(row, frame, floor, dx, at, bounds)
-                    return False
-                world = ref["x"] - dx
-                if self.clear_origin is None:
-                    self.clear_origin = world
-                    row["floor_scan"] = "first_clear"
-                    return False
-                # A changed viewpoint or an edge with no room to patrol supplies
-                # new evidence. Time alone cannot authorize leaving this floor.
-                moved = abs(world-self.clear_origin) >= self.options["min_progress_px"]
-                confined = max(ref["x"]-ref["left"], ref["right"]-ref["x"]) <= self.buffer
-                row["floor_scan"] = "clear" if moved or confined else "sweeping"
-                return moved or confined
-            self.clear_origin = None
-            if self.pickup:
-                self.pickup.reset()
-            self.goal = min(points, key=lambda x: abs(x-ref["x"]))-dx
-            row["floor_scan"] = "observed"
-        elif self.goal is None:
-            if floor or wait_without_floor:
-                self.wait_or_collect(row, frame, floor, dx, at, bounds)
-                return False
-            row["floor_scan"] = "sweeping"
-            return False
-        else:
-            row["floor_scan"] = "remembered"
-        distance = self.goal + dx - ref["x"]
-        side = "left" if distance < 0 else "right"
-        if abs(distance) > pipe.policy.cfg.deadzone and abs(ref[side]-ref["x"]) > self.buffer:
-            self.direction = side
-            if abs(distance) > pipe.policy.cfg.reach:
-                row.update(command(side, "distant", side))
-        return False
 
 
 class ContourSupport(RampSupport):
@@ -452,13 +75,23 @@ class ContourSupport(RampSupport):
         span, level = super()._surface(image, x, y, offset)
         if self.levels is None:
             masks = (*self.ignore, *self.options.get("occlusions", []))
-            self.trace = rock_span(image, x, y, masks, self.contour)
+            # At a short edge the slope test is already required. Keep the two
+            # independent pixel operations in the current decision's pool.
+            scheduled = False
+            if self.steep_cfg and span and min(x-span[0], span[1]-x) <= self.sweep_buffer:
+                from src.scene.steep_grade import detect_steep_grade
+                scheduled = frame_work.prefetch(detect_steep_grade, image, x, y, masks, self.steep_cfg)
+            self.trace = frame_work.timed("contour_ms", rock_span, image, x, y, masks, self.contour)
             if not span and self.trace and self.trace[1]-self.trace[0] >= self.cfg.min_span:
                 span = self.trace
             # Only probe where a flat or material trace runs out of walking room.
             if self.steep_cfg and any(not s or min(x-s[0], s[1]-x) <= self.sweep_buffer
                                       for s in (span, self.trace or span)):
-                self.steep = self._steep(image, x, y)
+                if scheduled:
+                    self.steep = frame_work.resolve("slope_ms", detect_steep_grade,
+                                                    image, x, y, masks, self.steep_cfg)
+                else:
+                    self.steep = frame_work.timed("slope_ms", self._steep, image, x, y)
                 if self.steep:
                     left, right, low, high = self.steep
                     self.levels = high-offset[1], low-offset[1]
@@ -804,7 +437,7 @@ class PriorityTrip(PassageTrip):
                 masks = (*support.ignore, *getattr(support, "options", {}).get("occlusions", ()))
                 self.ledge.try_same_layer(pipe, self, row, frame, masks, pipe.cfg.get("rock_path"))
             if not isinstance(support, AtlasSupport):
-                self._follow_grade(pipe, row, frame, at)
+                frame_work.timed("grade_ms", self._follow_grade, pipe, row, frame, at)
         super().step(pipe, row, frame, at)
 
     def _fall(self, pipe, row, frame, at, level):
@@ -819,6 +452,10 @@ class PriorityTrip(PassageTrip):
 
     def _explore(self, pipe, row, frame, at):
         # Called only on the bound platform; active travel/recovery owns other frames.
+        if row.get("supply"):
+            # Keep the next scan due. A missing scan cannot prove this floor clear.
+            row["floor_scan"] = "supply_deferred"
+            return
         if row["reason"] != "empty" or row["action"] != "wait":
             pipe.search.forget_scan()
             self.fallback_rope = False
@@ -902,8 +539,7 @@ class PriorityPlatform(PassagePlatform):
         self.feed_events = feed_events
         self.food = self.camera_profile.get("loadout", {}).get("character", {}).get("pet_food")
         if self.food:
-            path = pet_template(self.cfg["profile"], self.cfg["character"], self.food)
-            self.pet = PetFeed(self.food, read_image(path, cv2.IMREAD_GRAYSCALE))
+            self.pet = load_pet_feed(self.camera_profile)
         job = self.camera_profile.get("loadout", {}).get("job", {})
         # The contour detector also settles flat spans. Keep its confirmation
         # period local to patrol, including on relocalization after a camera shift.
@@ -965,7 +601,7 @@ class PriorityPlatform(PassagePlatform):
             self.cfg = dict(self.cfg, close_throw=self.close_throw)
             if floor_strategy in ("same", "paired"):
                 self.cfg["knockback"] = knockback.settings(job, self.policy.cfg.grace)
-        local_cfg = _local_battle_cfg(job)
+        local_cfg = _local_battle_cfg(job) if getattr(self, "combat_mode", "target") == "target" else None
         if local_cfg is not None:
             self.attack_strategy.validate_local_battle(local_cfg)
             from src.decision.local_battle import LocalBattle
@@ -1195,7 +831,11 @@ class PriorityPlatform(PassagePlatform):
             left, right = self.scene.support.bounds[-1]
             x = ref["x"]-self.scene.offset[0]
             row["turn_room"] = x-left if row["side"] == "left" else right-x
-        if self.food and self.feed_events is not None and row.get("position") and not self.stop_reason:
+        # Defer optional pet and close-throw work. Still calculate target
+        # geometry for the same frame, even when a potion takes precedence.
+        supply_priority = row.get("supply") and getattr(self, "prioritize_supply", False)
+        if (not supply_priority and self.food and self.feed_events is not None
+                and row.get("position") and not self.stop_reason):
             try:
                 self.pet.sent(self.feed_events.get_nowait())
             except Empty:
@@ -1209,20 +849,25 @@ class PriorityPlatform(PassagePlatform):
         if not self.stop_reason and not self.warning.waiting and self.scene.pending_since is None:
             self.attack_strategy.prioritize(row, captured, policy=self.policy, direct=self.direct, ref=ref)
         if self.local_battle is not None:
-            self._step_local_battle(frame, row, captured, clock)
-        if self.attack_strategy.obstructed_fallback(self.policy, row, self.scene.offset, captured):
-            row.update(command("pause", "await_apex_target"), stationary=False)
-        self._promote_close_throw(row, captured, clock)
+            frame_work.timed("combat_ms", self._step_local_battle, frame, row, captured, clock)
+        if not supply_priority:
+            if self.attack_strategy.obstructed_fallback(self.policy, row, self.scene.offset, captured):
+                row.update(command("pause", "await_apex_target"), stationary=False)
+            self._promote_close_throw(row, captured, clock)
         bounded = self.patrol_bounds is not None and not self.stop_reason and not self.warning.waiting
         if bounded:
-            self.patrol_bounds.prepare(self, row, frame, captured)
+            frame_work.timed("bounds_ms", self.patrol_bounds.prepare, self, row, frame, captured)
+        elif getattr(self, "position_fusion", None) and not self.stop_reason and not self.warning.waiting:
+            screen = None if row.get("head_only") or row.get("local_reacquired") else row.get("position")
+            frame_work.timed("bounds_ms", self.position_fusion.native, frame, captured, screen)
         if self.route is not None and getattr(self.route, "ledge", None) is not None:
             if self.route.ledge_feedback is None and self.ledge_events is not None:
                 self.route.ledge_feedback = LedgeFeedback(self.ledge_events)
             support = self.scene.support
             masks = (*support.ignore, *getattr(support, "options", {}).get("occlusions", ()))
             pending_hop = self.route.ledge_feedback.pending if self.route.ledge_feedback is not None else None
-            if pending_hop is None and not row.get("marked_walk") and row.get("reason") != "map_review":
+            if (pending_hop is None and not row.get("marked_walk") and row.get("reason") != "map_review"
+                    and not (row.get("patrol_bounds") or {}).get("return_side")):
                 moved = self.route.ledge.step_idle(
                     self, self.route, row, frame, captured, masks, self.cfg.get("rock_path")
                 )
@@ -1236,7 +881,7 @@ class PriorityPlatform(PassagePlatform):
                 elif self.route.ledge_feedback is not None and self.route.ledge.approach_sig is None:
                     self.route.ledge_feedback.clear_approaches()
         if bounded and not self.stop_reason:
-            self.patrol_bounds.enforce(self, row, captured)
+            frame_work.timed("bounds_check_ms", self.patrol_bounds.enforce, self, row, captured)
             if not self.stop_reason and getattr(self, "paired", None) is not None:
                 self.paired.after_combat(self, row, captured)
         if self.move_lease is not None and self.cfg.get("walk_smoothing"):
@@ -1249,6 +894,12 @@ class PriorityPlatform(PassagePlatform):
             self.stop(self.search.fault)
         if row.get("reason") == "move_conflict_recheck" and self.move_lease is not None:
             self.move_lease.clear_auth()
+        if (self.cfg.get("adaptive_throw") and self.close_throw and not self.stop_reason
+                and row.get("eligible") and row.get("action") in ("attack", "wait")
+                and not row.get("travel") and not row.get("supply")):
+            if row.get("position"):
+                row["throw_feet"] = row["position"][1] - self.policy.plate_offset
+            row["ground_path"] = self.policy.ground_path(row, self.scene.offset, captured)
         return row
 
     def _promote_close_throw(self, row, captured, clock):
@@ -1351,7 +1002,7 @@ class PriorityPlatform(PassagePlatform):
         direct = list(self.direct) if reset is None else []
         self.local_battle.step(proposal, frame, direct, captured, self.scene.offset, reset=reset)
         if self.occlusion_review:
-            if reset or direct or uncertain or reacquired:
+            if reset or direct or uncertain or reacquired or row.get("supply"):
                 self.occlusion_review.last = None
             elif not proposal["inference"].get("adopted") and not row.get("eligible"):
                 # Preserve the admission margin for a possible connected step.
@@ -1531,6 +1182,8 @@ class PriorityExecutor(PassageExecutor):
     def __init__(self, keys, bindings, *args, shot_events=None, feed_events=None, local_events=None, explore_events=None, ledge_events=None, move_lease=None, **kwargs):
         super().__init__(keys, bindings, *args, **kwargs)
         self.trajectory = kwargs["cfg"].get("trajectory")
+        selection = kwargs["cfg"].get("adaptive_throw")
+        self.throw_selection = ThrowSelection(**selection) if selection else None
         self.recovery_options = kwargs["cfg"].get("combat_recovery")
         self.walk = kwargs["cfg"].get("walk_history")
         if self.walk and self.recovery_options and not (
@@ -1779,7 +1432,10 @@ class PriorityExecutor(PassageExecutor):
             bounds = ref["left"], ref["right"], ref["feet"]
         elif row.get("stationary") and self._continue_low_throw(row, self.clock()):
             # Last launch area may veto a repeat but never authorizes a walk.
-            bounds = self.burst_anchor[3]
+            anchor = self.burst_anchor
+            if anchor is None:  # Supply may have revoked it during the check.
+                return None
+            bounds = anchor[3]
         else:
             return None
         side = knockback.inward_side(row, bounds, cfg, self.close_throw["floor_tolerance_px"])
@@ -1828,11 +1484,19 @@ class PriorityExecutor(PassageExecutor):
                     or (self.turn_done is not None and at < self.turn_done)):
                 return "idle"
             from src.decision.bounded_patrol import marked_low_throw
-            if (self.jump_combo and self.close_throw
-                    and self.cfg.grace - (self.clock()-at) >= self.close_throw["min_frame_margin_sec"]
-                    and marked_low_throw(row, self.close_throw)):
+            marked = False
+            if self.jump_combo and self.close_throw and row.get("reason") != "timed_attack":
+                remaining = self.cfg.grace - (self.clock() - at)
+                enough = remaining >= self.close_throw["min_frame_margin_sec"]
+                marked = enough and marked_low_throw(row, self.close_throw)
+                if self.throw_selection and (row.get("inference") or {}).get("evidence") == "predicted":
+                    row["marked_check"] = dict(
+                        result="frame_margin" if not enough else "authorized" if marked else "not_authorized",
+                        remaining_ms=round(1000 * remaining, 2),
+                        required_ms=round(1000 * self.close_throw["min_frame_margin_sec"], 2))
+            if marked:
                 row.update(stationary=False, throw_mode="normal", marked_low=True)
-            elif self._continue_low_throw(row, self.clock()):
+            elif row.get("reason") != "timed_attack" and self._continue_low_throw(row, self.clock()):
                 row.update(stationary=False, continued_throw=True)
         result = self.tap("attack", self.strike, at)
         if result == "attack":
@@ -1894,6 +1558,15 @@ class PriorityExecutor(PassageExecutor):
     def timed_combo(self, row):
         if self.trajectory and row.get("throw_mode") == "high" and row.get("platform"):
             return self.trajectory["high_jump"]
+
+    def attack_form(self, row, at):
+        form = super().attack_form(row, at)
+        if not self.throw_selection or not self.jump_combo or not self.close_throw:
+            return form
+        baseline = "ground" if form == "ground" else "high" if self.timed_combo(row) else "low"
+        selected = self.throw_selection.choose(row, baseline, self.clock() - at, self.close_throw)
+        # The selection can drop a jump, never create one or change its delay.
+        return selected if selected in ("ground", "skip") else form
 
     def tap(self, action, duration, at):
         row = self.processing
@@ -1959,6 +1632,13 @@ class PriorityExecutor(PassageExecutor):
                                              self.last_press, row.get("reason")))
         else:
             result = super().tap(action, duration, at)
+        if action == "attack" and "throw_choice" in row:
+            jumped = row.get("jump_press_time") is not None
+            pressed = result == "attack" or row.get("attack_press_time") is not None
+            row["throw_choice"]["pressed"] = (
+                ("jump_attack" if pressed else "jump_only") if jumped else ("attack" if pressed else "none"))
+            if pressed and self.last_press is not None:
+                row["throw_choice"]["actual_ms"] = round((self.last_press - at) * 1000, 2)
         if result == "attack":
             jumped = row.get("jump_press_time") is not None
             if jumped:
@@ -1980,11 +1660,16 @@ class PriorityExecutor(PassageExecutor):
                 evidence = (row.get("inference") or {}).get("evidence")
                 row["cast_reason"] = ("no_combo" if not self.jump_combo else
                                       "knockback" if row.get("knockback_inward") else
+                                      "adaptive" if (row.get("throw_choice") or {}).get("baseline") == "low" else
                                       "prediction" if evidence == "predicted" else
                                       "no_support" if not row.get("platform") else
                                       "edge" if (row.get("patrol_bounds") or {}).get("state") not in (None, "inside")
                                       else row.get("reason"))
-            self._remember_low_throw(row)
+            # The physical cast still counts. Its old platform must not
+            # authorize a new jump after an intervening supply notice.
+            with self.lock:
+                if not self._preempted_by_supply(at):
+                    self._remember_low_throw(row)
         elif action != "attack" or row.get("jump_press_time") is not None:
             self.burst_anchor = None
         if (result == "attack" and self.shot_events is not None and row.get("aim")
@@ -2095,6 +1780,17 @@ class PriorityExecutor(PassageExecutor):
                                   or row.get("supply") or row.get("camera_rebuilding")
                                   or row.get("camera", {}).get("view") == "shift"):
             self.burst_anchor = None
+        if row.get("supply") in ("potion_hp", "potion_mp") and hasattr(self, "yield_to_supply"):
+            return super().apply(row, at, hp)
+        # A fresh inward return takes precedence over starting a buff or feed.
+        # Keep any already-running buff recovery and the normal movement guards.
+        retreat = (row.get("patrol_bounds") or {}).get("return_side")
+        if (retreat and not row.get("travel") and not row.get("supply")
+                and (row.get("action") == "pause"
+                     or (row.get("reason") == "bounds_return" and row.get("action") == retreat))):
+            self.burst_anchor = self.lock_since = None
+            if row["action"] == "pause" or not self.buffs or at >= self.timers.blocked_until:
+                return super().apply(row, at, hp)
         if row.get("travel") and row.get("reason") in LEDGE_MOVE_REASONS and not row.get("supply"):
             is_hop = row.get("reason") in LEDGE_HOP_REASONS
             action_kind = "ledge_hop" if is_hop else "ledge_approach"
@@ -2228,8 +1924,12 @@ class PriorityExecutor(PassageExecutor):
                     return "buff_recovery"
                 if self.last_cast is not None and at < self.last_cast + self.buffs["after_attack_sec"]:
                     return "buff_wait_attack"
-                if not self._utility_grounded(row) or row.get("facing") not in ("left", "right"):
+                if not self._utility_grounded(row) or not (
+                        row.get("facing") in ("left", "right")
+                        or self.pose_missing and row.get("facing") is None and row.get("position")
+                        and not row.get("head_only") and not row.get("camera_rebuilding")):
                     return "buff_wait_ground"
+                self._turn_receipt = None
                 key = self.buffs["keys"][name]
                 self.processing = row
                 self.active = "buff"
@@ -2248,440 +1948,6 @@ class PriorityExecutor(PassageExecutor):
         self.timers.sent(name, self.last_press, self.buffs["after_buff_sec"])
         self.ready = max(self.ready, self.timers.blocked_until)
         return "buff_" + name
-
-
-class StationaryPlatform:
-    """Independent Assassin stationary loop: direct detections, low/high jump-throws, no patrol/terrain."""
-
-    version = "0.14"
-
-    def __init__(
-        self,
-        profile,
-        plate,
-        warning,
-        *,
-        window_id=0,
-        executing=False,
-        seconds=DEFAULT_SECONDS,
-        include_candidates=False,
-        hp_pct=None,
-        mp_pct=None,
-        floor_strategy="auto",
-        feed_events=None,
-        stationary_return=False,
-        stationary_loot=False,
-        loot_events=None,
-    ):
-        del executing, floor_strategy
-        if seconds <= 0:
-            raise ValueError("Expected a positive duration in seconds")
-        cone_cfg = validate_stationary_profile(profile)
-        if include_candidates:
-            profile = with_candidate_templates(profile)
-        self.seconds = seconds
-        self.deadline = None
-        self.warning = warning
-        self.stop_reason = None
-        self.profile = profile["profile_name"]
-        self.camera_profile = dict(profile, stationary_edge_plate=True)
-        self.window_id = window_id
-        self.feed_events = feed_events
-        self.stability = v112_settings(profile)
-        self.cfg = v09_settings(profile)
-        self.v10_cfg = v10_settings(profile)
-        options = passage_settings(profile)
-        supply = self.v10_cfg["supply"]
-        supply["hp_stop_pct"] = float(options["supply"]["hp_stop_pct"])
-        if not 0 < supply["hp_stop_pct"] < 100:
-            raise ValueError("Invalid trial health stop threshold")
-        defaults = profile["loadout"]["character"]["supply"]
-        for key, value in (("hp_heal_pct", hp_pct), ("mp_heal_pct", mp_pct)):
-            threshold = float(defaults[key] if value is None else value)
-            if not 0 <= threshold <= 100:
-                raise ValueError(f"{key} must be between 0 and 100")
-            supply[key] = threshold
-        self.supply_guard = SupplyGuard(supply)
-        job = profile["loadout"]["job"]
-        self.supply_guard.animation = job.get("hp_animation")
-        self.supply_guard.allow_mp_during_hp_cooldown = job.get("allow_mp_during_hp_cooldown", False)
-        vision = profile["vision"]
-        detection = vision["detection"]
-        self.size = tuple(detection["mob_appearance"]["frame_size"])
-        self.glyph_min = vision["player_tracker"]["glyph_min_gray"]
-        self.motion = MotionSettings(**detection["motion"])
-        if not self.motion.support or "plate_offset" not in self.motion.support:
-            raise ValueError("Missing plate_offset for stationary mode")
-        local = profile["navigation"]["local_target"]
-        combat = profile["combat"]
-        max_gap = float(self.v10_cfg["runtime"]["max_gap_sec"])
-        density = DensitySettings(
-            **detection["density"],
-            reach=combat["attack_reach_x"],
-            up=combat["attack_reach_up"],
-            down=combat["attack_reach_down"],
-            feet_offset=local["feet_offset_px"],
-            floor_tolerance=local["floor_tolerance_px"],
-        )
-        base_policy = Policy.from_profile(
-            profile,
-            dict(version="0.6", profile=self.profile, density_settings=asdict(density)),
-        )
-        policy_cfg = replace(base_policy, gap=max_gap)
-        base_scene_policy = ScenePolicy(policy_cfg)
-        self.plate_offset = float(self.motion.support["plate_offset"])
-        self.origin_offset = float(density.feet_offset + self.plate_offset)
-        self.cone = ThrowCone(cone_cfg)
-        self.trajectory = dict(cone_cfg["trajectory"])
-        self.vertical_padding = int(cone_cfg["search_padding_px"])
-        self.policy = base_scene_policy
-        self.age_limit = float(local["max_age_sec"])
-        self.center = plate
-        self.pose = V10Pose(self.cfg, self.v10_cfg["pose"])
-        raw_probe = TemplateProbe.for_live(detection)
-        self.discovery = self.probe = MapSpeciesProbe(raw_probe, self.v10_cfg["probe"])
-        self.radius = round(density.reach + self.motion.search_px)
-        self.above = max(p[4] for p in self.probe.poses) + self.motion.search_px
-        self.below = round(density.floor_tolerance + self.motion.search_px)
-        self.minimum = self.probe.settings["min_fraction"]
-        self.stock_monitor = PotionStockMonitor()
-        self.hp_reader = HealthBarReader()
-        self.potion_stock_cfg = vision.get("potion_stock")
-        self.potion_keys = (
-            self.v10_cfg["keybindings"]["potion_hp"],
-            self.v10_cfg["keybindings"]["potion_mp"],
-        )
-        self._stock_seq = 0
-        self.recovery = recovery_settings(profile)
-        self.lost_at = None
-        self.previous = None
-        self.food = profile["loadout"]["character"].get("pet_food")
-        if self.food:
-            path = pet_template(self.cfg["profile"], self.cfg["character"], self.food)
-            self.pet = PetFeed(self.food, read_image(path, cv2.IMREAD_GRAYSCALE))
-        self.scene = SimpleNamespace(
-            seed=Seed(plate, auto_floor=False),
-            plate=None,
-            last=None,
-            recoveries=0,
-            camera=SimpleNamespace(metrics={"view": "stationary"}),
-        )
-        self.search = SimpleNamespace(options={"mode": "stationary"})
-        repeat_sec = float(job["repeat_sec"])
-        if not math.isfinite(repeat_sec) or repeat_sec < base_scene_policy.cfg.cooldown:
-            raise ValueError("Invalid repeat interval")
-        self.cfg = dict(
-            profile=self.cfg["profile"],
-            character=self.cfg["character"],
-            pose=self.cfg["pose"],
-            search=dict(interval=self.cfg["search"]["interval"], max_expired=self.cfg["search"]["max_expired"]),
-            rope=self.cfg["rope"],
-            repeat=dict(repeat_sec=repeat_sec),
-            follow=dict(casts={}),
-            trajectory=self.trajectory,
-            stationary=True,
-        )
-        self._max_gap_sec = max_gap
-        self.return_policy = None
-        self.return_enabled = bool(stationary_return)
-        self.loot_policy = None
-        self.loot_events = loot_events if stationary_loot else None
-        if stationary_return or stationary_loot:
-            from src.decision.stationary_return import StationaryReturn
-            self.return_policy = StationaryReturn(profile, persistent=bool(stationary_return))
-            if stationary_return:
-                self.cfg["return_pulse"] = float(job["knockback"]["pulse_sec"])
-                if not 0 < self.cfg["return_pulse"] < self.policy.cfg.grace:
-                    raise ValueError("Invalid stationary return pulse")
-        if stationary_loot:
-            from src.decision.stationary_loot import StationaryLoot
-            self.loot_policy = StationaryLoot(profile, self.return_policy, loot_events=self.loot_events)
-            self.cfg["stationary_loot"] = dict(
-                loot_key=self.loot_policy.cfg["loot_key"],
-                pulse_sec=self.loot_policy.pulse_sec,
-            )
-
-    def _stationary_movement(self, frame, row, hp, at):
-        """Give the current trip exclusive direction control through its final frame."""
-        home, loot = self.return_policy, self.loot_policy
-        can_move = not row.get("supply") and not row.get("hungry") and row["action"] != "pause"
-
-        if loot is not None and home.origin is not None and loot.active:
-            intent = loot.step(
-                frame, row, hp, at,
-                combat_idle=row["action"] == "wait" and row["reason"] == "empty",
-                supply_active=bool(row.get("supply")),
-                hungry_active=bool(row.get("hungry")),
-                return_active=False,
-            )
-            loot_status = row.get("stationary_loot", {}).get("status")
-            if not loot.active and loot_status == "return_timeout":
-                home.begin_loot_handover(at, hp)
-                row["return_status"] = "loot_timeout_handover"
-                return
-            arrived = loot_status == "returned"
-            home.yield_to_loot(at, hp, arrived_origin=arrived)
-            if self.return_enabled:
-                row["return_status"] = "loot_active"
-            if intent and can_move:
-                row.update(intent)
-            return
-
-        if home.origin is None or self.return_enabled or home.handover_active:
-            direction = home.step(frame, row, hp, at)
-            if direction and can_move and (self.return_enabled or row.get("stationary_return_handover") is True):
-                row.update(command("wait", "stationary_return", direction))
-                return
-            if (
-                loot is not None
-                and self.return_enabled
-                and home.at_origin
-                and not home.active
-                and not home.handover_active
-            ):
-                intent = loot.step(
-                    frame, row, hp, at,
-                    combat_idle=row["action"] == "wait" and row["reason"] == "empty",
-                    supply_active=bool(row.get("supply")),
-                    hungry_active=bool(row.get("hungry")),
-                    return_active=False,
-                )
-                if loot.active:
-                    home.yield_to_loot(at, hp)
-                    row["return_status"] = "loot_active"
-                    if intent and can_move:
-                        row.update(intent)
-            return
-
-        if loot is not None:
-            intent = loot.step(
-                frame, row, hp, at,
-                combat_idle=row["action"] == "wait" and row["reason"] == "empty",
-                supply_active=bool(row.get("supply")),
-                hungry_active=bool(row.get("hungry")),
-                return_active=False,
-            )
-            if loot.active:
-                home.yield_to_loot(at, hp)
-                if intent and can_move:
-                    row.update(intent)
-
-    def read_vitals(self, frame):
-        return V10Pipeline.read_vitals(self, frame)
-
-    def warmup_frame(self, frame):
-        if frame is None or frame.shape != (*self.size[::-1], 3):
-            return
-        self.warning.poll(frame)
-        self.pose.read(frame, self.center)
-        self.read_vitals(frame)
-
-    def detect(self, frame):
-        return EdgePlatform.detect(self, frame)
-
-    def stop(self, reason):
-        self.stop_reason = self.stop_reason or reason
-        return dict(
-            action="pause",
-            reason=self.stop_reason,
-            side=None,
-            eligible=False,
-            target_dx=None,
-            phase="combat",
-            travel=False,
-            platform=None,
-            stationary_mode=True,
-        )
-
-    def _edge_position(self, x):
-        w = self.motion.plate_size[0]
-        return x < w // 2 or x + w - w // 2 > self.size[0]
-
-    def _stationary_facing(self, frame, position):
-        x, y = position
-        if not self._edge_position(x):
-            return self.pose.read(frame, position)
-        cfg = self.pose.cfg
-        if not cfg.get("face_crop"):
-            return None
-        l, t, r, b = cfg["face_crop"]
-        dx, dy, right, bottom = cfg["region"]
-        scores = []
-        for side in ("left", "right"):
-            sample = self.pose.samples[side]
-            h, w = sample.shape
-            roi = frame[max(0, y+dy+t):y+bottom-h+b, max(0, x+dx+l):x+right-w+r]
-            if y+bottom-h+b <= 0 or roi.shape[0] < b-t or roi.shape[1] < r-l:
-                return None
-            gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
-            score = cv2.matchTemplate(gray, sample[t:b, l:r], cv2.TM_CCOEFF_NORMED).max()
-            scores.append((score, side))
-        (other, _), (best, side) = sorted(scores)
-        if best >= cfg["similarity"] and best-other >= cfg["separation"]:
-            return side
-        return None
-
-    def _locate_plate(self, frame):
-        # A clipped seed cannot initialize Nameplate's full-width tracking crop.
-        seed = self.scene.seed.plate if self.scene.last is None else self.center
-        if self._edge_position(seed[0]):
-            self.scene.plate = None
-            try:
-                point = locate(frame, self.camera_profile)
-            except NameplateUnavailable:
-                return None
-            if self._edge_position(point[0]):
-                return point
-            self.scene.seed = replace(self.scene.seed, plate=point)
-        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-        if self.scene.plate is None:
-            raw_plate = Nameplate(gray, self.scene.seed.plate, self.motion, self.glyph_min)
-            plate = RecoveringPlate(raw_plate, self.recovery)
-            head = self.camera_profile.get("loadout", {}).get("character", {}).get("head_recovery")
-            if head:
-                plate.configure_head(head, self.pose.samples)
-            self.scene.plate = plate
-            return plate.center
-        pos, _ = self.scene.plate.locate(gray, (0, 0))
-        return pos
-
-    def step(self, frame, captured, clock=monotonic):
-        if self.stop_reason:
-            return self.stop(self.stop_reason)
-        if frame is None or frame.shape != (*self.size[::-1], 3):
-            return self.stop("capture")
-        start = clock()
-        if not 0 <= start - captured <= self.age_limit:
-            return self.stop("stale_capture")
-        if self.previous is not None and not 0 < captured - self.previous <= self._max_gap_sec:
-            return self.stop("capture_gap")
-        self.previous = captured
-        self.scene.last = captured
-        if self.deadline is None:
-            self.deadline = captured + self.seconds
-        if captured >= self.deadline:
-            return self.stop("deadline")
-        try:
-            if self.warning.poll(frame)[0]:
-                return self.stop("human_required")
-            before = clock()
-            position = self._locate_plate(frame)
-            if position is not None:
-                self.center = position
-            head_only = bool(getattr(self.scene.plate, "head_only", False))
-            facing = None
-            observations = dict(direct=[], partial_candidates=[])
-            if not self.warning.waiting:
-                if position is not None and not head_only:
-                    facing = self._stationary_facing(frame, position)
-                    if facing in ("left", "right"):
-                        observations = self.detect(frame)
-            after = clock()
-            direct = observations.get("direct", ())
-            row = dict(
-                **command("wait", "empty"),
-                phase="combat",
-                travel=False,
-                platform=None,
-                position=position,
-                facing=facing,
-                head_only=head_only,
-                stationary_mode=True,
-                stationary=False,
-                mobs=len(direct),
-                camera=dict(view="stationary"),
-                valid_until=self.deadline,
-            )
-            if self.warning.waiting:
-                row.update(command("pause", "warning_startup"))
-            elif position is None:
-                if self.lost_at is None:
-                    self.lost_at = captured
-                elapsed = captured - self.lost_at
-                row.update(command("pause", "position_recovery"), position_lost_s=round(elapsed, 3))
-                if elapsed >= self.recovery.timeout_s:
-                    row.update(self.stop("position_lost"), supply=None)
-                    return row
-            else:
-                if self.lost_at is not None:
-                    row["position_recovered_s"] = round(captured - self.lost_at, 3)
-                    self.lost_at = None
-                if head_only:
-                    row.update(command("pause", "head_only"))
-                elif facing == "back":
-                    row.update(command("pause", "hanging"))
-                elif facing not in ("left", "right"):
-                    row.update(command("wait", "face_unconfirmed"))
-                elif not self.discovery.active_poses:
-                    row.update(command("wait", "discovering"))
-                else:
-                    target = select_stationary_target(
-                        direct,
-                        position,
-                        facing,
-                        cone=self.cone,
-                        plate_offset=self.plate_offset,
-                        origin_offset=self.origin_offset,
-                        deadzone=self.policy.cfg.deadzone,
-                        reach=self.policy.cfg.reach,
-                        step_rise_px=self.trajectory["step_rise_px"],
-                        apex_lift_px=self.trajectory["apex_lift_px"],
-                    )
-                    if target is not None:
-                        row.update(
-                            command("attack", "stationary_" + target["throw_mode"], target["side"]),
-                            eligible=True,
-                            stationary=False,
-                            stationary_mode=True,
-                            **target,
-                        )
-            if not self.warning.waiting and not self.stop_reason:
-                hp_pct, mp_pct = self.read_vitals(frame)
-                self._stock_seq += 1
-                inventory = self.stock_monitor.observe(
-                    frame,
-                    profile=self.profile,
-                    window_id=self.window_id,
-                    sequence=self._stock_seq,
-                    captured_at=captured,
-                    settings=self.potion_stock_cfg,
-                    potion_keys=self.potion_keys,
-                )
-                stop_reason, supply_action = self.supply_guard.evaluate(hp_pct, mp_pct, inventory, captured)
-                row["mp"] = mp_pct
-                row["stock"] = dict(hp=inventory.hp, mp=inventory.mp) if inventory is not None else None
-                row["supply"] = supply_action
-                if stop_reason is not None:
-                    row.update(self.stop(stop_reason))
-                    return row
-                if self.food and self.feed_events is not None and position is not None:
-                    try:
-                        self.pet.sent(self.feed_events.get_nowait())
-                    except Empty:
-                        pass
-                    x, y = position
-                    w, h = self.food["radius"]
-                    crop = frame[max(0, y - h):y + h, max(0, x - w):x + w]
-                    self.pet.observe(cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY), captured)
-                    if self.pet.pending(captured):
-                        row["hungry"] = True
-                if self.return_policy is not None:
-                    self._stationary_movement(frame, row, hp_pct, captured)
-            end = clock()
-            row.update(
-                warning_ms=(before - start) * 1000,
-                detect_ms=(after - before) * 1000,
-                process_ms=(end - start) * 1000,
-                age_ms=(end - captured) * 1000,
-            )
-            if end - captured > self.age_limit:
-                row.update(self.stop("stale_result"))
-            elif row["age_ms"] > self.policy.cfg.grace * 1000:
-                row.update(command("pause", "late_scan"))
-            return row
-        except Exception:
-            self.stop("pipeline_error")
-            raise
 
 
 class StationaryExecutor(PriorityExecutor):
@@ -2716,7 +1982,8 @@ class StationaryExecutor(PriorityExecutor):
             if loot_key in reserved:
                 raise ValueError("Conflicting stationary loot key")
             self.bindings["loot"] = loot_key
-        if not self.jump_combo or not self.trajectory or "high_jump" not in self.trajectory:
+        self.direct_stationary = kwargs["cfg"].get("direct_stationary", False)
+        if not self.direct_stationary and (not self.jump_combo or not self.trajectory or "high_jump" not in self.trajectory):
             raise ValueError("--stationary requires jump_combo and trajectory.high_jump")
         self.knockback = None
         self.close_throw = None
@@ -2735,7 +2002,7 @@ class StationaryExecutor(PriorityExecutor):
         return bool(
             row.get("position")
             and not row.get("head_only")
-            and row.get("facing") in ("left", "right")
+            and (row.get("facing") in ("left", "right") or self.pose_missing and row.get("facing") is None)
         )
 
     def timed_combo(self, row):
@@ -2962,8 +2229,9 @@ class StationaryExecutor(PriorityExecutor):
                 or not row.get("position")
                 or row.get("head_only")
                 or side not in ("left", "right")
-                or facing not in ("left", "right")
-                or row.get("throw_mode") not in ("normal", "high")
+                or not (facing in ("left", "right") or self._direct_without_pose(row))
+                or row.get("throw_mode") not in (
+                    ("ground",) if self.direct_stationary or self.pose_missing else ("normal", "high"))
             ):
                 self.pending = None
                 return "idle"
@@ -2971,7 +2239,7 @@ class StationaryExecutor(PriorityExecutor):
                 return "idle"
             if self.turn_done is not None and at < self.turn_done:
                 return "await_fresh"
-            if facing != side:
+            if facing != side and not self._can_follow_turn(row, at):
                 self.pending = None
                 # A delayed pose update must not turn consecutive taps into walking.
                 if self.turn_done is not None and at - self.turn_done < self.repeat_sec:
@@ -3050,5 +2318,8 @@ def variant(platform_class=PriorityPlatform, *, executor_class=PriorityExecutor)
 
 
 if __name__ == "__main__":
-    main(variant=variant(), stationary_variant=stationary_variant(), description=__doc__,
-         custom_trial=True, floor_strategy=True, default_seconds=DEFAULT_SECONDS)
+    from tools.native_routes import LocalEditor
+    from tools.route_channel import bind_channel
+    with bind_channel(LocalEditor()):
+        main(variant=variant(), stationary_variant=stationary_variant(), description=__doc__,
+             custom_trial=True, floor_strategy=True, default_seconds=DEFAULT_SECONDS)

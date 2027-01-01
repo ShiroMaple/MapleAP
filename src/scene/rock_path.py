@@ -247,7 +247,8 @@ def _build_material_mask(image, seed_y, ref_bgr, ref_norm2, cfg):
     # Shadow-tolerant ray projection keeps shaded rock while rejecting sky/fog/outlines.
     scale = np.clip((px @ ref_bgr) / ref_norm2, cfg.shadow_scale, 1.15)
     diff = px - scale[..., None] * ref_bgr
-    perp2 = (diff * diff).sum(axis=2)
+    np.square(diff, out=diff)
+    perp2 = diff[..., 0] + diff[..., 1] + diff[..., 2]
     mask = perp2 <= cfg.chroma_dist * cfg.chroma_dist
     mask &= _hsv_prior_mask(strip, cfg)
     return strip_top, mask
@@ -265,7 +266,7 @@ def _find_run(col, cy, step_up, step_down):
     if 0 <= cy < n and col[cy]:
         anchor = cy
     else:
-        hits = np.flatnonzero(col[lo:hi])
+        hits = col[lo:hi].nonzero()[0]
         if len(hits) == 0:
             return None
         ys = hits + lo

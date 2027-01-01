@@ -11,6 +11,7 @@ from pynput.keyboard import Controller, Key, KeyCode
 import pyautogui
 import Quartz
 
+from src.core.keys import canonical_key_name
 from src.input.base import BaseInput
 from src.input.humanizer import Humanizer
 
@@ -38,7 +39,8 @@ KEY_MAP = {
     "f5": Key.f5,
     "f6": Key.f6,
     "f7": Key.f7,
-    # Apple ANSI main keyboard digit row (avoid pynput's keypad mapping for '0'..'9').
+    # Apple ANSI main keyboard row. Avoid pynput's alternative keypad mapping.
+    "=": KeyCode.from_vk(0x18),
     "0": KeyCode.from_vk(0x1D),
     "1": KeyCode.from_vk(0x12),
     "2": KeyCode.from_vk(0x13),
@@ -61,7 +63,7 @@ class MacOSInput(BaseInput):
         self._held_keys: Set[str] = set()
 
     def _get_key(self, key_str: str):
-        key_str = key_str.lower().strip()
+        key_str = canonical_key_name(key_str)
         return KEY_MAP.get(key_str, key_str)
 
     def request_control_access(self) -> bool:
@@ -71,6 +73,7 @@ class MacOSInput(BaseInput):
 
     def checked_key_down(self, key: str) -> None:
         """Manual assists need to distinguish a rejected post from a sent key."""
+        key = canonical_key_name(key)
         with self._lock:
             if self.is_input_blocked():
                 raise RuntimeError("macOS keyboard input blocked")
@@ -84,6 +87,7 @@ class MacOSInput(BaseInput):
             logger.error("key_down error for %s: %s", key, exc)
 
     def key_up(self, key: str) -> None:
+        key = canonical_key_name(key)
         with self._lock:
             try:
                 self._kb.release(self._get_key(key))

@@ -46,7 +46,7 @@ def get_bundle_root() -> str:
 
 
 def get_assets_root(project_root=None) -> str:
-    """Resolve the game assets separately from the executable and its code.
+    """Resolve a single complete asset pack for this process.
 
     A pinned directory never falls through to another installation.
     """
@@ -62,6 +62,11 @@ def get_assets_root(project_root=None) -> str:
     if sys.platform == "darwin":
         app = Path(sys.executable).absolute().parents[2]
         if app.suffix == ".app":
+            # Finder may launch only the .app under AppTranslocation. Prefer
+            # its signed, version-matched pack over leftovers from older builds.
+            embedded = app / "Contents" / "Resources" / "assets"
+            if embedded.is_dir():
+                return str(embedded)
             portable = app.parent / "assets"
             if portable.is_dir() or not runtime.is_dir():
                 return str(portable)

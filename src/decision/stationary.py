@@ -1,11 +1,11 @@
-"""Independent Assassin stationary jump-throw helpers (current-frame direct detections only)."""
+"""Stationary ground and jump attacks using only current-frame direct detections."""
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 import math
 from typing import Any
 
-from src.decision.attack_strategy import ConeAttackRange, create_strategy
+from src.decision.attack_strategy import ConeAttackRange, RectAttackRange, create_strategy
 from src.decision.throw_cone import ThrowCone
 
 
@@ -19,17 +19,39 @@ def _finite_real(value: object) -> float | None:
     return number if math.isfinite(number) else None
 
 
+def return_priority_limits(job: Mapping[str, Any], override: int | None = None) -> tuple[int, int, int]:
+    """The priority boundary changes arbitration only, never the authorized travel range."""
+    knockback, loot, anchor = (job.get(key, {}) for key in ("knockback", "stationary_loot", "stationary_anchor"))
+    if not all(isinstance(cfg, Mapping) for cfg in (knockback, loot, anchor)):
+        raise ValueError("Invalid stationary return settings")
+    arrival = _finite_real(knockback.get("contact_px"))
+    reach = _finite_real(loot.get("max_dx_px"))
+    if arrival is None or reach is None or arrival <= 0 or reach <= arrival:
+        raise ValueError("Invalid stationary return range")
+    low, high = math.ceil(arrival), math.floor(reach)
+    value = anchor.get("return_priority_px", low) if override is None else override
+    if type(value) is not int or not low <= value <= high:
+        raise ValueError(f"--stationary-return-priority-px must be between {low} and {high}")
+    return low, high, value
+
+
 def validate_stationary_profile(profile: Mapping[str, Any]) -> dict[str, Any]:
-    """Validate that a resolved loadout supports Assassin stationary jump-throws."""
+    """Keep the stationary attack geometry specific to the resolved action set."""
     loadout = profile.get("loadout")
     if not isinstance(loadout, Mapping):
-        raise ValueError("--stationary requires a resolved Assassin loadout")
+        raise ValueError("--stationary requires a resolved loadout")
     job = loadout.get("job")
     if not isinstance(job, Mapping):
-        raise ValueError("--stationary is supported for the assassin job only")
-    if not create_strategy(profile).supports_stationary:
-        raise ValueError("--stationary is supported for the assassin (throw strategy) job only")
+        raise ValueError("--stationary requires a job configuration")
+    strategy = create_strategy(profile)
+    if not strategy.supports_stationary:
+        raise ValueError("Selected action set does not support stationary combat")
     bindings = profile.get("keybindings")
+    if strategy.name == "direct":
+        if (loadout.get("attack_mode") not in ("skill", "basic") or not isinstance(bindings, Mapping)
+                or not bindings.get("attack") or bindings.get("jump_combo")):
+            raise ValueError("Stationary direct combat requires a ground attack binding")
+        return {}
     if (loadout.get("attack_mode") != "jump_throw" or not isinstance(bindings, Mapping)
             or not bindings.get("jump_combo")):
         raise ValueError("--stationary requires a configured jump-throw attack key")
@@ -58,20 +80,23 @@ def select_stationary_target(
     position: tuple[float, float] | list[float] | None,
     facing: str | None,
     *,
-    cone: ThrowCone,
+    cone: ThrowCone | RectAttackRange,
     plate_offset: float,
     origin_offset: float,
     deadzone: float,
     reach: float,
     step_rise_px: float,
     apex_lift_px: float,
+    allow_unknown_facing: bool = False,
 ) -> dict[str, Any] | None:
     """Pick a current-frame direct target and classify low vs high jump-throw by relative height.
 
     Never reads tracks, predictions, occlusion reviews, terrain spans, or weak candidates.
     Prefers targets on the currently faced side to avoid unnecessary turn taps.
     """
-    if position is None or len(position) != 2 or facing not in ("left", "right"):
+    if position is None or len(position) != 2 or (
+        facing not in ("left", "right") and not (allow_unknown_facing and facing is None)
+    ):
         return None
     px = _finite_real(position[0])
     py = _finite_real(position[1])
@@ -80,7 +105,8 @@ def select_stationary_target(
     max_dx = reach - deadzone
     if max_dx <= deadzone or reach <= 0.0 or deadzone < 0.0:
         return None
-    attack_range = ConeAttackRange(
+    direct_ground = isinstance(cone, RectAttackRange)
+    attack_range = cone if direct_ground else ConeAttackRange(
         cone,
         reach=reach,
         deadzone=deadzone,
@@ -117,7 +143,11 @@ def select_stationary_target(
         feet_rise = player_feet - feet
         center_rise = origin_y - cy
         is_upper = center_rise >= step_rise_px and feet_rise >= step_rise_px
-        if is_upper:
+        if direct_ground:
+            if not attack_range.contains(dx, dy):
+                continue
+            mode = "ground"
+        elif is_upper:
             if not attack_range.contains_apex(dx, dy, apex_lift_px):
                 continue
             mode = "high"

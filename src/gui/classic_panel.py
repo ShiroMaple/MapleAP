@@ -1,33 +1,28 @@
-"""CN single-platform patrol controls, isolated from MSCW calibration and YAML overrides."""
+"""Classic CN adapter for the shared patrol console."""
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import replace
 import json
 import logging
 import math
-import os
 from pathlib import Path
-import tempfile
+from time import monotonic
 from typing import Any
 
 from src.core.config import config
 from src.core.i18n import tr
-from src.core.keys import normalize_binding_key
 from src.core.paths import get_runtime_root
-from src.gui.patrol_form import PatrolForm
+from src.gui.patrol_form import COMBAT_MODES, CombatSelector, PatrolDefaults
+from src.gui.patrol_options import RECORD_MODES
 from src.gui.patrol_theme import tone
-from src.gui.hotkey_button import HotkeyButton, format_hotkey_badge
-from src.gui.qt_compat import Qt, QtCore, QtWidgets as W
-from src.gui.theme import MIN_UI_FONT_PX, make_ui_font
+from src.gui.qt_compat import QtCore, QtWidgets as W
+from src.safety.health_pause import HealthPause
 from tools import patrol_platform
 
 logger = logging.getLogger("MSAP.ClassicPanel")
 
 PREFS_VERSION = 1
-COMBAT_MODES = ("target", "walk", "timed")
-_DEFAULT_COMBAT_MODE = "target"
-_PRESET_5M_SEC = 300
-_PRESET_30M_SEC = 1800
 
 _ALLOWED_PREF_KEYS = (
     "combat_mode",
@@ -37,14 +32,27 @@ _ALLOWED_PREF_KEYS = (
     "hp_enabled",
     "hp_key",
     "hp_pct",
+    "hp_stop_action",
+    "town_key",
+    "hp_stop_enabled",
+    "hp_stop_pct",
     "mp_enabled",
     "mp_key",
     "mp_pct",
     "seconds",
     "record",
+    "record_mode",
 )
 
 _ACTION_KEYS = (
+    "climb",
+    "descend",
+    "rope_jump",
+    "pet_food",
+    "loot",
+    "jump_low",
+    "jump_high",
+    "macro_expired",
     "attack",
     "potion_hp",
     "potion_mp",
@@ -61,6 +69,34 @@ _ACTION_KEYS = (
 )
 
 _REASON_KEYS = (
+    "predicted_attack",
+    "manual",
+    "manual_jump_delay",
+    "manual_jump_attack",
+    "manual_jump",
+    "macro_expired",
+    "timed_buff",
+    "pet_hungry",
+    "visible_drop",
+    "stationary",
+    "stationary_return",
+    "stationary_settle",
+    "stationary_return_timeout",
+    "stationary_origin_outside",
+    "stationary_confirm",
+    "stationary_drift",
+    "transfer_align",
+    "transfer_settle",
+    "transfer_mount",
+    "transfer_up",
+    "transfer_down",
+    "transfer_landing",
+    "transfer_arrived",
+    "transfer_timeout",
+    "transfer_off_rope",
+    "transfer_reversed",
+    "atlas_unconfirmed",
+    "atlas_conflict",
     "target_attack",
     "target_face",
     "approach",
@@ -75,6 +111,8 @@ _REASON_KEYS = (
     "deadline",
     "cancelled",
     "marker_missing",
+    "position_recovery",
+    "position_lost",
     "outside_left",
     "outside_right",
     "map_changed",
@@ -124,40 +162,6 @@ def default_classic_prefs_path() -> Path:
     return Path(get_runtime_root()) / "config" / "classic_preferences.json"
 
 
-def _as_positive_int(raw: Any) -> int:
-    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
-        return 0
-    val = float(raw)
-    if not math.isfinite(val) or val <= 0:
-        return 0
-    return int(val)
-
-
-def _as_pct_int(raw: Any) -> int:
-    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
-        return 0
-    val = float(raw)
-    if not math.isfinite(val) or val <= 0 or val >= 100:
-        return 0
-    return max(1, min(99, int(round(val))))
-
-
-def _as_opt_float(raw: Any) -> float | None:
-    if raw is None or isinstance(raw, bool) or not isinstance(raw, (int, float)):
-        return None
-    val = float(raw)
-    return val if math.isfinite(val) else None
-
-
-def _as_key_str(raw: Any) -> str:
-    if not isinstance(raw, str) or not raw.strip():
-        return ""
-    try:
-        return normalize_binding_key(raw.strip(), "classic_key")
-    except ValueError:
-        return ""
-
-
 def _reject_json_constant(token: str) -> Any:
     raise ValueError(f"Unsupported JSON constant: {token}")
 
@@ -178,23 +182,11 @@ def _load_prefs_file(path: Path) -> dict[str, Any]:
     return {k: parsed[k] for k in _ALLOWED_PREF_KEYS if k in parsed}
 
 
-def _atomic_write_json(path: Path, payload: Mapping[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    serialized = json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True, allow_nan=False) + "\n"
-    fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp")
-    tmp_path = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(serialized)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(tmp_path, path)
-    except Exception:
-        try:
-            tmp_path.unlink(missing_ok=True)
-        except OSError:
-            pass
-        raise
+def _as_opt_float(raw: Any) -> float | None:
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return None
+    val = float(raw)
+    return val if math.isfinite(val) else None
 
 
 def _format_elapsed(seconds: Any) -> str:
@@ -213,12 +205,21 @@ def _action_text(raw: Any) -> tuple[str, bool]:
         return "", False
     is_dry = raw.startswith("dry_")
     base = raw[4:] if is_dry else raw
-    if base in _ACTION_KEYS:
-        return _label("cn_act_" + base), is_dry
+    if base == "town":
+        return str(tr("patrol_panel.hp_town")), is_dry
+    def label(action):
+        if action in _ACTION_KEYS:
+            return _label("cn_act_" + action)
+        if action.startswith("buff_") and action[5:].isdigit():
+            return _label("cn_act_buff", number=action[5:])
+        return ""
+
+    if title := label(base):
+        return title, is_dry
     for suffix in ("_cooldown", "_unconfigured"):
         action = base.removesuffix(suffix)
-        if action != base and action in _ACTION_KEYS:
-            return _label("cn_act" + suffix, action=_label("cn_act_" + action)), is_dry
+        if action != base and (title := label(action)):
+            return _label("cn_act" + suffix, action=title), is_dry
     return base, is_dry
 
 
@@ -257,447 +258,185 @@ def _format_pair(raw: Any) -> str | None:
     return f"({x:.0f}, {y:.0f})"
 
 
-def _key_badge(key_name: str) -> str:
-    return format_hotkey_badge(key_name) if key_name else "—"
-
-
-def _set_separator() -> W.QFrame:
-    sep = W.QFrame()
-    sep.setFrameShape(W.QFrame.Shape.VLine)
-    sep.setFixedWidth(1)
-    sep.setFixedHeight(20)
-    sep.setObjectName("settingsDivider")
-    return sep
-
-
 class ClassicPanel(W.QFrame):
-    """Compact Windows CN single-platform control panel with local-only preferences."""
+    """Bind the shared console to the CN worker without borrowing MSCW loadouts."""
 
     def __init__(self, host, *, prefs_path: Path | None = None):
         super().__init__(host)
         self.host = host
-        profile = config.profile_data(host.profile)
-        self.profile_data = profile
-        self.labels = profile["vision"]["player_identity"]["job_labels"]
-        self.english = profile["vision"]["player_identity"]["english_labels"]
-        self.keys = profile["classic_controls"]
-        self._toggle_key = profile["desktop_hotkeys"]["toggle"].upper()
-        self.combat_cfg = profile.get("classic_combat") if isinstance(profile.get("classic_combat"), dict) else {}
-        self.supply_cfg = profile.get("classic_supply") if isinstance(profile.get("classic_supply"), dict) else {}
-        self.patrol_cfg = profile.get("classic_patrol") if isinstance(profile.get("classic_patrol"), dict) else {}
-
-        self._max_range_px = _as_positive_int(self.combat_cfg.get("max_range_px"))
-        self._max_duration_sec = _as_positive_int(self.patrol_cfg.get("max_duration_sec"))
-        self._attack_default = _as_key_str((self.keys.get("keybindings") or {}).get("attack"))
-        self._hp_key_default = _as_key_str(self.supply_cfg.get("hp_key"))
-        self._mp_key_default = _as_key_str(self.supply_cfg.get("mp_key"))
-        self._hp_pct_default = _as_pct_int(self.supply_cfg.get("hp_pct"))
-        self._mp_pct_default = _as_pct_int(self.supply_cfg.get("mp_pct"))
-        health_cfg = self.keys.get("health") if isinstance(self.keys.get("health"), dict) else {}
-        self._hp_stop_pct = _as_opt_float(health_cfg.get("hp_stop_pct"))
-        self._mp_stop_pct = _as_opt_float(health_cfg.get("mp_stop_pct"))
-
-        self._prefs_enabled = prefs_path is not None or bool(getattr(host, "_remember", False))
-        self._prefs_path = Path(prefs_path) if prefs_path is not None else default_classic_prefs_path()
-        self._loading_prefs = False
+        self.profile_data = config.profile_data(host.profile)
+        self.labels = self.profile_data["vision"]["player_identity"]["job_labels"]
+        self.patrol_cfg = self.profile_data["classic_patrol"]
+        self.defaults = PatrolDefaults.read(host.profile)
+        self._prefs_path = prefs_path
         self.message = ""
-        self.row: dict[str, Any] | None = None
-        self.mode = ""
-        self.stop_reason = ""
-        self._approved: tuple[str, ...] | None = None
-        self._elapsed = ""
+        self.row = None
+        self.mode = self.stop_reason = self._elapsed = self._recent = ""
+        self._approved = self._queued = self._deadline = None
         self._recovery_timeout = False
-
+        self.manual = False
+        self.layout_name = "classic"
+        self._layouts = {}
+        self._remaining_auto = None
+        self._origin = self._resume_data = None
+        self._live_selection = self._editor_resume = None
+        self._resuming = False
+        self.combat_mode = CombatSelector(self, host)
+        if self.combat_mode.extra is not None:
+            self.extra = self.combat_mode.extra
         self.setObjectName("cnPatrol")
-        px = MIN_UI_FONT_PX
-        self.setFont(make_ui_font(pixel_size=px))
-        self._build_ui()
-        self._connect_signals()
+
+    def bind(self, panel):
+        self.panel = panel
+        layout = W.QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(panel)
+        self.form = panel.form
+        self.seconds = panel.spin_seconds
+        self.combo_record = panel.combo_record
+        self.hp_pct, self.mp_pct = panel.spin_hp, panel.spin_mp
+        self.hp_key, self.mp_key = panel.hk_hp, panel.hk_mp
+        self.health_pause = panel.health_pause
+        self.include_candidates = panel.cb_candidates
+        self.edit = panel._env_widgets["same"].btn_edit_bounds
+        self.status = panel._env_widgets["same"].lbl_hint
         self.translate()
-        if self._prefs_enabled:
-            self.load_preferences()
-        self._sync_control_states()
+        if self._prefs_path:
+            self.load_preferences(self._prefs_path)
 
-    def _build_ui(self) -> None:
-        self.form = PatrolForm(self)
-        self.who = W.QLabel()
-        self.who.setObjectName("classicWho")
-        self.job = W.QComboBox()
-        self.job.setMinimumHeight(28)
-        self.job.setMinimumWidth(155)
-        self.job.addItem("", "")
-        for job, label in self.labels.items():
-            self.job.addItem("  ".join(filter(None, (label, self.english.get(job)))), job)
+    def translate(self):
+        self.combat_mode.translate()
 
-        self.mode_label = W.QLabel()
-        self.combat_mode = W.QComboBox()
-        self.combat_mode.setObjectName("classicCombatMode")
-        self.combat_mode.setMinimumHeight(28)
-        self.combat_mode.setMinimumWidth(136)
-        for mode_id in COMBAT_MODES:
-            self.combat_mode.addItem("", mode_id)
+    @property
+    def attack_key(self):
+        return self.panel._job_widgets[self.panel._active_job().job].hk_attack
 
-        self.attack_label = W.QLabel()
-        self.attack_key = HotkeyButton("classic_controls.keybindings.attack", self._attack_default)
-        self.attack_key.setObjectName("classicAttackKey")
-        self.attack_key.setMinimumHeight(28)
+    @property
+    def range_spin(self):
+        return self.panel._job_widgets[self.panel._active_job().job].spin_reach
 
-        self.range_label = W.QLabel()
-        self.range_spin = W.QSpinBox()
-        self.range_spin.setObjectName("classicRangePx")
-        self.range_spin.setMinimumHeight(28)
-        self.range_spin.setMinimumWidth(112)
-        self.range_spin.setRange(0, self._max_range_px)
-        self.range_spin.setSingleStep(10)
-        self.range_spin.setValue(0)
+    @property
+    def pinned(self):
+        return bool(self.panel.skill_override)
 
-        self.include_candidates = W.QCheckBox()
-        self.include_candidates.setObjectName("classicIncludeCandidates")
-        self.include_candidates.setChecked(False)
-        self.include_candidates.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-
-        # Keep the client's supply bindings separate from MSCW's thresholds.
-        self.supply_label = W.QLabel()
-        self.supply_label.setObjectName("classicSupply")
-
-        self.hp_enabled = W.QCheckBox()
-        self.hp_enabled.setObjectName("classicHpEnabled")
-        self.hp_enabled.setChecked(False)
-        self.hp_enabled.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.hp_key = HotkeyButton("classic_supply.hp_key", self._hp_key_default)
-        self.hp_key.setObjectName("classicHpKey")
-        self.hp_key.setMinimumHeight(28)
-        self.hp_pct_label = W.QLabel()
-        self.hp_pct = W.QSpinBox()
-        self.hp_pct.setObjectName("classicHpPct")
-        self.hp_pct.setMinimumHeight(28)
-        self.hp_pct.setMinimumWidth(68)
-        self.hp_pct.setRange(0, 99)
-        self.hp_pct.setSuffix("%")
-        self.hp_pct.setValue(self._hp_pct_default)
-
-        self.mp_enabled = W.QCheckBox()
-        self.mp_enabled.setObjectName("classicMpEnabled")
-        self.mp_enabled.setChecked(False)
-        self.mp_enabled.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.mp_key = HotkeyButton("classic_supply.mp_key", self._mp_key_default)
-        self.mp_key.setObjectName("classicMpKey")
-        self.mp_key.setMinimumHeight(28)
-        self.mp_pct_label = W.QLabel()
-        self.mp_pct = W.QSpinBox()
-        self.mp_pct.setObjectName("classicMpPct")
-        self.mp_pct.setMinimumHeight(28)
-        self.mp_pct.setMinimumWidth(68)
-        self.mp_pct.setRange(0, 99)
-        self.mp_pct.setSuffix("%")
-        self.mp_pct.setValue(self._mp_pct_default)
-
-        self.supply_hint = W.QLabel()
-        self.supply_hint.setObjectName("classicSupplyHint")
-        self.supply_hint.setWordWrap(True)
-
-        self.duration_label = W.QLabel()
-        self.seconds = W.QSpinBox()
-        self.seconds.setObjectName("classicSeconds")
-        self.seconds.setMinimumHeight(30)
-        self.seconds.setMinimumWidth(116)
-        self.seconds.setRange(0, self._max_duration_sec)
-        self.seconds.setSingleStep(60)
-        self.seconds.setValue(0)
-
-        self.btn_dur_unlimited = W.QPushButton()
-        self.btn_dur_5m = W.QPushButton()
-        self.btn_dur_30m = W.QPushButton()
-        for btn in (self.btn_dur_unlimited, self.btn_dur_5m, self.btn_dur_30m):
-            btn.setObjectName("durPreset")
-            btn.setMinimumHeight(28)
-            btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-
-        self.record = W.QCheckBox()
-        self.record.setObjectName("classicRecord")
-        self.record.setChecked(False)
-        self.record.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-
-        self.edit = W.QPushButton()
-        self.edit.setMinimumHeight(30)
-        self.edit.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-
-        # Fill the same four areas as the MSCW controls. Only capabilities differ.
-        top, common = self.form.top, self.form.common
-        for widget in (self.supply_label, self.hp_enabled, self.hp_key, self.hp_pct_label,
-                       self.hp_pct, _set_separator(), self.mp_enabled, self.mp_key,
-                       self.mp_pct_label, self.mp_pct, _set_separator(), self.duration_label,
-                       self.seconds, _set_separator(), self.record):
-            top.addWidget(widget)
-        top.addStretch(1)
-        for widget in (self.include_candidates, _set_separator(), self.btn_dur_unlimited,
-                       self.btn_dur_5m, self.btn_dur_30m, _set_separator()):
-            common.addWidget(widget)
-        common.addWidget(self.supply_hint, 1)
-
-        for fields in ((self.who, self.job, self.mode_label, self.combat_mode),
-                       (self.attack_label, self.attack_key, self.range_label, self.range_spin)):
-            row = W.QHBoxLayout()
-            row.setSpacing(7)
-            for widget in fields:
-                row.addWidget(widget)
-            row.addStretch(1)
-            self.form.job.addLayout(row)
-        self.verify = W.QLabel()
-        self.verify.setProperty("role", "muted")
-        self.verify.setWordWrap(True)
-        self.form.job.addWidget(self.verify)
-        self.form.job.addStretch(1)
-        page = W.QWidget()
-        route = W.QVBoxLayout(page)
-        route.setContentsMargins(10, 6, 10, 6)
-        route.addWidget(self.edit, 0, Qt.AlignmentFlag.AlignLeft)
-        self.status = W.QLabel()
-        self.status.setTextFormat(Qt.TextFormat.PlainText)
-        self.status.setWordWrap(True)
-        self.status.setObjectName("classicStatus")
-        route.addWidget(self.status)
-        route.addStretch(1)
-        self.form.routes.addTab(page, "")
-
-    def _connect_signals(self) -> None:
-        self.combat_mode.currentIndexChanged.connect(self._on_option_changed)
-        self.attack_key.hotkey_changed.connect(self._on_option_changed)
-        self.range_spin.valueChanged.connect(self._on_option_changed)
-        self.include_candidates.toggled.connect(self._on_option_changed)
-        self.hp_enabled.toggled.connect(self._on_option_changed)
-        self.hp_key.hotkey_changed.connect(self._on_option_changed)
-        self.hp_pct.valueChanged.connect(self._on_option_changed)
-        self.mp_enabled.toggled.connect(self._on_option_changed)
-        self.mp_key.hotkey_changed.connect(self._on_option_changed)
-        self.mp_pct.valueChanged.connect(self._on_option_changed)
-        self.seconds.valueChanged.connect(self._on_option_changed)
-        self.record.toggled.connect(self._on_option_changed)
-
-        self.btn_dur_unlimited.clicked.connect(lambda: self.seconds.setValue(0))
-        self.btn_dur_5m.clicked.connect(lambda: self._set_preset_seconds(_PRESET_5M_SEC))
-        self.btn_dur_30m.clicked.connect(lambda: self._set_preset_seconds(_PRESET_30M_SEC))
-        self.edit.clicked.connect(lambda: self.start("edit"))
-
-    def _set_preset_seconds(self, value: int) -> None:
-        if self._max_duration_sec >= value:
-            self.seconds.setValue(value)
-
-    def current_combat_mode(self) -> str:
-        mode = self.combat_mode.currentData()
-        return mode if mode in COMBAT_MODES else _DEFAULT_COMBAT_MODE
-
-    def _on_option_changed(self, *_args: Any) -> None:
-        if self._loading_prefs:
+    def change_layout(self, layout):
+        from src.core.game_profiles import apply_classic_layout
+        from yaml import YAMLError
+        if layout == self.layout_name:
             return
-        self._sync_control_states()
-        if self._prefs_enabled:
-            self.save_preferences()
-
-    def _sync_control_states(self) -> None:
-        mode = self.current_combat_mode()
-        is_target = mode == "target"
-        uses_attack = mode in ("target", "timed")
-        self.attack_key.setEnabled(uses_attack)
-        self.range_spin.setEnabled(is_target and self._max_range_px > 0)
-        self.include_candidates.setEnabled(is_target)
-
-        hp_on = self.hp_enabled.isChecked()
-        mp_on = self.mp_enabled.isChecked()
-        self.hp_key.setEnabled(hp_on)
-        self.hp_pct.setEnabled(hp_on)
-        self.mp_key.setEnabled(mp_on)
-        self.mp_pct.setEnabled(mp_on)
-
-        self.seconds.setEnabled(self._max_duration_sec > 0)
-        self.btn_dur_unlimited.setEnabled(True)
-        self.btn_dur_5m.setEnabled(self._max_duration_sec >= _PRESET_5M_SEC)
-        self.btn_dur_30m.setEnabled(self._max_duration_sec >= _PRESET_30M_SEC)
-
-        warning = self._supply_warning_text()
-        if warning:
-            self.supply_hint.setText(warning)
-            tone(self.supply_hint, "warn")
-        else:
-            info = (
-                _label("cn_supply_hint", stop=f"{self._hp_stop_pct:g}")
-                if self._hp_stop_pct is not None
-                else _label("cn_supply_hint_generic")
-            )
-            self.supply_hint.setText(info)
-            tone(self.supply_hint, "muted")
-
-        self.record.setToolTip(
-            _label("cn_rec_tip_unlimited")
-            if self.record.isChecked() and self.seconds.value() == 0
-            else _label("cn_rec_tip")
-        )
-
-    def _supply_warning_text(self) -> str:
-        if self.hp_enabled.isChecked():
-            if not self.hp_key.key_name:
-                return _label("cn_warn_hp_key")
-            if self.hp_pct.value() <= 0:
-                return _label("cn_warn_hp_pct_unset")
-            if self._hp_stop_pct is not None and self.hp_pct.value() <= self._hp_stop_pct:
-                return _label("cn_warn_hp_stop", stop=f"{self._hp_stop_pct:g}")
-        if self.mp_enabled.isChecked():
-            if not self.mp_key.key_name:
-                return _label("cn_warn_mp_key")
-            if self.mp_pct.value() <= 0:
-                return _label("cn_warn_mp_pct_unset")
-            if self._mp_stop_pct is not None and self.mp_pct.value() <= self._mp_stop_pct:
-                return _label("cn_warn_mp_stop", stop=f"{self._mp_stop_pct:g}")
-        return ""
-
-    def export_preferences(self) -> dict[str, Any]:
-        """Export only non-private classic panel settings."""
-        return {
-            "version": PREFS_VERSION,
-            "combat_mode": self.current_combat_mode(),
-            "attack_key": self.attack_key.key_name,
-            "range_px": int(self.range_spin.value()),
-            "include_candidates": bool(self.include_candidates.isChecked()),
-            "hp_enabled": bool(self.hp_enabled.isChecked()),
-            "hp_key": self.hp_key.key_name,
-            "hp_pct": int(self.hp_pct.value()),
-            "mp_enabled": bool(self.mp_enabled.isChecked()),
-            "mp_key": self.mp_key.key_name,
-            "mp_pct": int(self.mp_pct.value()),
-            "seconds": int(self.seconds.value()),
-            "record": bool(self.record.isChecked()),
-        }
-
-    def save_preferences(self, path: Path | None = None) -> bool:
-        """Persist current non-private settings to a standalone local JSON file."""
-        target = Path(path) if path is not None else self._prefs_path
+        prefs = getattr(self.host, "_prefs", None)
+        if self.panel._session_locked or (prefs and not prefs.flush()):
+            raise ValueError(_label("reset_failed"))
         try:
-            _atomic_write_json(target, self.export_preferences())
-        except OSError as exc:
-            logger.warning("Failed to save classic preferences to %s: %s", target, exc)
+            profile = apply_classic_layout(config.profile_data(self.host.profile), layout)
+        except YAMLError as exc:
+            raise ValueError(str(exc)) from exc
+        if not prefs:
+            snapshot = self.panel.export_preferences()
+            self._layouts[self.layout_name] = {j: (doc["character"], doc["layout"])
+                                               for j, doc in snapshot["jobs"].items()}
+        self.panel.replace_key_layout(profile)
+        self.profile_data, self.layout_name = profile, layout
+        self.panel._sync_supply_for_active_job()
+        if prefs:
+            prefs.change_layout(layout)
+        elif layout in self._layouts:
+            jobs = {j: {"layout": saved} for j, (char, saved) in self._layouts[layout].items()
+                    if self.panel._spec.find_job(j).character == char}
+            self.panel.import_preferences({"jobs": jobs})
+
+    def can_verify(self, job):
+        return job.job in self.labels and self.patrol_cfg.get("enabled") is True
+
+    def pet_source(self):
+        from src.gui.classic_spec import pet_source
+        return pet_source(self.host.profile)
+
+    def current_combat_mode(self):
+        return self.combat_mode.currentData()
+
+    def hide_calibration(self, job):
+        profile = self.profile_data
+        if job.job not in profile.get("hide_calibration", {}).get("jobs", ()):
+            return None, None
+        from src.vision.classic_hide import ClassicHide
+        try:
+            key = ClassicHide.load(profile, job.job).key
+        except (ValueError, TypeError, KeyError, OSError):
+            key = None
+
+        def calibrate(parent):
+            from src.gui.classic_hide_dialog import calibrate_icon
+            return calibrate_icon(parent, profile, job.job, key,
+                                  lambda k: self.panel._find_key_conflict(job, k, exclude="hide"))
+        return key, calibrate
+
+    def check_town_key(self, choice):
+        panel = self.panel
+        job = panel._active_job()
+        if job is None or job.error:
+            raise ValueError(_label("cn_err_attack_key"))
+        reason = panel._find_key_conflict(job, choice.town_key, exclude="town")
+        if reason:
+            raise ValueError(reason)
+
+    def load_preferences(self, path=None, *, keep_common=False):
+        """Import v0.28.5 once. Further writes use the shared, scoped store."""
+        data = _load_prefs_file(path or default_classic_prefs_path())
+        if not data or self.panel._spec.error or not self.panel._spec.jobs:
             return False
+        docs = self.panel.export_preferences()
+        common = docs["common"]
+        if not keep_common:
+            if type(data.get("seconds")) is int and data["seconds"] >= 0:
+                common["timer_enabled"] = bool(data["seconds"])
+                if data["seconds"]:
+                    common["seconds"] = data["seconds"]
+            if type(data.get("include_candidates")) is bool:
+                common["include_candidates"] = data["include_candidates"]
+            if data.get("record_mode") in RECORD_MODES:
+                common["record_mode"] = data["record_mode"]
+            elif data.get("record") is True:
+                common["record_mode"] = "full"
+            elif data.get("record") is False:
+                common["record_mode"] = "final_only"
+        mode = self.combat_mode.findData(data.get("combat_mode"))
+        if mode >= 0:
+            self.combat_mode.setCurrentIndex(mode)
+        # Never combine a partial legacy request for a scroll with a newly
+        # suggested key. Both the action and its original key must be valid.
+        saved_pause = HealthPause.read(data)
+        for doc in docs["jobs"].values():
+            prefs, layout = doc["prefs"], doc["layout"]
+            for bar in ("hp", "mp"):
+                if data.get(bar+"_enabled") is False:
+                    prefs[bar+"_pct"] = 0
+                elif bar+"_pct" in data:
+                    prefs[bar+"_pct"] = data[bar+"_pct"]
+            if saved_pause is not None:
+                prefs.update(saved_pause.fields())
+            if data.get("range_px"):
+                layout["attack_reach"] = data["range_px"]
+            for old, new in (("attack_key", "attack_binding"), ("hp_key", "hp_key"), ("mp_key", "mp_key")):
+                if isinstance(data.get(old), str) and data[old]:
+                    layout[new] = data[old]
+        for warning in self.panel.import_preferences(docs):
+            self.host._log(warning)
         return True
 
-    def load_preferences(self, path: Path | None = None) -> bool:
-        """Restore non-private settings safely without ever starting patrol."""
-        target = Path(path) if path is not None else self._prefs_path
-        data = _load_prefs_file(target)
-        if not data:
+    def identify_job(self, who):
+        from tools.classic_session import identity_key
+        if not who or who.job not in self.labels or not who.name:
             return False
-        self._loading_prefs = True
-        try:
-            mode = data.get("combat_mode")
-            if mode in COMBAT_MODES:
-                self.combat_mode.setCurrentIndex(COMBAT_MODES.index(mode))
-            if "attack_key" in data:
-                atk = _as_key_str(data["attack_key"])
-                if atk:
-                    self.attack_key.set_key_name(atk)
-            if "range_px" in data and type(data["range_px"]) is int and data["range_px"] >= 0:
-                clamped = min(data["range_px"], self._max_range_px) if self._max_range_px > 0 else 0
-                self.range_spin.setValue(clamped)
-            if isinstance(data.get("include_candidates"), bool):
-                self.include_candidates.setChecked(data["include_candidates"])
-
-            if "hp_key" in data:
-                hp_k = _as_key_str(data["hp_key"])
-                if hp_k:
-                    self.hp_key.set_key_name(hp_k)
-            if "hp_pct" in data and type(data["hp_pct"]) is int and 0 <= data["hp_pct"] <= 99:
-                self.hp_pct.setValue(data["hp_pct"])
-            if "mp_key" in data:
-                mp_k = _as_key_str(data["mp_key"])
-                if mp_k:
-                    self.mp_key.set_key_name(mp_k)
-            if "mp_pct" in data and type(data["mp_pct"]) is int and 0 <= data["mp_pct"] <= 99:
-                self.mp_pct.setValue(data["mp_pct"])
-
-            # Never restore supply ON when its key or threshold is missing or unsafe.
-            if isinstance(data.get("hp_enabled"), bool):
-                hp_valid = (
-                    bool(self.hp_key.key_name)
-                    and self.hp_pct.value() > 0
-                    and (self._hp_stop_pct is None or self.hp_pct.value() > self._hp_stop_pct)
-                )
-                self.hp_enabled.setChecked(data["hp_enabled"] and hp_valid)
-            if isinstance(data.get("mp_enabled"), bool):
-                mp_valid = (
-                    bool(self.mp_key.key_name)
-                    and self.mp_pct.value() > 0
-                    and (self._mp_stop_pct is None or self.mp_pct.value() > self._mp_stop_pct)
-                )
-                self.mp_enabled.setChecked(data["mp_enabled"] and mp_valid)
-
-            if "seconds" in data and type(data["seconds"]) is int and data["seconds"] >= 0:
-                clamped_sec = min(data["seconds"], self._max_duration_sec) if self._max_duration_sec > 0 else 0
-                self.seconds.setValue(clamped_sec)
-            if isinstance(data.get("record"), bool):
-                self.record.setChecked(data["record"])
-        finally:
-            self._loading_prefs = False
-        self._sync_control_states()
-        return True
-
-    def translate(self) -> None:
-        self.who.setText(tr("patrol_controls.job_picker_label"))
-        self.form.routes.setTabText(0, tr("patrol_panel.env_same"))
-        self.verify.setText(_label("cn_verify"))
-        self.job.setItemText(0, _label("cn_auto"))
-        self.job.setToolTip(_label("cn_verify"))
-
-        self.mode_label.setText(_label("cn_mode_label"))
-        for idx, mode_id in enumerate(COMBAT_MODES):
-            self.combat_mode.setItemText(idx, _label("cn_mode_" + mode_id))
-        self.combat_mode.setToolTip(_label("cn_mode_tip"))
-
-        self.attack_label.setText(_label("cn_attack"))
-        self.attack_label.setToolTip(_label("cn_attack_tip"))
-        self.attack_key.retranslate_ui()
-        self.attack_key.setToolTip(_label("cn_attack_tip"))
-
-        self.range_label.setText(_label("cn_range_label"))
-        self.range_spin.setSuffix(" px")
-        self.range_spin.setSpecialValueText(_label("cn_range_auto"))
-        self.range_spin.setToolTip(
-            _label("cn_range_tip", max_px=self._max_range_px)
-            if self._max_range_px > 0
-            else _label("cn_range_unavailable")
-        )
-
-        self.include_candidates.setText(_label("cn_candidates"))
-        self.include_candidates.setToolTip(_label("cn_candidates_tip"))
-
-        self.supply_label.setText(_label("cn_supply_label"))
-        self.hp_enabled.setText(_label("cn_hp_enable"))
-        self.hp_enabled.setToolTip(_label("cn_hp_tip"))
-        self.hp_key.retranslate_ui()
-        self.hp_pct_label.setText(_label("cn_pct_below"))
-        self.hp_pct.setSpecialValueText(_label("cn_unset"))
-        self.mp_enabled.setText(_label("cn_mp_enable"))
-        self.mp_enabled.setToolTip(_label("cn_mp_tip"))
-        self.mp_key.retranslate_ui()
-        self.mp_pct_label.setText(_label("cn_pct_below"))
-        self.mp_pct.setSpecialValueText(_label("cn_unset"))
-
-        self.duration_label.setText(_label("cn_duration_label"))
-        self.seconds.setSuffix(" " + _label("cn_sec"))
-        self.seconds.setSpecialValueText(_label("cn_unlimited"))
-        self.seconds.setToolTip(
-            _label("cn_duration_tip", max_sec=self._max_duration_sec)
-            if self._max_duration_sec > 0
-            else _label("cn_duration_unavailable")
-        )
-        self.btn_dur_unlimited.setText(_label("cn_unlimited"))
-        self.btn_dur_5m.setText(_label("cn_dur_5m"))
-        self.btn_dur_30m.setText(_label("cn_dur_30m"))
-
-        self.record.setText(_label("cn_rec"))
-        self.edit.setText(_label("cn_edit"))
-        self._sync_control_states()
+        skill = self.panel.skill_for(who)
+        return self.panel.bind_profile_character(
+            skill, identity_key(who), getattr(self.host, "_prefs", None),
+            identity_job=who.job if skill != who.job else None)
 
     @property
     def available(self) -> bool:
-        return bool(patrol_platform.is_windows() and self.host._entry and self.patrol_cfg.get("enabled"))
+        return bool(patrol_platform.is_windows() and self.host._entry and self.patrol_cfg.get("enabled")
+                    and not self.panel._spec.error and self.panel._active_job())
 
     def selected_mode(self) -> str | None:
         """Read the same permission switch for clicks, shortcuts and the final launch gate."""
@@ -729,7 +468,7 @@ class ClassicPanel(W.QFrame):
     def can_pause(self) -> bool:
         h = self.host
         return bool(self.mode in ("read-only", "execute") and not self.stop_reason
-                    and not (h._closing or h._locked or h._confirming or h.state == "stopping")
+                    and not (h._closing or h._locked or h.state == "stopping")
                     and (h.transport.busy or h._scan_mode or h._deferred_args))
 
     def pause(self) -> None:
@@ -749,35 +488,25 @@ class ClassicPanel(W.QFrame):
     def sync(self) -> None:
         h = self.host
         busy = bool(h.transport.busy or h._scan_mode or h._deferred_args or h._locked
-                    or h._closing or h._confirming or h.state in ("starting", "stopping"))
-        self.setEnabled(not busy)
-        h.tools.setEnabled(not busy)
+                    or h._closing or h.state in ("starting", "stopping"))
+        if hasattr(self, "extra"):
+            self.extra.setEnabled(not busy)
         h.draft_button.setEnabled(h.draft_button.isEnabled() and not busy)
         h.hud_fields["offline_open"].setEnabled(not (busy or h._monitor))
-
-        who = h._identity
-        job = who.job if who else ""
-        if not who:
-            h.dashboard.decision.setText(_label("cn_unread"))
-            h.dashboard.detail.setText(h._read_error or _label("cn_unread_detail"))
-        elif job in self.english:
-            h.dashboard.detail.setText(
-                h.dashboard.detail.text().split("  ·  ")[0].strip() + "  " + self.english[job]
-            )
-        self.job.setItemText(0, " · ".join(filter(None, (_label("cn_auto"), self.labels.get(job)))))
-
         native = self.available
-        self.edit.setEnabled(native or h._offline)
-        self._sync_control_states()
-
-        if h._offline:
-            hint = _label("cn_offline") if native else _label("cn_win")
-        elif native:
-            hint = _label("cn_native", toggle=self._toggle_key)
-        else:
-            hint = _label("cn_win")
-        self.status.setText(self.message or hint)
-        self.status.setToolTip(self.status.text())
+        for name in ("same", "paired"):
+            button = self.panel._env_widgets[name].btn_edit_bounds
+            button.setEnabled((native or h._offline) and (not busy or (
+                self.can_edit_running() and name == self.panel._active_mode())))
+        self.status.setToolTip(self.message or self.status.text())
+        h.dashboard.decision.setText(_label("ready"))
+        h.dashboard.detail.setText(_label("standby"))
+        h.dashboard.feedback_title.setText(_label("feedback"))
+        h.dashboard.target_title.setText(_label("target"))
+        h.dashboard.recent_title.setText(_label("recent"))
+        h.dashboard.recent.setText(self._recent or "—")
+        h.dashboard.feedback.setText("—")
+        h.dashboard.target.setText("—")
 
         selected = native and not h._offline and h.panel.radio_execute.isChecked()
         live = (h.transport.busy and self.mode == "execute") or (not h.transport.busy and selected)
@@ -829,7 +558,8 @@ class ClassicPanel(W.QFrame):
         d = self.host.dashboard
         elapsed = _format_elapsed(p.get("elapsed"))
         mode_tag = _label("cn_dash_mode_execute" if self.mode == "execute" else "cn_dash_mode_dry")
-        d.caption.setText(f"{_label('cn_dash_caption')} · {mode_tag} · {elapsed}")
+        title = _label("manual_mode" if self.manual else "decision")
+        d.caption.setText(f"{title} · {mode_tag} · {elapsed}")
         d.clock.setText(elapsed)
 
         sent_raw = p.get("sent")
@@ -871,7 +601,7 @@ class ClassicPanel(W.QFrame):
             tip_parts.append(f"xy={xy_str}")
         d.detail.setToolTip(" | ".join(filter(None, tip_parts)))
 
-        d.feedback_title.setText(_label("cn_feedback_title"))
+        d.feedback_title.setText(_label("feedback" if self.mode == "execute" else "mock"))
         if sent_text:
             fb = f"{_label('cn_dry_tag')} · {sent_text}" if sent_dry else sent_text
         else:
@@ -885,12 +615,14 @@ class ClassicPanel(W.QFrame):
                     feedback_tip += f"  {key}={hold[key]}"
         d.feedback.setToolTip(feedback_tip)
 
-        d.target_title.setText(_label("cn_target_title"))
+        d.target_title.setText(_label("target"))
         target_text = _format_target(p.get("target"))
         d.target.setText(target_text)
         d.target.setToolTip(target_text)
 
-        d.recent_title.setText(_label("cn_player_title"))
+        if sent_raw == "attack":
+            self._recent = self.attack_key.key_name.upper()
+        d.recent_title.setText(_label("recent"))
         pos_parts: list[str] = []
         if det_int is not None:
             pos_parts.append(_label("cn_detected_fmt", count=det_int))
@@ -901,146 +633,203 @@ class ClassicPanel(W.QFrame):
         elif "player" in p:
             pos_parts.append(_label("cn_player_missing_short"))
         recent_text = " · ".join(pos_parts) if pos_parts else "—"
-        d.recent.setText(recent_text)
+        d.recent.setText(self._recent or "—")
         d.recent.setToolTip(" · ".join(filter(None, (recent_text, f"minimap {xy_str}" if player_str and xy_str else ""))))
 
         self.host._paint_vitals(p.get("hp"), p.get("mp"))
 
     def build_args(self, mode: str, target: Any, identity: Any) -> list[str]:
-        """Build the ``--classic-patrol`` command list without mutating config or disk."""
         from tools.classic_session import identity_key
 
-        args = [
-            "--classic-patrol",
-            "--" + mode,
-            "--window", str(target.window),
-            "--pid", str(target.pid),
-            "--identity", identity_key(identity),
-        ]
+        args = ["--classic-patrol", "--" + mode, "--window", str(target.window),
+                "--pid", str(target.pid), "--identity", identity_key(identity)]
+        p = self.panel
         if mode == "edit":
+            if p._active_mode() == "paired":
+                args.extend(["--floor-strategy", "paired"])
             return args
 
-        combat = self.current_combat_mode()
+        job = p._active_job()
+        if not job or identity.job not in self.labels or job.job != p.skill_for(identity):
+            raise ValueError(_label("cn_err_job_mismatch"))
+        if job.job != identity.job:
+            args.extend(["--skill-job", job.job])
+        s = p._selection()
+        caps = job.capabilities
+        combat = "walk" if self.manual else self.current_combat_mode()
+        if self.layout_name != "classic":
+            args.extend(["--keyboard-layout", self.layout_name])
         args.extend(["--combat", combat])
+        args.extend(self.health_pause.read().arguments())
+        if self.health_pause.read().enabled and self.health_pause.read().action == "hide":
+            if identity.job != job.job or not self.health_pause.hide_key:
+                raise ValueError(_label("cn_err_job_mismatch"))
+            args.extend(["--hide-job", job.job, "--hide-key", self.health_pause.hide_key])
+        attack = job.find_attack(s.attack_key)
+        jumping = combat == "target" and attack is not None and attack.mode in ("jump_throw", "jump_basic")
+        macros = mode == "execute" and s.jump_macros and (self.manual or combat in ("target", "timed"))
+        if jumping:
+            args.append("--jump-throw")
+        if macros:
+            low, high = p._effective_triggers(job)
+            args.extend(["--low-trigger", low, "--high-trigger", high])
+        if macros or jumping or (not self.manual and s.mode in ("paired", "auto")):
+            args.extend(["--jump-key", caps.jump_key])
+        if self.manual:
+            args.append("--manual")
+        elif s.mode == "stationary":
+            args.append("--stationary")
+            if s.stationary_return:
+                args.append("--stationary-return")
+                if s.stationary_return_priority_px is not None:
+                    args.extend(["--stationary-return-priority-px", str(s.stationary_return_priority_px)])
+            if s.stationary_loot:
+                args.extend(["--stationary-loot", "--loot-key", caps.loot_key])
+        else:
+            args.extend(["--floor-strategy", s.mode])
+            if s.mode == "same" and s.platform_atlas:
+                args.extend(["--platform-atlas", s.platform_atlas])
+        if macros or combat in ("target", "timed"):
+            args.extend(["--attack", p._effective_attack_key(job)])
         if combat == "target":
-            args.extend(["--attack", self.attack_key.key_name])
-            range_px = self.range_spin.value()
-            args.extend(["--range-px", str(range_px)])
-            if self.include_candidates.isChecked():
+            args.extend(["--range-px", str(int(s.attack_reach))])
+            if s.include_candidates:
                 args.append("--include-candidates")
-        elif combat == "timed":
-            args.extend(["--attack", self.attack_key.key_name])
-
-        if self.hp_enabled.isChecked():
-            args.extend(["--hp-key", self.hp_key.key_name, "--hp-pct", str(self.hp_pct.value())])
-        if self.mp_enabled.isChecked():
-            args.extend(["--mp-key", self.mp_key.key_name, "--mp-pct", str(self.mp_pct.value())])
-
-        args.extend(["--seconds", str(self.seconds.value())])
-        if self.record.isChecked():
+            if s.skip_aligned_turn:
+                args.append("--skip-aligned-turn")
+            if s.predict_attacks:
+                args.append("--predict-attacks")
+                if s.one_shot:
+                    args.append("--one-shot")
+        if s.pet_food_key and not self.manual:
+            args.extend(["--pet-food-key", s.pet_food_key])
+        for buff in caps.timed_buffs:
+            if buff.name not in s.disabled_buffs:
+                args.extend(["--buff-key", buff.key, "--buff-interval-sec", str(buff.interval_sec)])
+        for bar, value in (("hp", s.hp_pct), ("mp", s.mp_pct)):
+            if value and not self.manual:
+                args.extend(["--"+bar+"-key", p._potion_key(job, bar+"_key"), "--"+bar+"-pct", str(int(value))])
+            elif not self.manual and (key := p._potion_key(job, bar + "_key")):
+                # Validate disabled slots at launch so a zero threshold can
+                # later be raised without accepting new bindings on the pipe.
+                args.extend(["--standby-" + bar + "-key", key])
+        seconds = s.seconds if s.timer_enabled and not self.manual else 0
+        if seconds and self._remaining_auto is not None:
+            seconds = min(seconds, int(self._remaining_auto))
+            if seconds <= 0:
+                raise ValueError(_label("ended"))
+        args.extend(["--seconds", str(seconds)])
+        if s.record_mode == "full":
             args.append("--record")
-        return args
+        elif s.record_mode != "none":
+            args.extend(["--record-mode", s.record_mode])
+        return self.host._review_args(args) if hasattr(self.host, "_review_args") else args
 
-    def _validate_ui_guards(self) -> None:
-        combat = self.current_combat_mode()
-        if combat in ("target", "timed") and not self.attack_key.key_name:
-            raise ValueError(_label("cn_err_attack_key"))
-        if combat == "target" and self._max_range_px > 0 and self.range_spin.value() > self._max_range_px:
-            raise ValueError(_label("cn_err_range_max", max_px=self._max_range_px))
-        if self._max_duration_sec > 0 and self.seconds.value() > self._max_duration_sec:
-            raise ValueError(_label("cn_err_duration_max", max_sec=self._max_duration_sec))
-        if self.hp_enabled.isChecked():
-            if not self.hp_key.key_name:
-                raise ValueError(_label("cn_err_hp_key"))
-            if self.hp_pct.value() <= 0:
-                raise ValueError(_label("cn_err_hp_pct_unset"))
-            if self._hp_stop_pct is not None and self.hp_pct.value() <= self._hp_stop_pct:
-                raise ValueError(_label("cn_err_hp_stop", stop=f"{self._hp_stop_pct:g}"))
-        if self.mp_enabled.isChecked():
-            if not self.mp_key.key_name:
-                raise ValueError(_label("cn_err_mp_key"))
-            if self.mp_pct.value() <= 0:
-                raise ValueError(_label("cn_err_mp_pct_unset"))
-            if self._mp_stop_pct is not None and self.mp_pct.value() <= self._mp_stop_pct:
-                raise ValueError(_label("cn_err_mp_stop", stop=f"{self._mp_stop_pct:g}"))
+    def _validate_ui_guards(self):
+        if self.panel._spec.error or not self.panel._active_job():
+            raise ValueError(self.panel._spec.error or _label("cn_err_job_mismatch"))
+        pause = self.health_pause.read()
+        if pause.enabled and pause.action == "town":
+            self.check_town_key(pause)
+        if not self.manual and self.hp_pct.value() and self.hp_pct.value() <= pause.cutoff:
+            raise ValueError(_label("cn_err_hp_stop", stop=f"{pause.cutoff:g}"))
+        if self.panel.cb_timer.isChecked() and self.seconds.value() > self.patrol_cfg["max_duration_sec"]:
+            raise ValueError(_label("cn_err_duration_max", max_sec=self.patrol_cfg["max_duration_sec"]))
 
-    def _format_confirm_duration(self) -> str:
-        secs = self.seconds.value()
-        if secs <= 0:
-            return _label("cn_unlimited")
-        if secs % 60 == 0:
-            return _label("cn_confirm_dur_min", sec=secs, min=secs // 60)
-        return _label("cn_confirm_dur_sec", sec=secs)
+    def apply_live(self):
+        from src.decision.live_settings import LiveSettings
+        h = self.host
+        old = self._live_selection
+        if not old or not self.can_pause() or self._queued or h._global_stopping:
+            return
+        try:
+            self._validate_ui_guards()
+            new = self.panel._selection()
+            if old == new:
+                return
+            updated = replace(old, hp_pct=new.hp_pct, mp_pct=new.mp_pct,
+                              one_shot=new.one_shot, skip_aligned_turn=new.skip_aligned_turn,
+                              stationary_return_priority_px=new.stationary_return_priority_px)
+            if updated == new:
+                if self.manual:
+                    self._live_selection = new
+                    h._log(_label("live_manual"))
+                    return
+                target = self.current_combat_mode() == "target"
+                values = LiveSettings(new.hp_pct, new.mp_pct, target and new.skip_aligned_turn,
+                                      target and new.one_shot,
+                                      new.stationary_return_priority_px if new.stationary_return else None)
+                send = getattr(h.transport, "update_settings", None)
+                if callable(send) and send(values):
+                    self._live_selection = new
+                    return
+        except (ValueError, KeyError, TypeError, OSError) as exc:
+            h._log(f"{_label('live_invalid')}  ·  {exc}")
+            self.pause()
+            return
+        # A different binding, route or detector still requires the old actor to release input.
+        self.choose(h._active_mode, refresh=True)
 
-    def build_confirm_text(self, identity: Any) -> str:
-        """Summarize actual keys, mode, supply, duration, recording, and emergency stop."""
-        kb = self.keys.get("keybindings") or {}
-        left_key = _key_badge(str(kb.get("left") or ""))
-        right_key = _key_badge(str(kb.get("right") or ""))
-        attack_key = _key_badge(self.attack_key.key_name)
-        stop_key = _key_badge(str((self.keys.get("hotkeys") or {}).get("stop") or ""))
-        duration = self._format_confirm_duration()
+    def can_edit_running(self):
+        h = self.host
+        return (h.state == "running" and h.transport.busy and self.can_pause() and not self._queued
+                and not h._global_stopping and getattr(h, "_can_edit_map", lambda: False)())
 
-        combat = self.current_combat_mode()
-        if combat == "target":
-            distance = (self.range_spin.value() or self.combat_cfg.get("job_ranges_px", {}).get(identity.job)
-                        or self.combat_cfg.get("default_range_px"))
-            range_text = f"{distance} px" if distance else _label("cn_range_auto")
-            cand_text = _label("cn_confirm_cand_on" if self.include_candidates.isChecked() else "cn_confirm_cand_off")
-            mode_line = _label(
-                "cn_confirm_mode_target",
-                left=left_key,
-                right=right_key,
-                attack=attack_key,
-                range=range_text,
-                candidates=cand_text,
-            )
-        elif combat == "timed":
-            mode_line = _label("cn_confirm_mode_timed", left=left_key, right=right_key, attack=attack_key)
-        else:
-            mode_line = _label("cn_confirm_mode_walk", left=left_key, right=right_key)
+    def edit_range(self, mode):
+        if self.host.transport.busy:
+            if self.can_edit_running() and self.panel._active_mode() == mode and mode in ("same", "paired"):
+                self._queued = "edit"
+                self.pause()
+            return
+        self._editor_resume = None
+        self._resuming = False
+        self.start("edit")
 
-        hp_line = (
-            _label("cn_confirm_supply_on", kind="HP", key=_key_badge(self.hp_key.key_name), pct=self.hp_pct.value())
-            if self.hp_enabled.isChecked()
-            else _label("cn_confirm_supply_off", kind="HP")
-        )
-        mp_line = (
-            _label("cn_confirm_supply_on", kind="MP", key=_key_badge(self.mp_key.key_name), pct=self.mp_pct.value())
-            if self.mp_enabled.isChecked()
-            else _label("cn_confirm_supply_off", kind="MP")
-        )
+    def change_atlas(self, text):
+        if not self.can_edit_running() or not self._live_selection:
+            return
+        from tools.classic_atlas import load
+        h = self.host
+        try:
+            if text.strip():
+                load(text.strip(), self.profile_data)
+        except (ValueError, KeyError, OSError, TypeError) as exc:
+            self.panel.show_atlas(self._live_selection.platform_atlas)
+            h._log(f"{_label('atlas_invalid')}  ·  {exc}")
+            return
+        self._live_selection = replace(self._live_selection, platform_atlas=text.strip())
+        h._log(_label("atlas_updated", file=Path(text).name) if text.strip() else _label("atlas_cleared"))
+        if not self.manual:
+            self.choose("manual")
 
-        if self.record.isChecked():
-            rec_line = _label("cn_confirm_rec_on_unlimited" if self.seconds.value() == 0 else "cn_confirm_rec_on")
-        else:
-            rec_line = _label("cn_confirm_rec_off")
-
-        stop_lines = []
-        if self._hp_stop_pct is not None:
-            stop_lines.append(_label("cn_confirm_stop_hp", pct=f"{self._hp_stop_pct:g}"))
-        if self._mp_stop_pct is not None:
-            stop_lines.append(_label("cn_confirm_stop_mp", pct=f"{self._mp_stop_pct:g}"))
-        stop_text = " / ".join(stop_lines)
-
-        lines = [
-            f"{identity.name} · {identity.job_text} · {duration}",
-            mode_line,
-            hp_line,
-            mp_line,
-            rec_line,
-            _label("cn_confirm_footer", stop_info=stop_text, stop_key=stop_key),
-        ]
-        return "\n".join(lines)
+    def choose(self, requested, *, refresh=False):
+        h = self.host
+        if self.can_pause():
+            if not refresh and (requested == "manual") == self.manual:
+                return
+            if not h.transport.busy:
+                self.pause()
+                return
+            self._queued = requested
+            self.pause()
+            return
+        elif refresh:
+            return
+        self._queued = self._deadline = self._resume_data = self._remaining_auto = None
+        self._editor_resume = None
+        self._resuming = False
+        self.manual = requested == "manual"
+        self.start_selected()
 
     def clear_result(self) -> None:
-        self.message = self.stop_reason = self._elapsed = ""
+        self.message = self.stop_reason = self._elapsed = self._recent = ""
+        self._queued = None
         self.row = self._approved = None
         self._recovery_timeout = False
 
     def start(self, mode: str) -> None:
         h = self.host
-        if not self.isEnabled() or h._interlock_active() or h._confirming:
+        if not self.isEnabled() or h._interlock_active():
             return
         if h._manager or h._locked or h._closing or h.transport.busy or h._scan_mode or h._deferred_args:
             return
@@ -1053,6 +842,8 @@ class ClassicPanel(W.QFrame):
             if mode == "edit" and h._offline_path:
                 from tools.classic_session import validate_options
                 args = ["--classic-patrol", "--edit", "--image", h._offline_path]
+                if self.panel._active_mode() == "paired":
+                    args.extend(["--floor-strategy", "paired"])
                 try:
                     validate_options(args[1:], self.profile_data)
                 except (ValueError, OSError) as exc:
@@ -1077,38 +868,32 @@ class ClassicPanel(W.QFrame):
         try:
             if error or not target:
                 raise ValueError(error or _label("cn_err_no_window"))
-            if mode != "edit" and self.job.currentData() and (
-                not identity or self.job.currentData() != identity.job
-            ):
+            from tools.classic_session import identity_key
+            origin = (target.window, target.pid, identity_key(identity))
+            if self._resuming and origin != self._origin:
+                raise ValueError(_label("cn_err_origin_changed"))
+            self._origin = origin
+            if mode != "edit" and not self.identify_job(identity):
                 raise ValueError(_label("cn_err_job_mismatch"))
             args = self.build_args(mode, target, identity)
+            if self._resuming and mode == "execute" and self._resume_data:
+                args.extend(["--classic-resume", json.dumps(self._resume_data, separators=(",", ":"))])
+            self._resuming = False
+            self._resume_data = None
             from tools import classic_session
             if mode == "execute" and (h._entry.key_error or not h.check_assets()):
                 raise ValueError(h._entry.key_error or h._asset_error)
             classic_session.validate_options(args[1:], config.profile_data(h.profile))
             if mode != "edit":
                 self._validate_ui_guards()
+                self._live_selection = self.panel._selection()
+                if "--skill-job" in args:
+                    h._log(_label("skill_override", actual=self.labels[identity.job],
+                                  skill=self.labels[self.panel._active_job().job]))
             if mode == "execute":
                 if h._interlock_active():
                     raise ValueError(_label("cn_err_interlock"))
-                dialog = W.QMessageBox
-                h._confirming = True
-                epoch = h._stop_epoch
-                try:
-                    answer = dialog.question(
-                        h,
-                        _label("cn_confirm_title"),
-                        self.build_confirm_text(identity),
-                        dialog.StandardButton.Yes | dialog.StandardButton.No,
-                        dialog.StandardButton.No,
-                    )
-                finally:
-                    h._confirming = False
-                if h._interlock_active():
-                    raise ValueError(_label("cn_err_interlock"))
-                if answer != dialog.StandardButton.Yes or epoch != h._stop_epoch or h._closing:
-                    self.message = _label("cn_cancelled")
-                    h._sync()
+                if h._closing or h._global_stopping or h._locked:
                     return
                 self.message = _label("cn_arming")
                 self._approved = tuple(args)
@@ -1128,20 +913,31 @@ class ClassicPanel(W.QFrame):
     def receive(self, packet: Mapping[str, Any]) -> None:
         h = self.host
         kind = packet.get("kind")
+        if kind == "settings_applied":
+            h._log(f"{_label('live_applied')}  #{packet.get('frame')}  {packet.get('settings')}")
+            return
         if kind == "preview":
-            h._apply_preview_payload(packet["jpeg"])
+            h._apply_preview_payload(packet["jpeg"], packet.get("review"))
             return
         if kind == "classic_ready":
             if h.state != "stopping":
                 h.state = "running"
             h.output = Path(packet["output"])
             h.dashboard.folder.show()
-            self.message = _label("cn_ready_msg", left=packet["left"], right=packet["right"], name=h.output.name)
-            if packet.get("bounds_source"):
+            if not self.manual and self.panel.cb_timer.isChecked():
+                budget = self.seconds.value() if self._remaining_auto is None else self._remaining_auto
+                self._deadline = monotonic() + budget
+            self.message = _label("manual_mode" if self.manual else "running")
+            if packet.get("left") is not None and packet.get("right") is not None:
+                self.message = _label("cn_ready_msg", left=packet["left"], right=packet["right"], name=h.output.name)
+            if packet.get("bounds_source") and packet.get("left") is not None:
                 source = "cn_temporary" if packet["bounds_source"] == "surface" else "cn_marked"
                 self.message = _label(source) + "  ·  " + self.message
                 if packet.get("range_px"):
                     self.message += f"  ·  {_label('cn_range_label')} {packet['range_px']} px"
+            if packet.get("facing_available") is False and (
+                    packet.get("skip_aligned_turn") or packet.get("predict_attacks")):
+                h._log(_label("cn_facing_unavailable"))
         elif kind == "classic":
             if self.stop_reason:
                 return
@@ -1157,12 +953,25 @@ class ClassicPanel(W.QFrame):
             h._sync()
             return
         elif kind == "final":
+            recording = packet.get("full_recording")
+            if isinstance(recording, dict):
+                if recording.get("failed"):
+                    h._log(_label("full_record_failed"))
+                if isinstance(recording.get("dropped"), int) and recording["dropped"] > 0:
+                    h._log(_label("full_record_dropped", count=recording["dropped"]))
             if h.transport.busy:
                 h.state = "stopping"
             stop = packet.get("stop", "")
             self.stop_reason = stop
+            cooldowns = packet.get("classic_resume")
+            self._resume_data = (cooldowns if self._queued and stop == "paused" and self.mode == "execute"
+                                 and isinstance(cooldowns, dict) else None)
             self.message = _reason_text(stop)
+            from src.gui.patrol_health import outcome
             detail = str(packet.get("detail") or "")
+            if stop == "health" and detail in ("health_unreadable", "hp_invalid", "hp_low"):
+                self.message = _label("cn_hp_low" if detail == "hp_low" else "cn_hp_unreadable")
+            detail = outcome(packet.get("health_exit")) or detail
             self._recovery_timeout = stop == "stale_frame" and detail.startswith("recovery_timeout:")
             if self._recovery_timeout:
                 self.message = _label("cn_recovery_timeout")
@@ -1176,10 +985,15 @@ class ClassicPanel(W.QFrame):
                 self.message += "  ·  " + self._elapsed
             if detail:
                 self.message += "  ·  " + detail
-            if stop in ("human_required", "global_stop", "hotkey"):
+            if stop in ("human_required", "appearance_alert", "lie_detector"):
                 h._locked = True
         elif kind == "error":
+            from src.telemetry.startup import CN_MINIMAP, signals
             self.message = str(packet.get("message", ""))
+            if "[cn_minimap/" in self.message:
+                code = next((s for s in signals(self.message) if s in CN_MINIMAP), None)
+                if code:
+                    self.message = f"{_label('cn_minimap_' + code)}  [cn_minimap/{code}]"
         elif kind == "human_required":
             h._locked = True
             self.message = _label("cn_human_takeover")
@@ -1191,15 +1005,47 @@ class ClassicPanel(W.QFrame):
     def finished(self, code: int) -> None:
         h = self.host
         h._deferred_args = h._scan_mode = None
+        stopping = h._global_stopping
         h._global_stopping = False
         h._active_mode = h._target = None
         self._approved = None
+        confirmed_pause = self.stop_reason == "paused"
         if h.state == "stopping" and not self.stop_reason and not code:
-            self.stop_reason = "global_stop" if h._locked else "paused"
+            self.stop_reason = "global_stop" if stopping else "paused"
             self.message = _reason_text(self.stop_reason)
             h._log(self.message)
         h.state = "failed" if code else "ended"
         self.row = None
+        self._live_selection = None
+        resume, self._queued = self._queued, None
+        if self.mode == "edit":
+            saved, self._editor_resume = self._editor_resume, None
+            if (saved and not code and not stopping and self.stop_reason in ("saved", "cancelled")
+                    and not h._closing and not h._locked and not h._interlock_active()
+                    and self.selected_mode() == saved[0]):
+                self._resume_data = saved[1]
+                self.manual = self._resuming = True
+                self.start_selected()
+                return
+        if (resume and not code and not stopping and confirmed_pause
+                and not h._closing and not h._locked and self.selected_mode() == self.mode):
+            if self._deadline is not None:
+                self._remaining_auto = max(0., self._deadline - monotonic())
+                self._deadline = None
+            if resume == "edit":
+                # Only re-arm attended assistance, never automatic movement
+                # after the user has just replaced a boundary.
+                if self.mode == "read-only" or self._resume_data:
+                    self._editor_resume = self.mode, self._resume_data
+                self._resuming = True
+                self.start("edit")
+                return
+            self.manual = resume == "manual"
+            self._resuming = True
+            self.start_selected()
+            return
+        self._deadline = self._resume_data = self._remaining_auto = None
+        self._resuming = False
         if h._closing:
             QtCore.QTimer.singleShot(0, h.close)
         else:

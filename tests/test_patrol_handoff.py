@@ -38,7 +38,7 @@ def _macros(trigger):
     # A user-selected automatic basic attack must not change the physical macros.
     _, actor, keys = run_pair(resolve(raw, "assassin", attack_key="ctrl"))
     actor.enable_macros(cfg, lambda: trigger[0])
-    actor.stopped.wait = lambda dt: setattr(actor.clock, "return_value", actor.clock() + dt)
+    actor.macro.wait = lambda dt: setattr(actor.clock, "return_value", actor.clock() + dt)
     return actor, keys
 
 
@@ -65,7 +65,7 @@ def test_physical_jump_on_auto_input_thread_and_shared_recovery(mode):
 @pytest.mark.parametrize("reason", ["focus", "hotkey", "human_required", "interlock", "paused"])
 def test_auto_manual_trigger_interrupted_between_jump_and_throw(reason):
     actor, keys = _macros(["high"])
-    actor.stopped.wait = lambda dt: setattr(actor, "guard", lambda: reason)
+    actor.macro.wait = lambda dt: setattr(actor, "guard", lambda: reason)
     assert tick(actor, 1.) == reason
     assert actor.stopped.is_set() and actor.active is None
     assert "attack_press_time" not in actor.latest

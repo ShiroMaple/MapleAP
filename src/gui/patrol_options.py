@@ -1,7 +1,7 @@
 """Pure-Python V0.15 patrol option adapter delegating rules to loadout/CLI helpers."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from math import floor, isfinite
 from pathlib import Path
 import re
@@ -14,8 +14,8 @@ from src.core.game_profiles import calibration_id, layout_avatar
 from src.decision import loadout
 from src.decision.attack_strategy import strategy_name, validate_close_throw_cfg
 from src.decision.patrol_options import apply_support_options, configure_run
-from src.decision.runtime_bindings import BINDING_CLI_FLAGS, BINDING_FIELDS, apply_runtime_bindings, desktop_pet
-from src.decision.stationary import validate_stationary_profile
+from src.decision.runtime_bindings import BINDING_CLI_FLAGS, BINDING_FIELDS, apply_runtime_bindings, configured_pet, pet_template_source
+from src.decision.stationary import return_priority_limits, validate_stationary_profile
 from src.decision.v112 import trial_profile
 from src.decision.v132 import passage_settings
 from src.scene.platform_atlas import PlatformAtlas
@@ -108,6 +108,7 @@ class JobCapabilities:
     supports_predict_attacks: bool = False
     has_high_jump: bool = False
     has_stationary_loot: bool = False
+    return_priority: tuple[int, int, int] | None = None
     close_throw_min_reach: float | None = None
     attack_strategy: str = ""
     exit_strategy: str = ""
@@ -117,6 +118,9 @@ class JobCapabilities:
     timed_buffs: tuple[TimedBuffOption, ...] = ()
     pet_food_key: str | None = None
     shared_pet: bool = False
+    pet_source: str = "none"
+    hp_key: str | None = None
+    mp_key: str | None = None
     jump_key: str | None = None
     jump_macro_triggers: tuple[str, ...] = ()
 
@@ -156,10 +160,13 @@ class JobSpec:
     hp_stop_pct: float = 0
     capabilities: JobCapabilities = JobCapabilities()
     error: str | None = None
-
+    identity_job: str | None = None
+    local_preset: bool = False
 
     @property
     def calibration_status(self) -> str:
+        if self.local_preset:
+            return "pending"
         statuses = (self.job_status, self.character_status)
         if all(s == "verified" for s in statuses):
             return "verified"
@@ -201,15 +208,21 @@ class PatrolSelection:
     platform_atlas: str = ""
     stationary_loot: bool = False
     stationary_return: bool = False
+    stationary_return_priority_px: int | None = field(default=None, kw_only=True)
     skip_aligned_turn: bool = False
     disabled_buffs: tuple[str, ...] = ()
     no_pet_food: bool = False
     timer_enabled: bool = True
     jump_macros: bool = False
+    hp_stop_pct: int | None = field(default=None, kw_only=True)
+    hp_stop_action: str = field(default="stop", kw_only=True)
+    town_key: str | None = field(default=None, kw_only=True)
     attack_binding: str = ""
     pet_food_key: str = ""
     low_trigger: str = ""
     high_trigger: str = ""
+    hp_key: str = ""
+    mp_key: str = ""
 
 def _resolve_attack_options(base_profile: dict[str, Any], job_id: str, character_id: str,
                             skill: dict[str, Any], avatar: dict[str, Any]):
@@ -262,12 +275,20 @@ def _build_job_spec(profile_name: str, base_profile: dict[str, Any], job_id: str
         return JobSpec(job=job_id, character=char_text, error=str(exc))
 
 
-def _calibrated_job(profile_name, base_profile, job_id, char_text):
+def _calibrated_job(profile_name, base_profile, job_id, char_text, *, local_preset=False):
     profile_name = calibration_id(profile_name)
     pdir = loadout.ROOT / "config" / "profiles" / profile_name
-    skill = _read_profile_yaml(pdir / "jobs" / f"{job_id}.yaml", profile_name)
-    avatar = layout_avatar(base_profile, _read_profile_yaml(pdir / "characters" / f"{char_text}.yaml", profile_name))
-    options, default_key, rmap, err = _resolve_attack_options(base_profile, job_id, char_text, skill, avatar)
+    if local_preset:
+        # No sample of another player is used to show editable bindings.
+        info = loadout.describe(base_profile, job_id, char_text)
+        default_key = info["keybindings"]["attack"]
+        options = (AttackKeyOption(default_key, "skill", "trial", False, None,
+                                   info["loadout"]["job"]["skill"]),)
+        rmap = {default_key: info}
+    else:
+        skill = _read_profile_yaml(pdir / "jobs" / f"{job_id}.yaml", profile_name)
+        avatar = layout_avatar(base_profile, _read_profile_yaml(pdir / "characters" / f"{char_text}.yaml", profile_name))
+        options, default_key, rmap, err = _resolve_attack_options(base_profile, job_id, char_text, skill, avatar)
     if not options:
         raise ValueError(err or f"No valid attack keybindings for {job_id}/{char_text}")
     resolved = trial_profile(rmap[default_key])
@@ -282,7 +303,8 @@ def _calibrated_job(profile_name, base_profile, job_id, char_text):
     res_job, res_char, res_kb = ld["job"], ld["character"], resolved["keybindings"]
     patrol_cfg = _try_value(patrol_settings, resolved, "same")
     jt_res = next((rmap[o.key] for o in options if o.mode == "jump_throw" and o.status != "blocked"), None)
-    supports_stationary = jt_res is not None and _try_value(validate_stationary_profile, jt_res) is not None
+    stationary_profile = resolved if ld["attack_strategy"] == "direct" else jt_res
+    supports_stationary = stationary_profile is not None and _try_value(validate_stationary_profile, stationary_profile) is not None
     manual_cfg = _try_value(manual_jump_config, jt_res) if jt_res is not None else None
     jump_macro_triggers = (
         (str(manual_cfg["triggers"]["normal"]), str(manual_cfg["triggers"]["high"]))
@@ -298,7 +320,7 @@ def _calibrated_job(profile_name, base_profile, job_id, char_text):
         TimedBuffOption(str(name), str(key).strip().lower(), float(buff_intervals[name]))
         for name, key in buff_keys.items()
     )
-    pet_food_raw = desktop_pet(resolved).get("key")
+    pet_food_raw = configured_pet(resolved).get("key")
     pet_food_key = pet_food_raw.strip().lower() if isinstance(pet_food_raw, str) and pet_food_raw.strip() else None
     hide_cfg = _mapping(res_kb, "exit_hide") or (_mapping(res_char, "exit_hide") if ld["exit_strategy"] == "dark_sight" else {})
     hide_key = str(hide_cfg["key"]) if hide_cfg.get("key") else None
@@ -311,10 +333,13 @@ def _calibrated_job(profile_name, base_profile, job_id, char_text):
         supports_predict_attacks=supports_predict,
         has_high_jump=isinstance(_mapping(_mapping(res_job, "throw_cone"), "trajectory").get("high_jump"), dict),
         has_stationary_loot=supports_stationary and isinstance(res_job.get("stationary_loot"), dict),
+        return_priority=_try_value(return_priority_limits, res_job) if supports_stationary else None,
         close_throw_min_reach=float(close_cfg["max_dx_px"]) if close_cfg else None,
         attack_strategy=ld["attack_strategy"], exit_strategy=ld["exit_strategy"], exit_hide_key=hide_key,
         loot_key=loot_key, loot_key_error=loot_err, timed_buffs=timed_buffs,
+        pet_source=pet_template_source(resolved) if pet_food_key else "none",
         pet_food_key=pet_food_key, shared_pet=bool(pet_food_key and not res_kb.get("pet_food")),
+        hp_key=res_kb.get("potion_hp"), mp_key=res_kb.get("potion_mp"),
         jump_key=res_kb.get("jump"),
         jump_macro_triggers=jump_macro_triggers,
     )
@@ -323,7 +348,7 @@ def _calibrated_job(profile_name, base_profile, job_id, char_text):
         attack_keys=options, default_attack_key=default_key,
         default_reach_x=float(resolved["combat"]["attack_reach_x"]), min_reach_x=min_reach, max_reach_x=max_reach,
         default_hp_pct=float(res_char["supply"]["hp_heal_pct"]), default_mp_pct=float(res_char["supply"]["mp_heal_pct"]),
-        hp_stop_pct=hp_stop, capabilities=caps,
+        hp_stop_pct=hp_stop, capabilities=caps, local_preset=local_preset,
     )
 
 
@@ -334,6 +359,12 @@ def load_profile_spec(profile_name: str) -> ProfilePatrolSpec:
         base_profile = _load_base_profile(name)
         key = calibration_id(name)
         defaults = _read_profile_yaml(loadout.ROOT / "config" / "profiles" / key / "loadouts.yaml", key)
+        if key == "classic_cn":
+            from src.gui.classic_spec import desktop_spec
+            try:
+                return desktop_spec(name, base_profile, defaults)
+            except (TypeError, KeyError, AttributeError) as exc:
+                raise ValueError(f"Invalid desktop configuration: {exc}") from exc
         seconds = defaults.get("desktop_seconds")
         if type(seconds) is not int or not 0 < seconds <= 2_147_483_647:
             raise ValueError(f"Invalid desktop_seconds in {name}/loadouts.yaml")
@@ -345,8 +376,22 @@ def load_profile_spec(profile_name: str) -> ProfilePatrolSpec:
     if not isinstance(default_chars, dict) or not default_chars or not all(isinstance(k, str) for k in default_chars):
         return ProfilePatrolSpec(name, default_job, False, (), error=f"Invalid default_characters in {name}/loadouts.yaml")
     include_candidates = bool(_mapping(_mapping(base_profile, "navigation"), "single_platform").get("include_candidates", False))
-    specs = tuple(_build_job_spec(name, base_profile, j, default_chars[j])
-                  for j in sorted(default_chars, key=lambda j: (0 if j == default_job else 1, j)))
+    local = defaults.get("direct_preset", {}).get("jobs", ())
+    # Resolve the common binding and movement defaults once per layout.
+    shared = None
+    jobs = []
+    for j in sorted(default_chars, key=lambda j: (0 if j == default_job else 2 if j in local else 1, j)):
+        if j not in local:
+            jobs.append(_build_job_spec(name, base_profile, j, default_chars[j]))
+            continue
+        try:
+            char = _valid_id(default_chars[j])
+            if not shared:
+                shared = _calibrated_job(name, base_profile, _valid_id(j), char, local_preset=True)
+            jobs.append(replace(shared, job=_valid_id(j), character=char))
+        except (ValueError, TypeError, IndexError, KeyError, OSError, yaml.YAMLError) as exc:
+            jobs.append(JobSpec(job=j, character=default_chars[j], error=str(exc)))
+    specs = tuple(jobs)
     return ProfilePatrolSpec(name, default_job if any(s.job == default_job for s in specs) else specs[0].job,
                              include_candidates, specs, default_seconds=seconds)
 
@@ -373,7 +418,7 @@ def build_arguments(spec: ProfilePatrolSpec, sel: PatrolSelection) -> list[str]:
     attack_opt = job_spec.find_attack(sel.attack_key)
     if attack_opt is None:
         raise ValueError(f"Unsupported attack key: {sel.attack_key!r}")
-    base_profile = _load_base_profile(spec.profile)
+    base_profile = loadout.with_identity_job(_load_base_profile(spec.profile), job_spec.identity_job)
     resolved = loadout.resolve(base_profile, sel.job, sel.character, execute=sel.execute, attack_key=attack_opt.key)
     if resolved["loadout"]["mode_status"] == "blocked":
         raise ValueError(f"Unverified attack mode: {resolved['loadout']['attack_mode']} ({attack_opt.key})")
@@ -386,10 +431,15 @@ def build_arguments(spec: ProfilePatrolSpec, sel: PatrolSelection) -> list[str]:
 
     if prepared.get("keybindings", {}).get("exit_hide") and loadout.exit_plan(prepared) is None:
         raise ValueError("收尾隐身配置失效，请检查职业、角色及图标校准")
+    if sel.stationary_return_priority_px is not None:
+        if not sel.stationary_return:
+            raise ValueError("--stationary-return-priority-px requires --stationary-return")
+        return_priority_limits(prepared["loadout"]["job"], sel.stationary_return_priority_px)
     if stationary:
         if sel.edit_bounds or atlas_text:
             raise ValueError("--stationary 不能与 --edit-bounds 或 --platform-atlas 同时使用")
-        if job_spec.capabilities.supports_stationary and resolved["loadout"]["attack_mode"] != "jump_throw":
+        if (job_spec.capabilities.attack_strategy == "throw" and job_spec.capabilities.supports_stationary
+                and resolved["loadout"]["attack_mode"] != "jump_throw"):
             raise ValueError("--stationary requires a configured jump_throw attack key")
         validate_stationary_profile(prepared)
         if sel.stationary_loot:
@@ -436,12 +486,18 @@ def build_arguments(spec: ProfilePatrolSpec, sel: PatrolSelection) -> list[str]:
          *(["--predict-attacks", *(["--one-shot"] if sel.one_shot else [])] if sel.predict_attacks else [])]
     )
     support_args = [arg for name in sel.disabled_buffs for arg in ("--disable-buff", name)]
+    if sel.stationary_return_priority_px is not None:
+        mode_args.extend(["--stationary-return-priority-px", str(sel.stationary_return_priority_px)])
     if sel.no_pet_food:
         support_args.append("--no-pet-food")
 
+    from src.safety.health_pause import pause_arguments, validate_mscw_exit
+    validate_mscw_exit(prepared, sel)
     timing_args = ["--seconds", str(sel.seconds)] if sel.timer_enabled else ["--unlimited"]
     return [
         "--profile", sel.profile, "--job", sel.job, "--character", sel.character, "--attack-key", attack_opt.key, *binding_args, *mode_args,
+        *(["--identity-job", job_spec.identity_job] if job_spec.identity_job else []),
+        *pause_arguments(sel.hp_stop_pct, sel.hp_stop_action, sel.town_key),
         "--attack-reach", _fmt_num(float(sel.attack_reach)), "--hp-pct", _fmt_num(float(sel.hp_pct)),
         "--mp-pct", _fmt_num(float(sel.mp_pct)), *timing_args,
         *(["--final-only"] if sel.record_mode != "full" else []),

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import ast
 import copy
+import json
 from pathlib import Path
 import sys
 import threading
@@ -383,6 +384,86 @@ def test_win32_window_matching_uses_profile_only_and_enforces_uniqueness(monkeyp
     assert pp.find_unique_win32_window(profile_proc_only, win32_window_mod=ww_p, user32=u32_p) == (81, 300)
 
 
+def test_windows_frame_pacing_is_interruptible_and_preserves_capture_time(monkeypatch):
+    cap = pp.WindowsPatrolCapturer(RAW_PROFILE)
+    stopped = threading.Event()
+    assert not cap.wait_frame_slot(stopped)
+    cap.request_started_at = 100.
+    cap._request_tick = 41.
+    monkeypatch.setattr(pp, "perf_counter", lambda: 41. + cap.frame_delay / 2)
+    wait = Mock(return_value=False)
+    monkeypatch.setattr(stopped, "wait", wait)
+    assert not cap.wait_frame_slot(stopped)
+    wait.assert_called_once_with(pytest.approx(cap.frame_delay / 2))
+    assert cap.request_started_at == 100.
+    wait.return_value = True
+    assert cap.wait_frame_slot(stopped)
+    monkeypatch.setattr(pp, "perf_counter", lambda: 41. + cap.frame_delay * 2)
+    assert not cap.wait_frame_slot(stopped)
+    assert wait.call_count == 2
+    stopped.set()
+    assert cap.wait_frame_slot(stopped)
+
+
+def test_title_first_checks_all_matching_windows_again_after_grab():
+    profile = copy.deepcopy(RAW_PROFILE)
+    title = profile["window"]["title"]
+    u32 = _FakeUser32({42: {"pid": 100, "title": title}, 44: {"pid": 999, "title": ""}})
+    ww = _FakeWin32WindowMod(u32)
+    ww.get_pids_by_name = Mock(side_effect=AssertionError("unexpected full process scan"))
+    ww.matching_window_pids = Mock(side_effect=lambda name, candidates: candidates & {100, 200})
+
+    def duplicate(capturer):
+        u32.windows[43] = {"pid": 200, "title": title, "iconic": True}
+        return capturer.frame.copy()
+
+    inner = _FakeInnerCapturer(u32, np.zeros((CLIENT_H, CLIENT_W, 3), np.uint8), on_grab=duplicate)
+    cap = pp.WindowsPatrolCapturer(profile, inner=inner, user32=u32, win32_window_mod=ww)
+    cap.pin_window(42, 100)
+    assert cap.grab_frame() is None
+    assert cap.request_started_at is None and not cap.capture_timing
+    assert [c.args[1] for c in ww.matching_window_pids.call_args_list] == [{100}, {100, 200}]
+    u32.windows[43]["pid"] = 100
+    assert pp.find_unique_win32_window(profile, win32_window_mod=ww, user32=u32) is None
+    del u32.windows[43]
+    ww.matching_window_pids.side_effect = lambda *_: set()
+    assert cap.grab_frame() is None and inner.grab_calls == 1
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="native Windows process adapter")
+def test_process_names_are_checked_without_pid_cache_and_fallback_is_complete(monkeypatch):
+    from src.capture import win32_window as ww
+
+    names = {10: "prefix-GAME.EXE", 20: "browser.exe"}
+    snapshot = Mock(return_value={10, 20, 30})
+    monkeypatch.setattr(ww, "get_pids_by_name", snapshot)
+    monkeypatch.setattr(ww, "_process_basename", names.get)
+    assert ww.matching_window_pids("game", {10, 20}) == {10}
+    names[10] = "other.exe"
+    assert not ww.matching_window_pids("game", {10, 20})
+    snapshot.assert_not_called()
+    names[20] = None
+    assert ww.matching_window_pids("game", {10, 20}) == {10, 20}
+    snapshot.assert_called_once_with("game")
+    snapshot.return_value = set()
+    assert not ww.matching_window_pids("game", {10, 20})
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="native Windows process adapter")
+@pytest.mark.parametrize("success", [True, False])
+def test_process_basename_always_closes_query_handle(monkeypatch, success):
+    from src.capture import win32_window as ww
+
+    def read_name(handle, flags, output, size):
+        output.value = r"C:\测试\example.exe"
+        return success
+
+    close = Mock()
+    monkeypatch.setattr(ww, "_process_query_api", lambda: (lambda *_: 123, read_name, close))
+    assert ww._process_basename(10) == ("example.exe" if success else None)
+    close.assert_called_once_with(123)
+
+
 def test_windows_capturer_calibrates_top_border_and_rejects_bad_states():
     profile = copy.deepcopy(RAW_PROFILE)
     windows = {42: {"pid": 100, "title": "MapleStory", "visible": True, "iconic": False}}
@@ -401,6 +482,10 @@ def test_windows_capturer_calibrates_top_border_and_rejects_bad_states():
     frame = cap.grab_frame()
     assert frame.shape == (FRAME_H, FRAME_W, 3)
     assert cap.hwnd == 42 and cap.request_started_at == 10.0
+    timing = cap.capture_timing.copy()
+    assert timing["lookup_ms"] >= 0
+    assert timing["capture_ms"] == pytest.approx(
+        timing["grab_ms"] + timing["verify_ms"] + timing["normalize_ms"], abs=.003)
     assert np.all(frame[:PAD_TOP] == 0)
     assert np.array_equal(frame[PAD_TOP:], raw)
     assert inner._use_print_window is None
@@ -412,6 +497,7 @@ def test_windows_capturer_calibrates_top_border_and_rejects_bad_states():
         cap.grab_frame()
     assert inner.grab_calls == before_grabs
     assert cap.hwnd is None
+    assert cap.capture_timing == {}
 
     # Including titlebar height (1366x796) on win32 is also rejected.
     windows[42]["rect"] = {"left": 0, "top": 0, "width": FRAME_W, "height": FRAME_H}
@@ -657,6 +743,34 @@ def test_patrol_assist_windows_read_only_and_same_pid_sibling_blur(monkeypatch):
     assert obs_ex.of_kind("final")[0]["reason"] == "paused"
 
 
+def test_model_preparation_observes_stop_before_and_during_loading():
+    started, release = threading.Event(), threading.Event()
+
+    def load():
+        started.set()
+        release.wait(2)
+
+    with pytest.raises(RuntimeError, match="global_stop"):
+        runner._prepare_warning_model(load, lambda: "global_stop", time.monotonic() + 1)
+    assert not started.is_set()
+    try:
+        with pytest.raises(RuntimeError, match="focus"):
+            runner._prepare_warning_model(load, lambda: "focus" if started.is_set() else None,
+                                          time.monotonic() + 1)
+    finally:
+        release.set()
+
+
+def test_model_preparation_does_not_ignore_failures_or_extend_warmup():
+    def fail():
+        raise TimeoutError("engine failed")
+
+    with pytest.raises(TimeoutError, match="engine failed"):
+        runner._prepare_warning_model(fail, lambda: None, time.monotonic() + 1)
+    with pytest.raises(RuntimeError, match="预热超时"):
+        runner._prepare_warning_model(fail, lambda: None, time.monotonic() - 1)
+
+
 def test_trial_v15_windows_handoff_and_no_macos_deps(monkeypatch, tmp_path):
     windows = {
         42: {"pid": 100, "title": "MapleStory", "visible": True, "iconic": False},
@@ -690,6 +804,7 @@ def test_trial_v15_windows_handoff_and_no_macos_deps(monkeypatch, tmp_path):
         rec["user32"].fg_hwnd = 43
         assert not actor.check() and actor.reason == "focus"
 
+    original_run = runner.SceneLoop.run
     monkeypatch.setattr(runner.SceneLoop, "run", _switch_to_sibling)
     observer = _FakeObserver()
     out = tmp_path / "win_auto"
@@ -716,7 +831,17 @@ def test_trial_v15_windows_handoff_and_no_macos_deps(monkeypatch, tmp_path):
     # Read-only trial_v15 on Windows never instantiates WindowsDirectInput or steals focus.
     windows[42]["iconic"] = False
     rec_ro = _install_fake_windows(monkeypatch, windows, fg_hwnd=42, forbid_input=True)
-    monkeypatch.setattr(runner.SceneLoop, "run", lambda _loop, _frames: None)
+    def stop_in_decision(loop, frames):
+        # Run through the real worker and JSON writer with a synthetic stop
+        # before publication. The capture metadata must survive the early exit.
+        assert loop.vision_pool is not None
+        loop.health = lambda _: 82.
+        def stop(_frame, _at):
+            loop.pipeline.stop_reason = "stale_result"
+            return dict(reason="stale_result", age_ms=360., process_ms=157., warning_ms=47., detect_ms=0.)
+        loop.pipeline.step = stop
+        original_run(loop, [next(frames)])
+    monkeypatch.setattr(runner.SceneLoop, "run", stop_in_decision)
     obs_ro = _FakeObserver()
     monkeypatch.setattr(sys, "argv", [
         "trial_v15", "--profile", "mscw_classic", "--job", "assassin", "--character", "assassin_main",
@@ -726,6 +851,14 @@ def test_trial_v15_windows_handoff_and_no_macos_deps(monkeypatch, tmp_path):
     trial_v15.main(observer=obs_ro)
     assert rec_ro["input_inits"] == 0
     assert rec_ro["inner"].focus_calls == []
+    stats = json.loads((tmp_path / "win_ro/trial.json").read_bytes())["stats"]
+    assert stats["stop"] == "stale_result" and stats["frames"] == 0
+    assert stats["startup_timing"]["warmup_ms"] >= stats["startup_timing"]["ocr_load_ms"] >= 0
+    for stage in ("first_frame_ms", "output_ms", "session_setup_ms", "worker_start_ms"):
+        assert stats["startup_timing"][stage] >= 0
+    assert stats["stop_timing"]["age_ms"] == 360
+    assert stats["stop_timing"]["timing"]["capture_ms"] >= 0
+    assert stats["timing"]["stages"]["wait_ms"]["n"] == 1
     assert obs_ro.of_kind("final")[0]["support"]["window"] == 42
 
 

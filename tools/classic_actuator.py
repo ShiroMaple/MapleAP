@@ -1,23 +1,22 @@
-"""Standalone single-platform ground patrol & attack actuator for classic_cn.
+"""Guarded, opt-in combat, patrol and support actions for classic_cn.
 
 Responsibilities:
 - Strict profile-scoped configuration (``classic_controls`` merged into ``classic_cn``).
 - Read-only mode never constructs or imports an input controller.
-- Execute mode requires unique foreground window identity and stops on focus loss,
+- Execute mode requires unique foreground window identity and releases input on focus loss,
   emergency hotkeys (configured ``stop`` / ``pause`` / ``terminate`` and existing
   ``desktop_hotkeys.stop`` / ``safety.focus_guard.*``), observer stop signals,
   context interlocks, low/invalid health, clock faults, or deadlines. A stale frame immediately
-  releases movement. The worker may wait a bounded time for fresh authorization.
+  releases movement. The session may wait for fresh authorization, without replaying it.
 - Dedicated watchdog thread monitors continuous walking holds and releases keys
   automatically when frames stop updating or any safety condition trips.
 - Asynchronous full-screen Chinese OCR anti-bot warning scanner reusing
   ``src.vision.stat_checker.run_ocr_on_frame`` (no MSCW title templates); blocks
   all input before initial clean confirmation and escalates hits, suspects, errors,
   or timeouts to ``human_required``.
-- Round-1 scope: ground walking (``left`` / ``right`` / ``wait``), short single-tap
-  normal ``attack`` (no jump, no auto-turn, cooldown enforced), optional supply
-  taps (``potion_hp`` / ``potion_mp``), short facing taps (``face_left`` /
-  ``face_right``), and ``stop``.
+- Walking and rope travel share the same expiring movement lease. A rope
+  jump is the sole two-key tap. Manual macro attacks need a new guarded frame.
+  A return scroll is a terminal health action only, never a route command.
 """
 from __future__ import annotations
 
@@ -25,19 +24,20 @@ from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import Future
 from dataclasses import dataclass
 import math
+import re
 import sys
 from threading import Event, Lock, RLock, Thread
-from time import monotonic
+from time import get_clock_info, monotonic
 from typing import Any
 
 import numpy as np
 
-from src.core.keys import _conflict_key, normalize_binding_key
+from src.core.keys import _conflict_key, normalize_binding_key, profile_capture_keys
 from src.vision import stat_checker
-from tools import patrol_platform
 from tools.trial_context import observer_stop
 
 WALK_ACTIONS: frozenset[str] = frozenset({"left", "right"})
+_ROPE_KEYS = {"climb": "up", "descend": "down"}
 POTION_ACTIONS: frozenset[str] = frozenset({"potion_hp", "potion_mp"})
 FACE_ACTIONS: frozenset[str] = frozenset({"face_left", "face_right"})
 ALLOWED_ACTIONS: frozenset[str] = frozenset(
@@ -146,6 +146,7 @@ class _WarningConfig:
 class _ClassicConfig:
     frame_size: tuple[int, int]
     bindings: dict[str, str]
+    tap_cooldowns: dict[str, float]
     stop_hotkeys: tuple[str, ...]
     hotkey_reasons: dict[str, str]
     hp_stop_pct: float
@@ -172,6 +173,8 @@ def _load_classic_config(profile: Mapping[str, Any]) -> _ClassicConfig:
         raise ValueError(f"Profile game_version mismatch: expected {_PROFILE_ID!r}")
 
     controls = _require_mapping(profile, "classic_controls", "classic_controls")
+    if type(controls.get("manual", False)) is not bool:
+        raise ValueError("Invalid classic_controls.manual")
 
     raw_size = controls.get("frame_size")
     mob_size = (
@@ -233,11 +236,21 @@ def _load_classic_config(profile: Mapping[str, Any]) -> _ClassicConfig:
     raw_bindings: dict[str, Any] = {}
     for action in ("left", "right", "attack"):
         raw_bindings[action] = kb_cfg.get(action, base_kb.get(action))
-    for action in ("potion_hp", "potion_mp"):
+    extras = controls.get("support_cooldowns", {})
+    if not isinstance(extras, Mapping) or any(
+        not isinstance(action, str) or not re.fullmatch(r"pet_food|loot|buff_[1-9][0-9]*", action)
+        for action in extras
+    ):
+        raise ValueError("Invalid classic_controls.support_cooldowns")
+    if "town" in kb_cfg and "hide" in kb_cfg:
+        raise ValueError("Choose one low HP response")
+    for action in ("potion_hp", "potion_mp", "town", "hide", "up", "down", "jump",
+                   "low_trigger", "high_trigger", *extras):
         raw_key = kb_cfg.get(action)
         if raw_key is not None:
             raw_bindings[action] = raw_key
 
+    reserved_hotkey_conflicts.update(_binding_conflict_key(v) for v in profile_capture_keys(profile))
     seen_conflicts: dict[str, str] = {}
     for action, raw_key in raw_bindings.items():
         if isinstance(raw_key, str) and raw_key.strip():
@@ -262,6 +275,12 @@ def _load_classic_config(profile: Mapping[str, Any]) -> _ClassicConfig:
         min_exclusive=True,
         max_value=99.999,
     )
+    if type(health_cfg.get("hp_stop_enabled", True)) is not bool:
+        raise ValueError("Invalid classic_controls.health.hp_stop_enabled")
+    if health_cfg.get("hp_stop_enabled") is False:
+        if "town" in bindings or "hide" in bindings:
+            raise ValueError("Exit action requires low HP protection")
+        hp_stop_pct = 0.0
     raw_mp_stop = health_cfg.get("mp_stop_pct")
     mp_stop_pct = None if raw_mp_stop is None else _require_finite_float(
         raw_mp_stop,
@@ -291,6 +310,29 @@ def _load_classic_config(profile: Mapping[str, Any]) -> _ClassicConfig:
         min_value=attack_tap_sec,
         min_exclusive=True,
     )
+    tap_cooldowns = {}
+    for action, interval in extras.items():
+        if action not in bindings:
+            raise ValueError(f"Missing classic_controls.keybindings.{action}")
+        tap_cooldowns[action] = _require_finite_float(
+            interval, f"support_cooldowns.{action}", min_value=attack_tap_sec, min_exclusive=True)
+    if "up" in bindings or "down" in bindings:
+        if not {"up", "down", "jump"}.issubset(bindings):
+            raise ValueError("转层必须配置上、下和跳跃按键。")
+        tap_cooldowns["rope_jump"] = _require_finite_float(
+            timing_cfg.get("rope_jump_cooldown_sec"), "rope_jump_cooldown_sec",
+            min_value=attack_tap_sec, min_exclusive=True)
+    for height in ("low", "high"):
+        if height + "_trigger" in bindings or controls.get("jump_throw"):
+            if "jump" not in bindings:
+                raise ValueError("跳攻需要跳跃按键。")
+            _require_finite_float(timing_cfg.get(height + "_delay_sec"), height + "_delay_sec",
+                                  min_value=attack_tap_sec, max_value=stale_frame_sec, min_exclusive=True)
+            tap_cooldowns["jump_" + height] = attack_cooldown_sec
+    if "jump_low" in tap_cooldowns or "jump_high" in tap_cooldowns:
+        for name in ("manual_low_repeat_sec", "manual_repeat_sec"):
+            _require_finite_float(timing_cfg.get(name), name, min_value=attack_cooldown_sec,
+                                  min_exclusive=False)
     raw_potion_cooldown = timing_cfg.get("potion_cooldown_sec")
     potion_cooldown_sec = (
         attack_cooldown_sec
@@ -377,6 +419,7 @@ def _load_classic_config(profile: Mapping[str, Any]) -> _ClassicConfig:
     return _ClassicConfig(
         frame_size=frame_size,
         bindings=bindings,
+        tap_cooldowns=tap_cooldowns,
         stop_hotkeys=tuple(hotkey_reasons.keys()),
         hotkey_reasons=hotkey_reasons,
         hp_stop_pct=hp_stop_pct,
@@ -447,12 +490,14 @@ def _build_default_hotkey_probe(hotkey_names: Sequence[str]) -> Callable[[str], 
 
 
 def _default_window_finder(profile: Mapping[str, Any]) -> tuple[int, int] | None:
+    from tools import patrol_platform
     if patrol_platform.is_windows():
         return patrol_platform.find_unique_win32_window(profile)
     return None
 
 
 def _default_front_probe(window: int, pid: int) -> bool:
+    from tools import patrol_platform
     if patrol_platform.is_windows():
         return patrol_platform.is_win32_window_active_front(window, pid)
     return False
@@ -492,6 +537,8 @@ class ClassicWarningScanner:
         self._started: float | None = None
         self._last_completed: float | None = None
         self._confirmed = False
+        self._discard_clean = False
+        self.recover_timeout = False
         self._closed = False
         self._fault_detail: str | None = None
         self._last_thread: Thread | None = None
@@ -500,6 +547,14 @@ class ClassicWarningScanner:
     def confirmed(self) -> bool:
         with self._lock:
             return self._confirmed
+
+    def invalidate(self) -> None:
+        """An in-flight warning is binding even if a clean result would now be stale."""
+        with self._lock:
+            self._confirmed = False
+            self._discard_clean = self._pending is not None
+            if self._pending is None:
+                self._started = None
 
     def _evaluate_boxes(self, boxes: Any) -> tuple[bool, float, str | None]:
         if boxes is None or not isinstance(boxes, Sequence) or isinstance(boxes, (str, bytes)):
@@ -578,12 +633,18 @@ class ClassicWarningScanner:
                 if detected:
                     self._fault_detail = detail or "lie_detector_warning"
                     return self._fault_detail
-                self._confirmed = True
+                if self._discard_clean:
+                    self._started = None
+                    self._discard_clean = False
+                else:
+                    self._confirmed = True
                 return None
             if self._started is None or now < self._started:
                 self._fault_detail = "ocr_clock_error"
                 return self._fault_detail
             if now - self._started >= self._cfg.scan_timeout_sec:
+                if self.recover_timeout:
+                    return "ocr_timeout"
                 self._fault_detail = "ocr_timeout"
                 return self._fault_detail
             return None
@@ -605,19 +666,37 @@ class ClassicWarningScanner:
                 self._fault_detail = "ocr_clock_error"
                 return False, self._fault_detail
             if should_start:
-                pending: Future[tuple[bool, float, str | None]] = Future()
-                snapshot = frame.copy()
-                self._pending = pending
-                self._started = now
-                worker = Thread(
-                    target=self._run_worker,
-                    args=(pending, snapshot),
-                    name="ClassicWarningOCR",
-                    daemon=True,
-                )
-                self._last_thread = worker
-                worker.start()
+                self._start_locked(frame, now)
             return self._confirmed, None
+
+    def _start_locked(self, frame: np.ndarray, now: float) -> Future:
+        pending: Future[tuple[bool, float, str | None]] = Future()
+        snapshot = frame.copy()
+        self._pending = pending
+        self._started = now
+        worker = Thread(
+            target=self._run_worker,
+            args=(pending, snapshot),
+            name="ClassicWarningOCR",
+            daemon=True,
+        )
+        self._last_thread = worker
+        worker.start()
+        return pending
+
+    def check_exit(self, frame: np.ndarray, now: float, budget: float) -> str | None:
+        """A previous clean result cannot authorize a terminal tap."""
+        with self._lock:
+            if self._closed or self._pending is not None or self._fault_detail:
+                return self._fault_detail or "ocr_pending"
+            pending = self._start_locked(frame, now)
+        try:
+            detected, _, detail = pending.result(timeout=min(budget, self._cfg.scan_timeout_sec))
+        except TimeoutError:
+            return "ocr_timeout"
+        except Exception as exc:
+            return f"ocr_error:{type(exc).__name__}"
+        return (detail or "lie_detector_warning") if detected else None
 
     def close(self, timeout: float = 0.05) -> None:
         with self._lock:
@@ -628,7 +707,7 @@ class ClassicWarningScanner:
 
 
 class ClassicActuator:
-    """Single-platform guarded executor for classic_cn ground patrol & normal attack."""
+    """All CN input actions pass the same watchdog, warning, health and focus guards."""
 
     def __init__(
         self,
@@ -648,6 +727,7 @@ class ClassicActuator:
         context_state: Any = None,
         runtime_sec: float | None = None,
         recovery_sec: float = 0.0,
+        town_check: Callable[[], tuple[np.ndarray, float, float, float | None] | str] | None = None,
     ) -> None:
         if type(execute) is not bool:
             raise ValueError("execute must be a bool")
@@ -661,6 +741,8 @@ class ClassicActuator:
             raise ValueError("Pass either input_controller or input_factory, not both")
 
         self._cfg = _load_classic_config(profile)
+        self._town_check = town_check
+        self._health_exit: dict[str, Any] | None = None
         self._recovery_sec = _require_finite_float(
             recovery_sec,
             "recovery_sec",
@@ -679,6 +761,10 @@ class ClassicActuator:
             runtime_limit = None if parsed_runtime == 0.0 else parsed_runtime
         self._profile = profile
         self._observer = observer
+        self.recover_transient = getattr(observer, "recover_transient", False) is True
+        self._waiting: str | None = None
+        self._resume_after = float("-inf")
+        self._ready_at: float | None = None
         self._execute = execute
         self._clock = clock
         self._context_state = context_state
@@ -687,8 +773,19 @@ class ClassicActuator:
         self._input_factory = input_factory
         self._window_finder = window_finder or (lambda: _default_window_finder(self._profile))
         self._front_probe = front_probe or _default_front_probe
-        self._hotkey_probe = hotkey_probe or _build_default_hotkey_probe(self._cfg.stop_hotkeys)
+        self._triggers = {height: self._cfg.bindings[height + "_trigger"] for height in ("low", "high")
+                          if execute and height + "_trigger" in self._cfg.bindings}
+        self._triggers_armed = False
+        self._manual = profile["classic_controls"].get("manual", False)
+        self._activity = ()
+        if self._manual and execute and any(k.startswith("buff_") for k in self._cfg.tap_cooldowns):
+            # A scheduled buff should not take over a physical attack or jump.
+            jump = self._cfg.bindings.get("jump") or profile["keybindings"]["jump"]
+            self._activity = (self._cfg.bindings["attack"], normalize_binding_key(jump, "jump"))
+        self._hotkey_probe = hotkey_probe or _build_default_hotkey_probe(
+            (*self._cfg.stop_hotkeys, *self._triggers.values(), *self._activity))
         self._warning = ClassicWarningScanner(self._cfg.warning, ocr_runner=ocr_runner)
+        self._warning.recover_timeout = self.recover_transient
 
         self._last_clock = float("-inf")
         start = self._safe_clock()
@@ -710,10 +807,12 @@ class ClassicActuator:
 
         self._held_action: str | None = None
         self._held_key: str | None = None
+        self._chord_key: str | None = None
         self._held_since: float | None = None
         self._held_frame_at: float | None = None
         self._hold_expires_at: float | None = None
         self._tap_in_progress = False
+        self._last_tap: tuple[float, str, float] | None = None
         self._recovery_deadline: float | None = None
         self._recovery_trigger_detail: str | None = None
         self._walk_expired = 0
@@ -724,9 +823,18 @@ class ClassicActuator:
         self._last_frame_at: float | None = None
         self._last_step_at: float | None = None
         self._last_attack_at: float | None = None
+        self._allowed = ALLOWED_ACTIONS.union(self._cfg.tap_cooldowns)
+        if "rope_jump" in self._allowed:
+            self._allowed = self._allowed.union(_ROPE_KEYS)
+        if self._manual:
+            self._allowed = {"wait", "stop"}
+            self._allowed.update(name for name in self._cfg.tap_cooldowns if name.startswith("buff_"))
+            if self._triggers:
+                self._allowed.add("attack")
+                self._allowed.update("jump_" + height for height in self._triggers)
         self._next_action_at: dict[str, float] = {
             action: float("-inf")
-            for action in ("attack", "potion_hp", "potion_mp", "face_left", "face_right")
+            for action in ("attack", "potion_hp", "potion_mp", "face_left", "face_right", *self._cfg.tap_cooldowns)
         }
 
         self._watchdog = Thread(
@@ -739,6 +847,38 @@ class ClassicActuator:
     @property
     def execute(self) -> bool:
         return self._execute
+
+    def manual_trigger(self) -> str | None:
+        """Only accept a physical trigger after all keys have been released in this run."""
+        if not self._triggers or self.waiting or not self.warning_confirmed:
+            return None
+        held = [height for height, key in self._triggers.items() if self._hotkey_probe(key)]
+        with self._lock:
+            if self._waiting or self._stop_reason or self._recovery_deadline is not None:
+                return None
+            if not held:
+                self._triggers_armed = True
+            return held[0] if self._triggers_armed and len(held) == 1 else None
+
+    @property
+    def waiting(self) -> str | None:
+        with self._lock:
+            return self._waiting
+
+    def suspend(self, reason: str) -> None:
+        with self._lock:
+            self._suspend_locked(reason)
+
+    def _suspend_locked(self, reason: str) -> None:
+        if self._stop_reason is not None:
+            return
+        self._release_all_locked()
+        if self._waiting is None:
+            self._waiting = reason
+        self._warning.invalidate()
+        self._triggers_armed = False
+        self._ready_at = self._recovery_deadline = self._recovery_trigger_detail = None
+        self._resume_after = self._last_clock
 
     @property
     def stop_reason(self) -> str | None:
@@ -760,10 +900,24 @@ class ClassicActuator:
         return self._warning.confirmed
 
     @property
+    def last_tap(self) -> tuple[float, str, float] | None:
+        """Source frame, action and dispatch clock of the last successful tap key-down."""
+        with self._lock:
+            return self._last_tap
+
+    @property
     def walk_valid_until(self) -> float | None:
         """End of the last accepted walk, independent of the next capture time."""
         with self._lock:
             return self._hold_expires_at if self._held_action in WALK_ACTIONS else None
+
+    @property
+    def health_exit(self) -> dict[str, Any] | None:
+        with self._lock:
+            if self._health_exit is None:
+                return None
+            reason = self._stop_detail if self._stop_reason == "health" else self._stop_reason
+            return dict(self._health_exit, reason=reason or "pending", confirmed=False)
 
     @property
     def diagnostics(self) -> dict[str, Any]:
@@ -811,6 +965,7 @@ class ClassicActuator:
                     return self._keys
                 if self._stop_reason is not None:
                     return None
+            from tools import patrol_platform
             factory = self._input_factory or patrol_platform.create_input
             created = factory()
             with self._lock:
@@ -822,6 +977,7 @@ class ClassicActuator:
 
     def _release_all_locked(self, *, force: bool = False) -> None:
         held_key = self._held_key
+        chord_key, self._chord_key = self._chord_key, None
         keys = self._keys
         self._held_key = None
         self._held_action = None
@@ -831,11 +987,13 @@ class ClassicActuator:
         if keys is None or (not force and held_key is None):
             return
         release_err: Exception | None = None
-        if held_key is not None:
+        for key in (chord_key, held_key):
+            if key is None:
+                continue
             try:
-                _send(keys, "key_up", held_key)
+                _send(keys, "key_up", key)
             except Exception as exc:
-                release_err = exc
+                release_err = release_err or exc
         if force:
             try:
                 keys.release_all()
@@ -867,10 +1025,14 @@ class ClassicActuator:
 
     def _enter_recovery_locked(self, detail: str) -> None:
         """A release never grants permission to repeat the old action."""
+        self._triggers_armed = False
         if self._stop_reason is not None or self._recovery_deadline is not None:
             return
         if not self._recovery_sec:
-            self._halt_locked("stale_frame", detail)
+            if self.recover_transient:
+                self._suspend_locked("stale_frame")
+            else:
+                self._halt_locked("stale_frame", detail)
             return
         try:
             deadline = self._safe_clock() + self._recovery_sec
@@ -962,7 +1124,9 @@ class ClassicActuator:
 
         # 4. Async OCR warning result / fault / timeout.
         ocr_fault = self._warning.poll_pending(now)
-        if ocr_fault is not None:
+        if ocr_fault == "ocr_timeout" and self.recover_transient and self._health_exit is None:
+            self._suspend_locked("warning_ocr_pending")
+        elif ocr_fault is not None:
             return "human_required", ocr_fault
 
         # 5. Fast exact foreground HWND+PID check (full unique enumeration runs outside lock in step).
@@ -997,8 +1161,8 @@ class ClassicActuator:
         if not _is_real_number(hp):
             return "health", "hp_invalid"
         hp_val = float(hp)
-        if not math.isfinite(hp_val) or hp_val <= self._cfg.hp_stop_pct or hp_val > 100.0:
-            return "health", "hp_low_or_out_of_range"
+        if not math.isfinite(hp_val) or not 0 < hp_val <= 100.0:
+            return "health", "hp_invalid"
         if mp is not None:
             if not _is_real_number(mp):
                 return "health", "mp_invalid"
@@ -1009,6 +1173,8 @@ class ClassicActuator:
                 return "health", "mp_low"
         elif self._cfg.mp_stop_pct is not None:
             return "health", "mp_missing"
+        if hp_val <= self._cfg.hp_stop_pct:
+            return "health", "hp_low"
         return None
 
     def _tick_locked(self) -> float | None:
@@ -1020,12 +1186,18 @@ class ClassicActuator:
             except Exception as exc:
                 self._halt_locked("clock", type(exc).__name__)
                 return None
+            if safety == ("focus", "focus_lost") and self.recover_transient and self._health_exit is None:
+                self._suspend_locked("focus")
+                safety = None
             if safety is not None:
                 self._halt_locked(*safety)
             elif self._deadline is not None and now >= self._deadline:
                 self._halt_locked("deadline", "max_runtime")
             elif self._recovery_deadline is not None and now >= self._recovery_deadline:
-                self._halt_locked("stale_frame", self._recovery_timeout_detail())
+                if self.recover_transient and self._health_exit is None:
+                    self._suspend_locked("stale_frame")
+                else:
+                    self._halt_locked("stale_frame", self._recovery_timeout_detail())
             elif self._hold_expires_at is not None and now >= self._hold_expires_at:
                 # At most one release. Recheck time and focus after the OS call.
                 self._expire_held_locked(now)
@@ -1045,6 +1217,10 @@ class ClassicActuator:
         now = self._tick_locked()
         if now is None:
             return "stop", self._stop_reason
+        if self._waiting and action not in ("town", "hide") and (action != "wait" or at <= self._resume_after):
+            return "waiting", None
+        if self._health_exit is not None and action not in ("town", "hide"):
+            return self._halt_locked("health", "interrupted")
         if at > now + self._cfg.future_clock_tolerance_sec:
             return self._halt_locked("clock", "future_frame")
         if self._last_frame_at is not None and at < self._last_frame_at:
@@ -1081,32 +1257,58 @@ class ClassicActuator:
             return "wait", None
         return None
 
-    def step(self, frame: Any, at: Any, action: Any, hp: Any, mp: Any) -> tuple[str, str | None]:
+    def step(self, frame: Any, at: Any, action: Any, hp: Any, mp: Any, *,
+             valid_until: float | None = None, resume: bool = False) -> tuple[str, str | None]:
         """Validate a new plan. Never queue or replay a discarded movement."""
         try:
             with self._lock:
+                self._last_tap = None
                 if self._stop_reason is not None:
                     return "stop", self._stop_reason
-                if not isinstance(action, str) or action not in ALLOWED_ACTIONS:
+                if (not isinstance(action, str) or action not in self._allowed
+                        or self._manual and action == "attack" and valid_until is None):
                     return self._halt_locked("invalid_action", repr(action))
                 if not _validate_frame(frame, self._cfg.frame_size):
+                    if self.recover_transient:
+                        self._suspend_locked("invalid_frame")
+                        return "waiting", self._stop_reason
                     return self._halt_locked("invalid_frame", "frame_shape_or_dtype")
                 if not _is_real_number(at) or not math.isfinite(float(at)):
                     return self._halt_locked("clock", "frame_timestamp_invalid")
                 if action == "stop":
                     return self._halt_locked("stop", "requested")
+                at = float(at)
                 health = self._check_health(hp, mp)
                 if health is not None:
-                    return self._halt_locked(*health)
-                at = float(at)
-                blocked = self._gate_locked(at, action)
-                if blocked:
-                    return blocked
+                    if self._health_exit is not None:
+                        return self._halt_locked("health", "interrupted")
+                    if self.recover_transient and (hp is None or
+                            (health[1] == "mp_missing" and hp > self._cfg.hp_stop_pct)):
+                        self._suspend_locked("health_unreadable")
+                        return "waiting", self._stop_reason
+                    exit_action = next((k for k in ("town", "hide") if k in self._cfg.bindings), "stop")
+                    self._health_exit = dict(action=exit_action, attempted=False, pressed=False)
+                    if health[1] != "hp_low":
+                        return self._halt_locked("health", "health_unreadable" if health[1] == "hp_invalid" else health[1])
+                    if not self._execute or exit_action == "stop":
+                        return self._halt_locked("health", "stop_only" if self._execute else "read_only")
+                    self._release_all_locked(force=True)
+                    if self._gate_locked(at, exit_action) or self._recovery_deadline is not None:
+                        return self._halt_locked("health", "stale_frame")
+                else:
+                    blocked = self._gate_locked(at, action)
+                    if blocked:
+                        return blocked
+            if health is not None:
+                return self._return_once(at)
             # Enumeration is deliberately outside the watchdog lock. Every
             # dispatch still requires an unambiguous identity and exact focus.
             window_error = self._verify_window_identity()
             with self._lock:
                 if window_error:
+                    if self.recover_transient and window_error[0] == "window_identity":
+                        self._suspend_locked("window_identity")
+                        return "waiting", self._stop_reason
                     return self._halt_locked(*window_error)
                 blocked = self._gate_locked(at, action)
                 if blocked:
@@ -1115,8 +1317,13 @@ class ClassicActuator:
             confirmed, fault = self._warning.poll(frame, at, now)
             if fault or not confirmed:
                 with self._lock:
+                    if fault == "ocr_timeout" and self.recover_transient:
+                        self._suspend_locked("warning_ocr_pending")
+                        return "waiting", self._stop_reason
                     if fault:
                         return self._halt_locked("human_required", fault)
+                    self._triggers_armed = False
+                    self._ready_at = None
                     self._release_all_locked()
                     return ("stop", self._stop_reason) if self._stop_reason else ("wait_ocr", None)
 
@@ -1126,8 +1333,13 @@ class ClassicActuator:
                 # The very first backend initialization can block. Recheck the
                 # original HWND/PID and uniqueness as well as the fast guards.
                 window_error = self._verify_window_identity()
+            busy = (self._manual and action.startswith("buff_")
+                    and any(self._hotkey_probe(k) for k in (*self._activity, *self._triggers.values())))
             with self._lock:
                 if window_error:
+                    if self.recover_transient and window_error[0] == "window_identity":
+                        self._suspend_locked("window_identity")
+                        return "waiting", self._stop_reason
                     return self._halt_locked(*window_error)
                 blocked = self._gate_locked(at, action)
                 if blocked:
@@ -1135,9 +1347,28 @@ class ClassicActuator:
                 now = self._last_clock
                 self._last_frame_at, self._last_step_at = at, now
                 self._finish_recovery_locked()
+                if self._waiting is not None:
+                    # Both observations must be independent, recent, and authorized
+                    # by the session's identity and original-route checks. Consume
+                    # the confirmation frame itself without dispatching anything.
+                    if not resume or action != "wait":
+                        self._ready_at = None
+                    elif (self._ready_at is not None
+                          and 0 < at - self._ready_at < self._cfg.stale_frame_sec):
+                        self._waiting = self._ready_at = None
+                        self._recoveries += 1
+                        return "resumed", None
+                    else:
+                        self._ready_at = at
+                    return "waiting", None
+                if valid_until is not None and (not math.isfinite(valid_until) or now >= valid_until):
+                    self._release_all_locked()
+                    return "macro_expired", self._stop_reason
                 if action == "wait":
                     return "wait", None
-                if action in WALK_ACTIONS:
+                if busy:
+                    return "buff_wait", None
+                if action in WALK_ACTIONS or action in _ROPE_KEYS:
                     return self._step_walk_locked(action, at, now)
                 key, tap_sec, cooldown = self._tap_params(action)
                 if key is None:
@@ -1153,16 +1384,23 @@ class ClassicActuator:
                 expiry = min(now + tap_sec + self._cfg.watchdog_interval_sec * 2.,
                              at + self._cfg.stale_frame_sec + tap_sec)
                 self._press_locked(action, key, at, now, expiry)
+                if action == "rope_jump" and not self._stop_reason:
+                    # The first key-down can block. A revoked or expired lease
+                    # must never be used to send the second key of the chord.
+                    check = self._tick_locked()
+                    if check is None or self._held_key != key or check >= at + self._cfg.stale_frame_sec:
+                        self._release_all_locked()
+                        self._tap_in_progress = False
+                        return ("stop", self._stop_reason) if self._stop_reason else ("await_fresh", None)
+                    self._chord_key = self._cfg.bindings["jump"]
+                    try:
+                        _send(self._keys, "key_down", self._chord_key)
+                    except Exception as exc:
+                        self._halt_locked("input_error", f"key_down:{type(exc).__name__}")
                 if self._stop_reason:
                     self._tap_in_progress = False
                     return "stop", self._stop_reason
-            try:
-                self._stop_event.wait(tap_sec)
-            finally:
-                with self._lock:
-                    if self._held_key == key:
-                        self._release_all_locked()
-                    self._tap_in_progress = False
+            self._end_tap(key, tap_sec)
             return action, self.stop_reason
         except Exception as exc:
             with self._lock:
@@ -1170,11 +1408,79 @@ class ClassicActuator:
         finally:
             self._notify_stop()
 
+    def _end_tap(self, key: str, tap_sec: float) -> None:
+        try:
+            self._stop_event.wait(tap_sec)
+        finally:
+            with self._lock:
+                if self._held_key == key:
+                    self._release_all_locked()
+                self._tap_in_progress = False
+
+    def _return_once(self, trigger: float) -> tuple[str, str]:
+        """Either make one checked key press or stop. Never retry or claim a map change."""
+        window_error = self._verify_window_identity()
+        with self._lock:
+            if window_error:
+                return self._halt_locked(*window_error)
+            action = self._health_exit["action"]
+            if self._gate_locked(trigger, action) or not self._town_check:
+                return self._halt_locked("health", "unconfirmed")
+            same_tick = self._last_clock <= trigger
+        # Python 3.12 on Windows can timestamp two consecutive grabs with the
+        # same GetTickCount64 tick. Wait one tick with no keys down. Never
+        # accept a repeated timestamp as a second, independent observation.
+        if same_tick and self._stop_event.wait(get_clock_info("monotonic").resolution):
+            return "stop", self.stop_reason
+        check = self._town_check()
+        if isinstance(check, str):
+            with self._lock:
+                return self._halt_locked("health", check)
+        frame, at, hp, mp = check
+        with self._lock:
+            if (not _validate_frame(frame, self._cfg.frame_size) or not _is_real_number(at)
+                    or not math.isfinite(at) or at <= trigger or self._gate_locked(at, action)):
+                return self._halt_locked("health", "stale_frame")
+            health = self._check_health(hp, mp)
+            if health != ("health", "hp_low"):
+                return self._halt_locked("health", "health_unreadable" if health else "recovered")
+            now = self._last_clock
+            deadline = at + min(self._cfg.stale_frame_sec, self._cfg.warning.max_frame_age_sec)
+            if now >= deadline:
+                return self._halt_locked("health", "stale_frame")
+        # Keep the watchdog active through OCR, input initialization and window lookup.
+        fault = self._warning.check_exit(frame, now, deadline - now)
+        if fault:
+            with self._lock:
+                return self._halt_locked("human_required", fault)
+        self._ensure_keys()
+        window_error = self._verify_window_identity()
+        with self._lock:
+            if window_error:
+                return self._halt_locked(*window_error)
+            if self._gate_locked(at, action) or self._last_clock >= deadline:
+                return self._halt_locked("health", "stale_frame")
+            key, duration = self._cfg.bindings[action], self._cfg.attack_tap_sec
+            self._tap_in_progress = True
+            self._health_exit["attempted"] = True
+            expiry = min(self._last_clock + duration + self._cfg.watchdog_interval_sec * 2., deadline + duration)
+            self._press_locked(action, key, at, self._last_clock, expiry)
+            if self._stop_reason:
+                self._tap_in_progress = False
+                return "stop", self._stop_reason
+            self._health_exit["pressed"] = True
+        self._end_tap(key, duration)
+        with self._lock:
+            self._halt_locked("health", "sent")
+            return action, self._stop_reason
+
     def _press_locked(self, action: str, key: str, at: float, now: float, expiry: float) -> None:
         self._held_action, self._held_key = action, key
         self._held_frame_at, self._held_since, self._hold_expires_at = at, now, expiry
         try:
             _send(self._keys, "key_down", key)
+            if action in POTION_ACTIONS or action == "attack" or action in self._cfg.tap_cooldowns:
+                self._last_tap = (at, action, now)
         except Exception as exc:
             self._halt_locked("input_error", f"key_down:{type(exc).__name__}")
 
@@ -1186,7 +1492,7 @@ class ClassicActuator:
             self._held_frame_at = at
             self._hold_expires_at = expiry
         else:
-            self._press_locked(action, self._cfg.bindings[action], at, now, expiry)
+            self._press_locked(action, self._cfg.bindings[_ROPE_KEYS.get(action, action)], at, now, expiry)
         return ("stop", self._stop_reason) if self._stop_reason else (action, None)
 
     def _tap_params(self, action: str) -> tuple[str | None, float, float]:
@@ -1194,6 +1500,9 @@ class ClassicActuator:
             return self._cfg.bindings[_FACE_KEY_ACTION[action]], self._cfg.face_tap_sec, self._cfg.face_tap_sec
         if action in POTION_ACTIONS:
             return self._cfg.bindings.get(action), self._cfg.attack_tap_sec, self._cfg.potion_cooldown_sec
+        if action in self._cfg.tap_cooldowns:
+            binding = {"rope_jump": "up", "jump_low": "jump", "jump_high": "jump"}.get(action, action)
+            return self._cfg.bindings[binding], self._cfg.attack_tap_sec, self._cfg.tap_cooldowns[action]
         return self._cfg.bindings["attack"], self._cfg.attack_tap_sec, self._cfg.attack_cooldown_sec
 
     def close(self, timeout: float = 0.5) -> None:

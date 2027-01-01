@@ -25,8 +25,8 @@ def _profile(attack_key="jump+a", job="assassin", character="assassin_main"):
     return resolve(base, job, character, attack_key=attack_key, execute=(attack_key == "jump+a"))
 
 
-def _make_stationary(attack_key="jump+a", *, buffs=True, pet_food=True):
-    profile = _profile(attack_key=attack_key)
+def _make_stationary(attack_key="jump+a", *, buffs=True, pet_food=True, profile=None):
+    profile = profile or _profile(attack_key=attack_key)
     pipe_cls, ex_cls, _ = trial_v14.stationary_variant()
     pipe = pipe_cls(profile, (500, 373), Mock(waiting=False, poll=Mock(return_value=(False, 0.0))), executing=False)
     bindings = deepcopy(profile["keybindings"])
@@ -368,10 +368,45 @@ def test_stationary_executor_reuses_buffs_pet_food_supply_and_safety():
     keys.release_all.assert_called_once()
 
 
+@pytest.mark.parametrize("poses_ready", [True, False])
+def test_direct_target_stationary_ground_skill(monkeypatch, poses_ready):
+    profile = _profile(None, "magician", "shiftgolf")
+    profile["loadout"]["character"]["poses_ready"] = poses_ready
+    pipe, ex, keys, _ = _make_stationary(profile=profile, buffs=False, pet_food=False)
+    frame = np.zeros((796, 1366, 3), dtype=np.uint8)
+    monkeypatch.setattr(pipe, "_locate_plate", lambda _f: (500, 373))
+    if poses_ready:
+        monkeypatch.setattr(pipe.pose, "read", lambda _f, _p: "right")
+    else:
+        assert not pipe.pose.samples
+        assert pipe._stationary_facing(frame, (1, 373)) is None
+    monkeypatch.setattr(pipe, "read_vitals", lambda _f: (90.0, 90.0))
+    monkeypatch.setattr(pipe.stock_monitor, "observe", lambda *a, **kw: None)
+    pipe.discovery.active_poses = (("echopus",),)
+    monkeypatch.setattr(pipe, "detect", lambda _f: dict(direct=[_mob(630, 220)]))
+    assert pipe.step(frame, .90, clock=lambda: .91)["action"] != "attack"
+    monkeypatch.setattr(pipe, "detect", lambda _f: dict(direct=[_mob(630, 363)]))
+    ex.latest = initial = pipe.step(frame, 1.0, clock=lambda: 1.01)
+    ex.clock.return_value = 1.01
+    assert initial["reason"] == "stationary_ground"
+    expected = []
+    if not poses_ready:
+        assert ex.apply(initial, 1., 90.) == "right"
+        expected = [call.key_down("right"), call.key_up("right")]
+        assert keys.mock_calls == expected
+        assert ex.apply(initial, 1., 90.) == "await_fresh"
+    ex.latest = final = pipe.step(frame, 1.1, clock=lambda: 1.11)
+    ex.clock.return_value = 1.11
+    assert ex.apply(final, 1.1, 90.) == "attack"
+    assert keys.mock_calls == expected + [call.key_down("a"), call.key_up("a")]
+    if not poses_ready:
+        assert final["facing"] is None and final["facing_source"] == "turn_receipt"
+        assert not ex._can_follow_turn(final, 1.1)
+
+
 def test_validate_stationary_profile_rejects_invalid_loadouts():
     assert validate_stationary_profile(_profile("jump+a"))["trajectory"]["step_rise_px"] == 38
-    with pytest.raises(ValueError, match="assassin"):
-        validate_stationary_profile(_profile(attack_key=None, job="magician", character="shiftgolf"))
+    assert validate_stationary_profile(_profile(attack_key=None, job="magician", character="shiftgolf")) == {}
     with pytest.raises(ValueError, match="jump-throw"):
         validate_stationary_profile(_profile(attack_key="ctrl"))
     with pytest.raises(ValueError, match="jump-throw"):
@@ -385,9 +420,12 @@ def test_validate_stationary_profile_rejects_invalid_loadouts():
 @pytest.mark.parametrize("args,baseline", [
     (("--stationary",), True),
     (("--stationary-return",), False),
+    (("--stationary", "--stationary-return-priority-px", "60"), False),
+    (("--stationary", "--stationary-return", "--stationary-return-priority-px", "0",
+      "--job", "assassin", "--character", "assassin_main", "--attack-key", "jump+a"), False),
     (("--stationary", "--edit-bounds", "--job", "assassin", "--character", "assassin_main", "--attack-key", "jump+a"), False),
     (("--stationary", "--platform-atlas", "dummy.json", "--job", "assassin", "--character", "assassin_main", "--attack-key", "jump+a"), False),
-    (("--stationary", "--job", "magician", "--character", "shiftgolf"), False),
+    (("--stationary", "--job", "magician", "--character", "shiftgolf", "--attack-key", "jump+a"), False),
     (("--stationary", "--job", "assassin", "--character", "assassin_main", "--attack-key", "ctrl"), False),
 ])
 def test_cli_rejects_incompatible_stationary_flags(trial_cli, args, baseline):
@@ -430,14 +468,17 @@ def test_cli_stationary_check_loadout_and_bypasses_patrol_bounds(trial_cli, monk
     def inspect_segment(loop, frames):
         # None of these ordinary read-only modes can arm physical triggers.
         assert getattr(loop.executor, "macro", None) is None
+        if getattr(loop.pipeline, "return_enabled", False):
+            assert loop.pipeline.return_policy.priority_px == 93
         seen.append((type(loop.pipeline), type(loop.executor)))
 
     monkeypatch.setattr(runner.SceneLoop, "run", inspect_segment)
 
     stat = trial_cli("stat", "--stationary", *record_flags, "--job", "assassin", "--character", "assassin_main", "--attack-key", "jump+a")
-    returning = trial_cli("return", "--stationary", "--stationary-return", *record_flags,
+    returning = trial_cli("return", "--stationary", "--stationary-return", "--stationary-return-priority-px", "93", *record_flags,
                     "--job", "assassin", "--character", "assassin_main", "--attack-key", "jump+a")
     assert returning["stationary_return"] and not stat["stationary_return"]
+    assert returning["stationary_return_priority_px"] == 93
     auto = trial_cli("auto", "--floor-strategy", "auto", *record_flags, "--job", "assassin", "--character", "assassin_main", "--attack-key", "jump+a")
     integrated = trial_cli.version == APP_VERSION
     stationary = trial_v15.StationaryPlatform if integrated else trial_v14.StationaryPlatform

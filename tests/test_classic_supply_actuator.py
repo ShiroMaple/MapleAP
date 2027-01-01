@@ -103,6 +103,7 @@ def test_optional_potion_keybindings_unconfigured_never_execute():
         ("potion_hp", "ctrl_r"),
         ("potion_hp", "LEFT_CTRL"),
         ("potion_mp", "left_ctrl"),
+        ("potion_hp", "F7"),
         ("potion_hp", "f8"),
         ("potion_mp", "F8"),
         ("potion_hp", "f12"),
@@ -113,6 +114,8 @@ def test_optional_potion_keybindings_unconfigured_never_execute():
 )
 def test_potion_keybinding_conflicts_rejected(field: str, value: str):
     prof = _profile()
+    # Exercise aliases against a user-selected modifier, independent of the default layout.
+    prof["classic_controls"]["keybindings"]["attack"] = "ctrl"
     prof["classic_controls"]["keybindings"][field] = value
     with pytest.raises(ValueError, match="collide|distinct"):
         ClassicActuator(prof, 1, 2, FakeObserver(), execute=False, hotkey_probe=lambda _k: False)
@@ -120,7 +123,7 @@ def test_potion_keybinding_conflicts_rejected(field: str, value: str):
 
 def test_potion_pairwise_hotkey_and_alias_conflicts_and_valid_keys():
     # Pairwise conflict including case and page_up alias.
-    for hp_key, mp_key in (("home", "home"), ("a", "A"), ("page_up", "page up")):
+    for hp_key, mp_key in (("home", "home"), ("b", "B"), ("page_up", "page up"), ("equal", "=")):
         prof = _profile()
         prof["classic_controls"]["keybindings"]["potion_hp"] = hp_key
         prof["classic_controls"]["keybindings"]["potion_mp"] = mp_key
@@ -251,8 +254,8 @@ def test_independent_cooldowns_and_continuous_attack_not_swallowed():
         clk.advance(0.05)
         assert act.step(frame, clk(), "potion_mp", 90.0, 80.0) == ("potion_mp", None)
         assert keys.events == [
-            ("down", "ctrl"),
-            ("up", "ctrl"),
+            ("down", "a"),
+            ("up", "a"),
             ("down", "insert"),
             ("up", "insert"),
             ("down", "page up"),
@@ -432,7 +435,7 @@ def test_new_actions_preserve_ocr_health_staleness_and_input_error_guards():
 
     # Low HP / low MP / NaN HP still halt before any potion key press.
     for action, hp, mp in (
-        ("potion_hp", 20.0, 80.0),
+        ("potion_hp", 10.0, 80.0),
         ("potion_hp", float("nan"), 80.0),
         ("potion_mp", 90.0, 15.0),
         ("face_left", 90.0, None),
@@ -507,7 +510,7 @@ def test_runtime_sec_none_zero_extended_and_invalid():
     try:
         _confirm_ocr(act_zero_hp, clk_zh, frame)
         clk_zh.advance(500.0)
-        assert act_zero_hp.step(frame, clk_zh(), "wait", 20.0, 80.0) == ("stop", "health")
+        assert act_zero_hp.step(frame, clk_zh(), "wait", 10.0, 80.0) == ("stop", "health")
     finally:
         act_zero_hp.close()
 

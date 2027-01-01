@@ -402,6 +402,10 @@ class PatrolJournal:
         if not saw_valid_attack and fallback is not None:
             yield fallback
 
+    def rebind(self, executor):
+        """Called between segments, after all former input writers have joined."""
+        self._executor = executor
+
     def _pin_snapshot(self) -> tuple[Any, Any, Any, set[int]] | None:
         ex = self._executor
         if ex is not None:

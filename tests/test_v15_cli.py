@@ -62,6 +62,10 @@ def test_documented_commands_validate_offline(check):
     ("--job magician", "预测权限 关闭"),
     ("--job magician --character shiftgolf --predict-attacks", "预测权限 开启"),
     ("--job magician --attack-reach 245", "245 px"),
+    ("--job magician --stationary", "预测权限 关闭"),
+    ("--job magician --combat walk", "预测权限 关闭"),
+    ("--job assassin --attack-key jump+a --combat timed", "预测权限 关闭"),
+    ("--job magician --floor-strategy paired", "预测权限 关闭"),
     ("--job assassin --attack-key ctrl --no-predict-attacks", "预测权限 关闭"),
     ("--job assassin --attack-key jump+ctrl", "显式试跑"),
     ("--job assassin --attack-key jump+a --predict-attacks --one-shot", "秒杀模式已开启"),
@@ -72,9 +76,9 @@ def test_offline_summary(check, args, expected):
 
 @pytest.mark.parametrize("args", [
     "--job magician --character assassin_main",
+    "--job magician --stationary --combat timed",
+    "--job assassin --combat walk --predict-attacks",
     "--job magician --attack-key jump+a",
-    "--job magician --stationary",
-    "--job magician --floor-strategy paired",
     "--job assassin --attack-key a",
     "--job assassin --attack-key jump+a --stationary --predict-attacks",
     "--job assassin --attack-key jump+a --one-shot",

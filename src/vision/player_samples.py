@@ -1,4 +1,4 @@
-"""MSCW personal calibration from native preview frames. No input or window capture."""
+"""Local samples from native preview frames. No input or window capture."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -48,7 +48,7 @@ def native_image(frame, profile):
 
 
 def measure(frame, profile) -> Sample:
-    """Require the same unique native glyphs in the HUD and on the playfield."""
+    """MSCW requires the same unique native glyphs in the HUD and on the playfield."""
     vision = profile["vision"]
     cfg = vision["player_identity"]
     cal = cfg.get("local_calibration")
@@ -94,19 +94,54 @@ def measure(frame, profile) -> Sample:
     return Sample(Album(profile["profile_name"], who.job, who.name), who.job_text, label, center, avatar, patches)
 
 
+class _PresetReader:
+    def __init__(self, profile, characters):
+        self.profile = profile
+        self.characters = dict(characters)
+
+    def measure(self, frame):
+        return measure(frame, self.profile)
+
+    def settings(self):
+        cal = self.profile["vision"]["player_identity"]["local_calibration"]
+        base = v09.settings(self.profile)["pose"]
+        back = v10_settings(self.profile)["pose"]
+        limits = dict.fromkeys(POSES, (base["similarity"], base["separation"]))
+        limits["back"] = back["back_similarity"], back["back_separation"]
+        return cal, limits
+
+
+def _pose_match(region, poses, limits):
+    """Use the same minimum score and separation for enrollment and recognition."""
+    scores = {side: float(cv2.matchTemplate(region, shot.patches[side], cv2.TM_CCOEFF_NORMED).max())
+              for side, shot in poses.items()}
+    side = max(scores, key=scores.get)
+    threshold, margin = limits[side]
+    runner = max((score for k, score in scores.items() if k != side), default=-1.)
+    if scores[side] >= threshold and scores[side] - runner >= margin:
+        return side
+    return None
+
+
 class SampleSet:
     """Only native crops enter a revision. Leave the current revision in use until Save."""
 
     def __init__(self, profile, characters):
         self.profile = profile
-        self.characters = dict(characters)
+        self.classic = profile["vision"]["player_identity"].get("reader") == "classic_hud"
+        if self.classic:
+            from src.vision.classic_facing import ClassicSampleReader
+            self.reader = ClassicSampleReader(profile)
+        else:
+            self.reader = _PresetReader(profile, characters)
+        self.characters = self.reader.characters
         self.identity = None
         self.poses = {}
 
     def take(self, frame, side=None):
         if side is not None and side not in POSES:
             raise ValueError("Unknown direction")
-        sample = measure(frame, self.profile)
+        sample = self.reader.measure(frame)
         if sample.album.job not in self.characters:
             raise SampleError("sample_unsupported")
         if self.identity is not None:
@@ -123,14 +158,19 @@ class SampleSet:
     def restore(self, saved: Portrait):
         """Reopen one outfit for review or individual retakes. No writes until save()."""
         album = saved.album
-        if (not saved.complete or album.profile != self.profile["profile_name"]
+        if (album.profile != self.profile["profile_name"]
                 or album.job not in self.characters or (self.identity and album != self.identity.album)):
             raise SampleError("sample_mismatch")
         plate = read_image(saved.path("plate"), cv2.IMREAD_GRAYSCALE)
-        if plate is None or (self.identity and not np.array_equal(self.identity.plate, plate)):
+        if plate is None or not plate.std() or (self.identity and not np.array_equal(self.identity.plate, plate)):
             raise SampleError("sample_mismatch")
         cfg = self.profile["vision"]["player_identity"]
-        cal = cfg["local_calibration"]
+        cal, _ = self.reader.settings()
+        if not saved.complete:
+            if not self.classic or self.poses:
+                raise SampleError("sample_mismatch")
+            self.identity = Sample(album, cfg["job_labels"][album.job], plate, None, plate, {})
+            return
         l, t, r, b = cal["preview_box"]
         poses = {}
         for side in POSES:
@@ -147,22 +187,15 @@ class SampleSet:
 
     def _validate(self, poses):
         # Evaluate the actual search area and runner-up thresholds of the patrol.
-        base = v09.settings(self.profile)["pose"]
-        back = v10_settings(self.profile)["pose"]
-        cal = self.profile["vision"]["player_identity"]["local_calibration"]
+        cal, limits = self.reader.settings()
         l, t, _, _ = cal["preview_box"]
         for side, sample in poses.items():
             region = _box(cv2.cvtColor(sample.avatar, cv2.COLOR_BGR2GRAY), (-l, -t), cal["search_box"])
             patch = sample.patches[side]
             if not patch.std() or not (region.shape[0] >= patch.shape[0] and region.shape[1] >= patch.shape[1]):
                 raise SampleError("sample_edge")
-            scores = {k: float(cv2.matchTemplate(region, v.patches[k], cv2.TM_CCOEFF_NORMED).max())
-                      for k, v in poses.items()}
-            margin = back["back_separation"] if side == "back" else base["separation"]
-            runner = max((s for k, s in scores.items() if k != side), default=-1.)
-            threshold = back["back_similarity"] if side == "back" else base["similarity"]
-            if scores[side] < threshold or scores[side] - runner < margin:
-                raise SampleError("sample_similar")
+            if _pose_match(region, poses, limits) != side:
+                raise SampleError("sample_cn_similar" if self.classic else "sample_similar")
 
     def save(self):
         if not self.identity:

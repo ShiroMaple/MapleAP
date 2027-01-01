@@ -39,12 +39,14 @@ def _find_sub_min_css_fonts(qss: str, min_px: int) -> list[str]:
 @pytest.fixture
 def isolated_gui_env(tmp_path, monkeypatch):
     user_cfg = tmp_path / "config_user.yaml"
-    prev_profile = config.get("active_profile")
     prev_lang = i18n.current_language
     prev_running = context.is_running
     prev_paused = context.is_paused
     prev_capturing = context.is_capturing
     monkeypatch.setattr(config, "user_path", str(user_cfg))
+    # Restore the original in-memory settings on teardown. Reloading from
+    # user_cfg here would leak the test's saved patrol mode into later tests.
+    monkeypatch.setattr(config, "_config", {})
     config.reload()
     i18n.set_language("zh_CN")
     config.switch_profile("mscw_classic", persist=False)
@@ -56,9 +58,6 @@ def isolated_gui_env(tmp_path, monkeypatch):
     context.is_paused = prev_paused
     context.is_capturing = prev_capturing
     i18n.set_language(prev_lang)
-    config.reload()
-    if prev_profile:
-        config.switch_profile(prev_profile, persist=False)
 
 
 def _find_patrol_combo(window: MainWindow):
@@ -476,9 +475,12 @@ def test_single_platform_include_candidates_gate_binding_and_persistence(qapp, i
         assert cb.isVisible() is False
         assert cb.isEnabled() is False
         assert cb.isChecked() is False
+        # The CN profile has its own candidate setting. This hidden legacy
+        # control must not overwrite that value or create an override.
+        before = config.get("navigation.single_platform.include_candidates", False)
         cb.setChecked(True)
         qapp.processEvents()
-        assert config.get("navigation.single_platform.include_candidates", False) is False
+        assert config.get("navigation.single_platform.include_candidates", False) is before
         assert cb.isChecked() is False
         saved = yaml.safe_load(isolated_gui_env.read_text(encoding="utf-8"))
         assert "classic_cn" not in saved.get("profile_overrides", {})

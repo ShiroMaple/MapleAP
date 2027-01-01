@@ -29,9 +29,15 @@ class CrowdExecutor(LabelExecutor):
     candidate = None
     prepared_for = None
 
+    def _preempted_by_supply(self, at):
+        # Called under the same lock as yield_to_supply. A later map review
+        # can replace the notice, even after key-up when cancel is not set.
+        return at < getattr(self, "_supply_barrier", at)
+
     def apply(self, row, at, hp):
         side, ref = row.get("side"), row.get("platform")
         prev, self.candidate = self.candidate, None
+        prepare = False
         now = self.clock()
         if (self.latest is row and ref and row.get("eligible") and side in ("left", "right")
                 and row["action"] in ("wait", "attack") and not row.get("travel")
@@ -59,21 +65,28 @@ class CrowdExecutor(LabelExecutor):
                 self.previous = None
                 if hp is None or not self.hp_min < hp <= 100:
                     return self.halt("health")
-                result = self.tap(side, self.turn, at)
-                if result == side:
-                    self.turn_done = self.clock()
-                    self.pending = side, at
-                    self.prepared_for = side
-                    if self.last_cast is not None:
-                        row["turn_lead_ms"] = round((self.ready-self.last_press)*1000)
-                return result
-        result = super().apply(row, at, hp)
+                prepare = True
+        if prepare:
+            result = self.tap(side, self.turn, at)
+            if result == side:
+                self.turn_done = self.clock()
+                if self.last_cast is not None:
+                    row["turn_lead_ms"] = round((self.ready-self.last_press)*1000)
+        else:
+            result = super().apply(row, at, hp)
         # Don't add repeated direction taps if a prepared turn failed. The
         # ordinary attack path can still retry on its next confirmed intent.
-        if result == "attack" or row.get("travel") or row["action"] in ("left", "right"):
-            self.prepared_for = None
-        elif result in ("left", "right"):
-            self.prepared_for = result
+        with self.lock:
+            if self._preempted_by_supply(at):
+                self.pending = self.candidate = self.previous = self.prepared_for = None
+            elif prepare:
+                if result == side:
+                    self.pending = side, at
+                    self.prepared_for = side
+            elif result == "attack" or row.get("travel") or row["action"] in ("left", "right"):
+                self.prepared_for = None
+            elif result in ("left", "right"):
+                self.prepared_for = result
         return result
 
 

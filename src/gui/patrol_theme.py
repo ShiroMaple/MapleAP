@@ -194,6 +194,26 @@ def symbol(name: str, color: str) -> QtGui.QIcon:
     return QtGui.QIcon(pixmap)
 
 
+def window_close_button(window: W.QWidget) -> W.QPushButton:
+    """Keep the tool closable even when macOS presents it without a title bar."""
+    from src.core.i18n import tr
+
+    button = W.QPushButton(tr("patrol_ui.close_window"), window)
+    button.setAutoDefault(False)
+    button.setCursor(Qt.CursorShape.PointingHandCursor)
+    button.clicked.connect(window.close)
+    keys = QtGui.QKeySequence.keyBindings(QtGui.QKeySequence.StandardKey.Close)
+    escape = QtGui.QKeySequence(Qt.Key.Key_Escape)
+    # Dialogs already reject on Escape. The template manager is a QMainWindow.
+    shortcut = QtGui.QShortcut(window)
+    shortcut.setKeys(keys if isinstance(window, W.QDialog) else [escape, *keys])
+    shortcut.setAutoRepeat(False)
+    shortcut.activated.connect(window.close)
+    fmt = QtGui.QKeySequence.SequenceFormat.NativeText
+    button.setToolTip("  /  ".join(key.toString(fmt) for key in [escape, *keys]))
+    return button
+
+
 def tone(widget: W.QWidget, role: str) -> None:
     """Change the semantic role only on transitions, not on every incoming frame."""
     if widget.property("tone") != role:
@@ -204,7 +224,7 @@ def tone(widget: W.QWidget, role: str) -> None:
 
 
 def authority_style(t: Theme) -> str:
-    """The permission switch is reparented from the settings panel into the dashboard."""
+    """Keep the permission switch distinct from the mode switch in the footer."""
     return f"""
         QFrame#runModeBox {{ background: {t.low}; border: 1px solid {t.line}; border-radius: 7px; }}
         QFrame#runModeBox[executeArmed=true] {{ border-color: {t.warn}; }}
@@ -294,10 +314,13 @@ def console_style(t: Theme) -> str:
     QCheckBox::indicator:hover {{ border-color: {t.accent}; }}
     QCheckBox::indicator:disabled {{ border-color: {t.line}; background: {t.low}; }}
     QCheckBox::indicator:checked:disabled {{ background: {t.disabled}; }}
-    QFrame#patrolStatusCard, QFrame#PatrolPanel, QFrame#cnPatrol, QFrame#patrolReadings {{
+    QFrame#patrolStatusCard, QFrame#PatrolPanel, QFrame#patrolReadings {{
         background: {t.panel}; border: {edge}px solid {border}; border-radius: {radius}px;
     }}
     QFrame#patrolReadings[tone=side] {{ background: transparent; border: none; }}
+    QFrame#patrolReadings QLabel#patrolThreshold {{ color: {t.muted}; font-size: 12px; }}
+    QFrame#patrolReadings QAbstractSpinBox {{ padding: 1px 3px; min-height: 22px; }}
+    QFrame#patrolReadings QPushButton[patrolKey=true] {{ padding: 1px 5px; min-height: 22px; }}
     QFrame#patrolFacts {{ background: {t.low}; border-radius: {control}px; }}
     QLabel#patrolFactIcon {{ background: {t.tint}; border-radius: {control}px; }}
     QTabWidget::pane {{ background: {t.panel}; border: 1px solid {t.line}; border-radius: {control}px;
@@ -342,7 +365,7 @@ def console_style(t: Theme) -> str:
         padding: 2px 6px; border-radius: 4px; background: {t.tint}; color: {t.good}; }}
     QLabel[role=badge_warn] {{ color: {t.warn}; background: {t.warn_bg}; }}
     QLabel[role=badge_err] {{ color: {t.danger}; background: {t.danger_bg}; }}
-    QFrame#PatrolPanel QPushButton, QFrame#cnPatrol QPushButton {{
+    QFrame#PatrolPanel QPushButton {{
         padding: 2px 7px; font-size: 12px; min-height: 20px;
     }}
     QFrame#PatrolPanel QPushButton#resetKey {{ padding: 0; color: {t.accent}; }}
@@ -373,7 +396,6 @@ def console_style(t: Theme) -> str:
         padding: 4px 16px; font-size: 13px; font-weight: bold; }}
     QPushButton#takeover:hover {{ background: {t.danger}; color: {t.panel}; }}
     QPushButton#takeover:disabled {{ border-color: {t.line}; color: {t.muted}; background: {t.danger_bg}; }}
-    QLabel#commandContext {{ font-size: 13px; color: {t.muted}; }}
     QScrollBar:vertical {{ background: {t.low}; width: 11px; margin: 0; border-radius: 5px; }}
     QScrollBar::handle:vertical {{ background: {t.rim}; min-height: 20px; border-radius: 4px; }}
     QScrollBar::handle:vertical:hover {{ background: {t.muted}; }}

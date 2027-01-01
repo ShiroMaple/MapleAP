@@ -50,6 +50,46 @@ def test_explicit_camera_shift_requires_consistent_marker_and_floor(anchor):
     assert anchor.check(frame, pos, origin, "uncertain", (0, 0))[2] is None
 
 
+def test_measured_ramp_requires_same_map_ground_consensus_and_unbroken_support(anchor):
+    from types import SimpleNamespace
+
+    frame = np.zeros((796, 1366, 3), np.uint8)
+    origin, pos = (440, 584), (600, 570)
+    anchor.sample = SimpleNamespace(xy=(110, 106))
+    anchor.reader = Mock()
+    anchor.reader.read.return_value = SimpleNamespace(xy=(110, 107))
+    terrain = anchor.terrain = Mock()
+    terrain.cfg = {}
+    terrain.align.return_value = dict(corrected_x=120, reason="ok", raw_xy=[110, 107])
+    # Two supported elevations are insufficient until the profile has verified
+    # this ramp, the ground has voted and the two floors overlap along the route.
+    def ground(*_):
+        anchor.ground_trace = {"ground": True, "delta": [0, 0]}
+        return 0, 0
+    anchor._ground_shift = ground
+    anchor.support.span = Mock(return_value=(400, 680))
+    def check():
+        return anchor.check(frame, pos, origin, "stable", (0, 0), camera_frames=Mock())
+    assert check()[0] == "layer_changed"
+    terrain.cfg = {"stationary_ramp": {"rise_px": 14, "minimap_y": [106, 108]}}
+    assert check() == ("ok", 160, (400, 680))
+    assert anchor.ground_trace["ramp_dy"] == -14
+    anchor.support.span.side_effect = [(540, 680), (390, 500)]
+    assert check()[0] == "layer_changed"
+    anchor.support.span.side_effect = [(430, 680), (400, 570), None]
+    assert check()[0] == "layer_changed"
+    anchor.support.span.side_effect = None
+    anchor._ground_shift = Mock(return_value=None)
+    assert check()[0] == "layer_changed"
+    anchor._ground_shift = ground
+    anchor.sample.xy = (110, 124)
+    anchor.reader.read.return_value.xy = (110, 124)
+    terrain.align.return_value["raw_xy"] = [110, 124]
+    assert check()[0] == "layer_changed"
+    anchor.reader.read.return_value.xy = (110, 99)
+    assert check()[0] == "layer_changed"
+
+
 def test_left_clipped_marker_and_pillar_replay(anchor):
     folder = ROOT / "tests/fixtures/recordings_assassin/stationary_record_20261224_010605"
     if not all((folder / name).is_file() for name in ("trial.json", "2.jpg", "1520.jpg", "3832.jpg")):

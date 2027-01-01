@@ -3,6 +3,7 @@ from pathlib import Path
 from time import monotonic
 from threading import Condition
 
+from src.core import frame_work
 from src.core.paths import asset_path
 import cv2
 import yaml
@@ -32,6 +33,7 @@ def settings(profile):
         if avatar.get("sample_revision"):
             cfg["sample_revision"] = avatar["sample_revision"]
         cfg["pose"]["region"] = avatar["pose_region"]
+        cfg["pose"]["available"] = avatar.get("poses_ready", True)
         cfg["pose"]["front_fraction"] = avatar.get("pose_front_fraction")
         cfg["pose"]["face_crop"] = avatar.get("face_crop")
     return cfg
@@ -99,10 +101,11 @@ def masked_pose(crop, sample, side, fraction):
 class Pose:
     def __init__(self, cfg):
         self.cfg = cfg["pose"]
-        self.samples = {side: template(cfg, name) for side, name in self.cfg["templates"].items()}
+        self.samples = ({side: template(cfg, name) for side, name in self.cfg["templates"].items()}
+                        if self.cfg.get("available", True) else {})
 
     def read(self, frame, position):
-        if not position:
+        if not position or not self.samples:
             return None
         x, y = position
         l, t, r, b = self.cfg["region"]
@@ -243,12 +246,13 @@ class Pipeline(Realtime):
         row = super().step(frame, captured, clock)
         if self.stop_reason:
             return row
-        row["facing"] = self.pose.read(frame, row["position"])
+        row["facing"] = frame_work.timed("facing_ms", self.pose.read, frame, row["position"])
         if not self.warning.waiting:
             if self.route:
-                self.route.step(self, row, frame, captured)
-            if not row.get("travel") and (not self.route or self.route.phase == "combat"):
-                self.search.step(row, captured, self.scene.offset, lambda ref: self.targets(frame, ref))
+                frame_work.timed("route_ms", self.route.step, self, row, frame, captured)
+            if not row.get("supply") and not row.get("travel") and (not self.route or self.route.phase == "combat"):
+                frame_work.timed("search_ms", self.search.step, row, captured, self.scene.offset,
+                                 lambda ref: self.targets(frame, ref))
         if row["facing"] == "back" and not row.get("travel") and not self.stop_reason:
             row.update(command("pause", "hanging"))
         extra = (clock()-captured)*1000-row["age_ms"]
@@ -284,12 +288,41 @@ class Executor(SceneExecution):
         self.rope = cfg["rope"]
         self.travel = {}
         self.release_at = float("-inf")
+        self.pose_missing = cfg.get("pose", {}).get("available") is False
+        self._turn_receipt = None
+
+    def _direct_without_pose(self, row):
+        """Only a fresh, visible target may follow a physical direction tap."""
+        if (not self.pose_missing or row.get("facing") is not None or row.get("travel")
+                or row.get("phase") != "combat" or row.get("supply") or row.get("camera_rebuilding")
+                or row.get("head_only") or not row.get("position") or row.get("eligible") is not True
+                or row.get("side") not in ("left", "right") or row.get("target_dx") is None
+                or row.get("action") not in ("attack", "wait") or row.get("prediction")
+                or (row.get("inference") or {}).get("evidence") not in (None, "direct")):
+            return False
+        if row.get("stationary_mode"):
+            return row.get("reason") == "stationary_ground" and bool(row.get("target_box"))
+        ref = row.get("platform")
+        return bool(ref and row.get("reason") in ("direct", "cooldown")
+                    and (ref["x"] - ref["left"] if row["side"] == "left"
+                         else ref["right"] - ref["x"]) > self.cfg.margin)
+
+    def _can_follow_turn(self, row, at):
+        return bool(self._turn_receipt and self._turn_receipt[0] == row.get("side")
+                    and 0 < at - self._turn_receipt[1] <= self.cfg.grace
+                    and self._direct_without_pose(row))
 
     def timed_combo(self, row):
         return None
 
+    def attack_form(self, row, at):
+        return "jump" if self.jump_combo and not row.get("stationary") else "ground"
+
     def publish(self, row, channel):
         with self.lock:
+            if self._turn_receipt and (
+                    not self._direct_without_pose(row) or row["side"] != self._turn_receipt[0]):
+                self._turn_receipt = None
             if self.timing_jump:
                 reason = _combo_interrupt(row)
                 if reason:
@@ -338,6 +371,9 @@ class Executor(SceneExecution):
                 if self.latest is not None and self.latest is not row:
                     self.pending = None
                     return "superseded"
+                # Resolve the form after all repeat/marked takeoff decisions.
+                # Check freshness below, including time spent making the choice.
+                form = self.attack_form(row, at) if action == "attack" else None
                 now = self.clock()
                 if now < at:
                     return self.halt("clock")
@@ -349,8 +385,15 @@ class Executor(SceneExecution):
                     self.pending = None
                     return "phase_end"
                 if action == "attack" and row.get("facing") != row["side"]:
-                    self.ready = now
-                    return "face_unconfirmed"
+                    if not self._can_follow_turn(row, at):
+                        self.ready = now
+                        return "face_unconfirmed"
+                    row.update(facing_source="turn_receipt", stationary=True)
+                    form = "ground"
+                self._turn_receipt = None
+                if form == "skip":
+                    self.last_press = self.pending = None
+                    return "predicted_melee"
                 # Safety checks and arbitration may have consumed the remaining
                 # execution budget since the travel command was admitted.
                 if row.get("travel") and row.get("ledge_need_ms") is not None:
@@ -363,7 +406,7 @@ class Executor(SceneExecution):
                 self.expired = 0
                 self.cancel.clear()
                 self.active = action
-                combo = self.jump_combo if action == "attack" and not row.get("stationary") else None
+                combo = self.jump_combo if form == "jump" else None
                 timed = self.timed_combo(row) if combo else None
                 if combo:
                     # The attack was authorized at takeoff. Losing support or
@@ -380,6 +423,8 @@ class Executor(SceneExecution):
                     for key in sequence:
                         keys.append(key)
                         self.keys.key_down(key)
+                    if action == "attack" and "throw_choice" in row:
+                        row["attack_press_time"] = now
             if combo:
                 row["jump_delay_ms"] = sample_jump_delay_ms(timed or combo)
                 if timed:
@@ -460,6 +505,10 @@ class Executor(SceneExecution):
                 released = bool(seq.release()) if seq is not None else False
                 for key in reversed(keys):
                     self.keys.key_up(key)
+                if (keys and action in ("left", "right") and action == row.get("side")
+                        and duration == self.turn and self._direct_without_pose(row)
+                        and not self.reason and not self.cancel.is_set()):
+                    self._turn_receipt = (action, self.clock())
                 if (released or keys) and row.get("travel"):
                     self.release_at = self.clock()
                 self.active = None

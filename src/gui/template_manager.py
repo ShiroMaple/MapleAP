@@ -1,4 +1,4 @@
-"""Profile-scoped monster and item templates from saved screenshots and recordings."""
+"""Profile-scoped monster, item and pet templates from saved media."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -6,13 +6,16 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from src.gui.patrol_theme import MOON, Theme, tone
+from src.gui.patrol_theme import MOON, Theme, tone, window_close_button
 from src.gui.qt_compat import Qt, QtCore as C, QtGui as G, QtWidgets as W
 from src.gui.template_canvas import FrameCanvas, SpritePreview, pixmap
 from src.gui.template_labels import text
-from src.gui.template_pixels import bgra, best_match, cutout, encode_pose, read_pose, similarity, thumbnail
+from src.gui.template_pixels import (
+    bgra, best_match, cutout, encode_hunger, encode_pose, hunger_crop, match_hunger, read_pose,
+    similarity, thumbnail,
+)
 from src.gui.template_sources import FILE_FILTER, MediaSource, discover_sources
-from src.gui.theme import make_ui_font
+from src.gui.theme import _ensure_offscreen_fonts, make_ui_font
 
 _STATES = ("candidate", "verified", "disabled", "excluded")
 _PROFILES = ("mscw", "classic_cn")
@@ -60,8 +63,10 @@ def _flexible(widget):
 class TemplateManagerWindow(W.QMainWindow):
     def __init__(self, profile: str, parent=None, *, library=None, source_roots=None):
         super().__init__(parent, Qt.WindowType.Window)
+        _ensure_offscreen_fonts(W.QApplication.instance())
         if profile not in _PROFILES:
             raise ValueError(f"Unknown template profile: {profile}")
+        self._use_packaged_pets = library is None
         if library is None:
             from src.core.template_library import TemplateLibrary
             library = TemplateLibrary()
@@ -96,6 +101,19 @@ class TemplateManagerWindow(W.QMainWindow):
         index = self.assets.currentRow()
         return self.visible_entries[index] if 0 <= index < len(self.visible_entries) else None
 
+    def select_category(self, kind, *, profile=None):
+        """Open a category for this client without changing the host's game profile."""
+        target = self.versions.findData(self.profile if profile is None else profile)
+        category = self.categories.findData(kind)
+        if min(target, category) < 0:
+            raise ValueError("Unknown template category or profile")
+        if (target, category) == (self.versions.currentIndex(), self.categories.currentIndex()):
+            return
+        with C.QSignalBlocker(self.versions), C.QSignalBlocker(self.categories):
+            self.versions.setCurrentIndex(target)
+            self.categories.setCurrentIndex(category)
+        self._switch()
+
     def _build(self, profile):
         root = W.QWidget()
         self.setCentralWidget(root)
@@ -106,8 +124,12 @@ class TemplateManagerWindow(W.QMainWindow):
         heading.setFont(make_ui_font(pixel_size=20, bold=True))
         self.versions = _combo(_PROFILES)
         self.versions.setCurrentIndex(self.versions.findData(profile))
-        self.categories = _combo(("monster", "item"))
-        _row(layout, heading, self.versions, self.categories, None, _caption(text("separate")))
+        self.categories = _combo(("monster", "item", "pet_hungry"))
+        hint = _flexible(_caption(text("separate")))
+        hint.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        hint.setToolTip(hint.text())
+        self.close_button = window_close_button(self)
+        _row(layout, heading, self.versions, self.categories, (hint, 1), self.close_button)
         body = W.QHBoxLayout()
         layout.addLayout(body, 1)
         side = W.QFrame()
@@ -175,6 +197,9 @@ class TemplateManagerWindow(W.QMainWindow):
         self.evidence = W.QLineEdit()
         self.evidence.setPlaceholderText(text("evidence"))
         side.addWidget(self.evidence)
+        self.pet_use = _button("pet_use", self._toggle_hunger)
+        self.pet_use.hide()
+        side.addWidget(self.pet_use)
         self.search.textChanged.connect(self._filter)
         self.state_filter.currentIndexChanged.connect(self._filter)
         self.assets.currentRowChanged.connect(self._select_entry)
@@ -192,7 +217,8 @@ class TemplateManagerWindow(W.QMainWindow):
         work.addWidget(self.canvas, 1)
         self.frame_label = _flexible(_caption())
         self.select_all = _button("full", self._full_crop)
-        _row(work, (self.frame_label, 1), _caption(text("help")),
+        self.crop_tip = _caption(text("help"))
+        _row(work, (self.frame_label, 1), self.crop_tip,
              _button("fit", self.canvas.fit), self.select_all)
         self.position = W.QSpinBox()
         self.position.setKeyboardTracking(False)
@@ -215,7 +241,8 @@ class TemplateManagerWindow(W.QMainWindow):
         self.draft = SpritePreview(text("empty_crop"), editable=True)
         self.draft.setMinimumWidth(142)
         preview.addWidget(self.draft, 1)
-        preview.addWidget(_caption(text("edit")), alignment=Qt.AlignmentFlag.AlignCenter)
+        self.edit_tip = _caption(text("edit"))
+        preview.addWidget(self.edit_tip, alignment=Qt.AlignmentFlag.AlignCenter)
         controls = W.QVBoxLayout()
         row.addLayout(controls, 3)
         self.draft_label = _flexible(_caption())
@@ -234,6 +261,10 @@ class TemplateManagerWindow(W.QMainWindow):
         self.brush.setPrefix(text("brush") + " ")
         self.undo = _button("undo", self.draft.undo)
         _row(controls, (self.method, 1), self.tolerance, self.brush, self.undo)
+        self.pet_tip = _flexible(_caption(text("pet_review")))
+        self.pet_tip.setToolTip(text("pet_review"))
+        self.pet_tip.hide()
+        controls.addWidget(self.pet_tip)
         self.name = W.QLineEdit()
         self.name.setPlaceholderText(text("name"))
         self.asset_id = W.QLineEdit()
@@ -262,6 +293,17 @@ class TemplateManagerWindow(W.QMainWindow):
         tone(self.notice, "warn" if error else "good")
 
     def _switch(self):
+        pet = self.kind == "pet_hungry"
+        self.pet_use.setVisible(pet)
+        self.pet_tip.setVisible(pet)
+        for control in (self.method, self.tolerance, self.brush, self.undo):
+            control.setVisible(not pet)
+        self.edit_tip.setText(text("pet_raw" if pet else "edit"))
+        self.crop_tip.setText(text("pet_help" if pet else "help"))
+        self.draft.setCursor(Qt.CursorShape.ArrowCursor if pet else Qt.CursorShape.CrossCursor)
+        with C.QSignalBlocker(self.search), C.QSignalBlocker(self.state_filter):
+            self.search.clear()
+            self.state_filter.setCurrentIndex(0)
         self.crop = None
         self.canvas.box.setRect(C.QRectF())
         self.canvas.hit.setRect(C.QRectF())
@@ -269,6 +311,13 @@ class TemplateManagerWindow(W.QMainWindow):
         self.name.clear()
         self.asset_id.clear()
         self._message()
+        if pet and self._use_packaged_pets:
+            try:
+                self.library.import_pet_candidates(self.profile)
+            except _ERRORS as exc:
+                self.reload_library()
+                self._message(str(exc), error=True)
+                return
         self.reload_library()
 
     def _read_entries(self):
@@ -311,7 +360,12 @@ class TemplateManagerWindow(W.QMainWindow):
         with C.QSignalBlocker(self.assets):
             self.assets.clear()
             for i, e in enumerate(self.visible_entries):
-                item = W.QListWidgetItem(f"{e['name']}  ·  {len(e['poses'])}\n{e['id']}   {text(e['status'])}")
+                label = text(e["status"])
+                if e.get("active_sha256"):
+                    label += "  ·  " + text("pet_active")
+                    if select_id is None:
+                        selected = i
+                item = W.QListWidgetItem(f"{e['name']}  ·  {len(e['poses'])}\n{e['id']}   {label}")
                 item.setToolTip(item.text())
                 if e["poses"]:
                     try:
@@ -326,7 +380,7 @@ class TemplateManagerWindow(W.QMainWindow):
 
     def _select_entry(self):
         self.append.setChecked(False)
-        self.append.setEnabled(self.entry is not None)
+        self.append.setEnabled(bool(self.entry and not self.entry.get("error")))
         self.evidence.clear()
         evidence = self.entry.get("evidence") if self.entry else ""
         self.evidence.setToolTip(evidence or text("evidence"))
@@ -335,10 +389,15 @@ class TemplateManagerWindow(W.QMainWindow):
             self.poses.clear()
             if self.entry:
                 for pose in self.entry["poses"]:
-                    self.poses.addItem(pose["name"], pose)
+                    active = self.entry.get("active_sha256") == pose["sha256"]
+                    self.poses.addItem((text("pet_active") + " · " if active else "") + pose["name"], pose)
+                    if active:
+                        self.poses.setCurrentIndex(self.poses.count() - 1)
                 self.state.setCurrentIndex(self.state.findData(self.entry["status"]))
         self._state_controls()
         self._preview_pose()
+        if self.entry and self.entry.get("error"):
+            self._message(self.entry["error"], True)
 
     def _read_pose(self, pose):
         key = pose.get("background_bgr") if self.kind == "monster" else None
@@ -360,8 +419,8 @@ class TemplateManagerWindow(W.QMainWindow):
         self._controls()
 
     def _state_controls(self):
-        self.state.setEnabled(bool(self.entry))
-        changed = bool(self.entry and self.entry["status"] != self.state.currentData())
+        self.state.setEnabled(bool(self.entry and not self.entry.get("error")))
+        changed = bool(self.state.isEnabled() and self.entry["status"] != self.state.currentData())
         self.apply_state.setEnabled(changed)
         needs_evidence = changed and self.state.currentData() == "verified"
         self.evidence.setEnabled(needs_evidence)
@@ -387,6 +446,23 @@ class TemplateManagerWindow(W.QMainWindow):
             return
         self._message(f"{text('updated')} · {asset_id} · {text(status)}")
         self.reload_library(asset_id)
+
+    def _toggle_hunger(self):
+        pose = self.poses.currentData()
+        if self.kind != "pet_hungry" or not self.entry or not self.pet_use.isEnabled():
+            return
+        asset_id = self.entry["id"]
+        digest = pose["sha256"] if pose else None
+        if not self._can_write(asset_id):
+            return
+        selected = None if self.entry.get("active_sha256") == digest else digest
+        try:
+            self.library.set_active_pet_hunger(self.profile, asset_id, selected)
+        except _ERRORS as exc:
+            self._message(str(exc), True)
+            return
+        self.reload_library(asset_id)
+        self._message(text("pet_changed"))
 
     def _open_file(self):
         path, _ = W.QFileDialog.getOpenFileName(self, text("file"), "", FILE_FILTER)
@@ -476,7 +552,10 @@ class TemplateManagerWindow(W.QMainWindow):
         self.draft.reset(None)
         if self.crop is not None:
             try:
-                self.draft.reset(cutout(self.crop, mode, self.tolerance.value()), self.crop[..., 3])
+                if self.kind == "pet_hungry":
+                    self.draft.reset(self.crop.copy())
+                else:
+                    self.draft.reset(cutout(self.crop, mode, self.tolerance.value()), self.crop[..., 3])
             except _ERRORS as exc:
                 self._message(str(exc), True)
         self._edited()
@@ -484,6 +563,7 @@ class TemplateManagerWindow(W.QMainWindow):
     def _edited(self):
         self.canvas.hit.setRect(C.QRectF())
         self.undo.setEnabled(bool(self.draft.history))
+        self._valid_hunger = False
         self.draft_label.clear()
         self.draft_label.setToolTip("")
         self.info.clear()
@@ -491,7 +571,15 @@ class TemplateManagerWindow(W.QMainWindow):
             h, w = self.draft.sprite.shape[:2]
             self.draft_label.setText(f"{w} × {h}  ·  {self.provenance.split(' [')[0]}")
             self.draft_label.setToolTip(self.provenance)
-            if not np.any(self.draft.sprite[..., 3]):
+            if self.kind == "pet_hungry":
+                try:
+                    hunger_crop(self.draft.sprite)
+                except _ERRORS:
+                    self._message(text("pet_invalid"), True)
+                else:
+                    self._valid_hunger = True
+                    self._message()
+            elif not np.any(self.draft.sprite[..., 3]):
                 self._message(text("empty"), True)
             else:
                 self._message()
@@ -502,12 +590,13 @@ class TemplateManagerWindow(W.QMainWindow):
             return
         self.canvas.hit.setRect(C.QRectF())
         try:
-            score, rect = best_match(self.frame, preview.sprite)
+            pet = self.kind == "pet_hungry"
+            score, rect = (match_hunger if pet else best_match)(self.frame, preview.sprite)
         except _ERRORS as exc:
             self._message(str(exc), True)
             return
         self.canvas.hit.setRect(*rect)
-        self._message(f"{text('match')} ({rect[0]}, {rect[1]})   {score:.1%}   ·   {text('score')}")
+        self._message(f"{text('match')} ({rect[0]}, {rect[1]})   {score:.1%}   ·   {text('pet_score' if pet else 'score')}")
 
     def _find_similar(self):
         query = thumbnail(self.draft.sprite)
@@ -546,6 +635,15 @@ class TemplateManagerWindow(W.QMainWindow):
     def _controls(self):
         has_pose = self.pose_preview.sprite is not None
         has_cut = self.draft.sprite is not None and bool(np.any(self.draft.sprite[..., 3]))
+        if self.kind == "pet_hungry":
+            has_cut = self._valid_hunger
+            pose = self.poses.currentData()
+            active = bool(self.entry and self.entry.get("active_sha256") and
+                          (not pose or self.entry["active_sha256"] == pose["sha256"]))
+            verified = bool(has_pose and self.entry and self.entry["status"] == "verified")
+            self.pet_use.setText(text("pet_clear" if active else "pet_use"))
+            self.pet_use.setToolTip(text("pet_changed" if verified else "pet_review"))
+            self.pet_use.setEnabled((verified or active) and not self.library_error)
         self.pose_match.setEnabled(has_pose and self.frame is not None)
         self.draft_match.setEnabled(has_cut and self.frame is not None)
         self.find.setEnabled(has_cut and bool(self.visible_entries))
@@ -567,7 +665,7 @@ class TemplateManagerWindow(W.QMainWindow):
             return
         old_count = len(existing["poses"]) if existing else 0
         try:
-            png = encode_pose(self.draft.sprite)
+            png = (encode_hunger if self.kind == "pet_hungry" else encode_pose)(self.draft.sprite)
             saved = self.library.add_pose(self.profile, self.kind, asset_id, name, png,
                                           source=self.provenance, status="candidate")
         except _ERRORS as exc:

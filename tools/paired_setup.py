@@ -38,13 +38,20 @@ def floor_at(floors, xy):
 
 
 class PairedSetup:
-    def __init__(self, profile, character, options, plate):
-        self.reader = MinimapReader(profile)
+    def __init__(self, profile, character, options, plate, *, reader=None):
+        self.reader = MinimapReader(profile) if reader is None else reader
+        self.profile, self.character = profile, character
+        self.marks = None
         self.directory = _storage_dir(profile, character) / "paired"
         self.options, self.plate = options, plate
         self.edited = False
 
     def load(self):
+        if self.marks:
+            data = self.marks.load()
+            if data is not None:
+                parse_pair(data, self.sample, self.options)
+            return data
         h, w = self.sample.crop.shape[:2]
         paths = self.directory.glob(f"map_{w}x{h}_*.json")
         for path in sorted(paths, key=lambda p: p.stat().st_mtime_ns, reverse=True):
@@ -71,13 +78,24 @@ class PairedSetup:
         floors = parse_pair(data, self.sample, self.options)
         if not self.start_at(floors, data["rope_x"], self.sample.xy):
             raise ValueError("角色须在其中一层或连接绳上，请核对高度与范围")
+        from tools.route_channel import current_channel
+        channel = current_channel()
+        if self.marks:
+            self.marks.save(data, channel.check_active)
+            return
         h, w = self.sample.crop.shape[:2]
         sig = self.sample.signature
         target = self.directory / _record_filename(w, h, sig, 0)
         self.directory.mkdir(parents=True, exist_ok=True)
         with NamedTemporaryFile("w", dir=self.directory, delete=False) as tmp:
             json.dump(dict(pair=data, signature=_encode_signature(sig), shape=list(sig.shape)), tmp)
-        os.replace(tmp.name, target)
+        try:
+            if channel:
+                channel.check_active()
+            os.replace(tmp.name, target)
+        finally:
+            from pathlib import Path
+            Path(tmp.name).unlink(missing_ok=True)
 
     def select(self, image, *, redraw=False, check_only=False, cancelled=None, on_edit=None):
         if cancelled is not None:
@@ -90,6 +108,18 @@ class PairedSetup:
         self.sample = self.reader.read(image)
         if self.sample is None:
             raise ValueError("请展开小地图并确保黄点可见")
+        from tools.native_routes import lookup
+        from tools.route_channel import current_channel
+        self.marks = lookup(self.profile, self.character, self.reader, self.sample, self.options, "paired")
+        if self.marks:
+            self.reader = self.marks.map
+            self.sample = self.reader.sample
+        elif current_channel() is not None:
+            from src.core.config import config
+            from src.decision.minimap_scroll import TerrainReference
+            scroll = config.profile_data(self.profile)["vision"]["minimap"].get("horizontal_scroll")
+            if TerrainReference.capture(self.sample, scroll) is not None:
+                raise ValueError("这张地图会滚动，请先开启自动采集并获取画面，建图后再标注双层路线。")
         data = self.load()
         if redraw or data is None:
             if check_only:
@@ -97,7 +127,11 @@ class PairedSetup:
             from tools.paired_editor import edit_pair
             if on_edit is not None:
                 on_edit()
-            if cancelled is None:
+            if current_channel() is not None:
+                from tools.native_routes import edit_paired
+                data = edit_paired(image, self.sample, self.plate, self.options, data, self.save,
+                                   self.marks, cancelled)
+            elif cancelled is None:
                 data = edit_pair(image, self.sample, self.plate, self.options, data, self.save)
             else:
                 data = edit_pair(image, self.sample, self.plate, self.options, data, self.save,
@@ -109,10 +143,15 @@ class PairedSetup:
         if not self.start:
             raise ValueError("请站在标注的平台上，或使用 --edit-bounds 重新划定双层路线")
         print(f"双层巡航 起点 {self.start} 绳索 X={self.rope:g} 上下层 Y={self.floors['upper'].y:g} / {self.floors['lower'].y:g}")
-        return dict(pair=data, start=self.start, options=self.options)
+        result = dict(pair=data, start=self.start, options=self.options)
+        if self.marks:
+            result["route_map"] = self.marks.metadata()
+        return result
 
     def bind(self, pipeline, first_image):
         from src.decision.paired_patrol import PairedPatrol
+        if self.marks:
+            self.marks.check_current()
         current = self.reader.read(first_image)
         if (current is None or not self.reader.same_map(self.sample, current)
                 or self.start_at(self.floors, self.rope, current.xy) != self.start):

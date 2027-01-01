@@ -46,7 +46,18 @@ allow_mp_during_hp_cooldown: true
 hp_animation: {min_drop: 2.0, anticipate_pct: 5, max_gap_sec: 0.12}
 followup_sec: 0.85
 repeat_sec: 0.8
-# Alt then A confirmed on this client. Manual and automatic repeats share repeat_sec.
+# Attack-to-attack interval only while the manual low trigger stays held.
+manual_low_repeat_sec: 0.70
+# Pre-cast comparison for jump_throw patrols. Shadow never changes inputs.
+# Gap is from the player centre to the near edge of the current monster box.
+# The shadow value is an experiment, not a measured melee threshold.
+adaptive_throw:
+  mode: shadow  # off / shadow / adaptive (requires calibrated melee_gap_px)
+  melee_gap_px: null
+  shadow_gap_px: 48
+  uncertainty_px: 12
+  press_lead_ms: 20
+# Alt then A confirmed on this client. Keep the same takeoff delay on repeats.
 jump_combo: {delay_ms: 25, delay_jitter_ms: 10, hold_ms: 52}
 timed_buffs:
   after_attack_sec: 0.8
@@ -88,7 +99,7 @@ patrol_bounds:
   lost_attack_sec: 1.0
   paired_knot_score: 0.80  # local refinement only, within the annotated shaft
   turn_margin_px: 1.5
-  same_layer_y_px: 5
+  same_layer_y_px: 10  # Default height tolerance per marked floor, in minimap px
   max_height_tolerance_px: 20  # minimap px
   patrol_inset_px: 200         # game px per side
   idle_width_px: 400           # game px, exclusive
@@ -208,6 +219,10 @@ stationary_loot:
 # Shallow Passage / Forbidden Entrance, 20261224_010605. The left wall
 # clips a third marker column. Only the stationary reader uses this override.
 stationary_anchor:
+  return_priority_px: 64  # outside the arrival band, attacks still win up to this offset
+  # Forbidden Entrance, native 20261228 macOS frames. Sample around the platform,
+  # below the inventory/key bindings overlay, with the existing ground vote gates.
+  ground_band: {above_px: 50, below_px: 70, rows: 3, columns: 18}
   player_left_edge: {clipped_columns: 3, search_width: 14, min_similarity: 0.90}
   rock_vertical_search_px: 12
   floor_slop_px: 2

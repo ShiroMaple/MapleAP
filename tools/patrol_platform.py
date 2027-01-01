@@ -6,8 +6,10 @@ import logging
 import os
 import sys
 import threading
-from time import monotonic, sleep
+from time import monotonic, perf_counter, sleep
 from typing import Any
+
+from src.core import game_view
 
 logger = logging.getLogger("MSAP.PatrolPlatform")
 
@@ -113,21 +115,18 @@ def find_unique_win32_window(
         and not ww.is_msap_own_title(str(wtitle or ""))
     ]
 
-    if proc_q:
-        pids = ww.get_pids_by_name(proc_q)
-        if not pids:
-            return None
-        scoped = [entry for entry in visible if entry[1] in pids]
-        if not scoped:
-            return None
-        if title_q:
-            matched = [entry for entry in scoped if _title_matches(entry[2], title_q, match_mode)]
-            if not matched:
-                return None
+    matched = [entry for entry in visible if not title_q or _title_matches(entry[2], title_q, match_mode)]
+    if proc_q and matched:
+        # Filter by title first. Check *every* candidate before and after the
+        # grab, even when pinned. Never trust a previously validated handle.
+        lookup = getattr(ww, "matching_window_pids", None)
+        if title_q and callable(lookup):
+            pids = lookup(proc_q, {pid for _, pid, _ in matched})
         else:
-            matched = scoped
-    else:
-        matched = [entry for entry in visible if _title_matches(entry[2], title_q, match_mode)]
+            pids = ww.get_pids_by_name(proc_q)
+        matched = [entry for entry in matched if entry[1] in pids]
+    if not proc_q and not title_q:
+        return None
 
     if len(matched) != 1:
         return None
@@ -150,6 +149,10 @@ def is_win32_window_active_front(hwnd: int, pid: int, *, user32: Any = None) -> 
     return _win32_window_pid(u32, fg_hwnd) == pid
 
 
+class CaptureUnavailable(ValueError):
+    """No usable frame this time, distinct from an invalid profile."""
+
+
 def _validate_capture_size(w: int, h: int, profile: Mapping[str, Any], system: str) -> None:
     sizes = ((profile.get("navigation") or {}).get("single_platform") or {}).get("capture_sizes")
     frame_size = (
@@ -166,7 +169,7 @@ def _validate_capture_size(w: int, h: int, profile: Mapping[str, Any], system: s
     allowed = sizes.get(system, [])
     width, height = int(frame_size[0]), int(frame_size[1])
     if [w, h] not in allowed or w != width or h > height:
-        raise ValueError(f"Unsupported {system} capture {w}x{h}, expected {allowed}")
+        raise CaptureUnavailable(f"Unsupported {system} capture {w}x{h}, expected {allowed}")
 
 
 class WindowsPatrolCapturer:
@@ -199,6 +202,8 @@ class WindowsPatrolCapturer:
         self.hwnd: int | None = None
         self.window_info: dict[str, int] | None = None
         self.request_started_at: float | None = None
+        self._request_tick: float | None = None
+        self.capture_timing: dict[str, Any] = {}
         self._pinned: tuple[int, int] | None = None
         self._last_rect_size: tuple[int, int] | None = None
         self._last_inner_hwnd: int | None = None
@@ -243,9 +248,22 @@ class WindowsPatrolCapturer:
         self._pinned = (hwnd, pid)
 
     def _clear_capture(self) -> None:
+        self.capture_timing = {}
         self.hwnd = None
         self.window_info = None
         self.request_started_at = None
+        self._request_tick = None
+
+    def wait_frame_slot(self, stopped: threading.Event) -> bool:
+        """Pace the integrated producer before lookup, never delay a captured image.
+
+        Fast desktop grabs can otherwise have identical monotonic timestamps
+        on Windows. Preserve the original capture clock and strict gap check.
+        """
+        if self._request_tick is None:
+            return stopped.is_set()
+        remaining = self.frame_delay - (perf_counter() - self._request_tick)
+        return stopped.wait(remaining) if remaining > 0 else stopped.is_set()
 
     def focus_window(self, hwnd: int) -> bool:
         if not self.allow_focus:
@@ -269,6 +287,7 @@ class WindowsPatrolCapturer:
         return is_win32_window_active_front(hwnd, pid, user32=u32)
 
     def grab_frame(self) -> Any:
+        lookup = perf_counter()
         found = self._find_unique()
         if found is None:
             self._clear_capture()
@@ -308,8 +327,11 @@ class WindowsPatrolCapturer:
             self._last_rect_size = (w, h)
         inner.hwnd = hwnd
         inner.window_info = dict(rect)
+        request = perf_counter()
+        previous_tick, self._request_tick = self._request_tick, request
         self.request_started_at = self._clock()
         frame = inner.grab_frame()
+        grabbed = perf_counter()
         if frame is None:
             self._clear_capture()
             return None
@@ -318,8 +340,9 @@ class WindowsPatrolCapturer:
             return None
         if getattr(frame, "ndim", None) != 3 or frame.shape[2] != 3:
             self._clear_capture()
-            raise ValueError("Unsupported win32 capture format")
+            raise CaptureUnavailable("Unsupported win32 capture format")
         from src.decision.single_platform import calibrated_frame
+        verified = perf_counter()
         try:
             calibrated = calibrated_frame(frame, self.profile, "win32")
         except Exception:
@@ -327,6 +350,21 @@ class WindowsPatrolCapturer:
             raise
         self.hwnd = hwnd
         self.window_info = dict(rect)
+        finished = perf_counter()
+        # The safety timestamp remains request_started_at. These high-resolution
+        # intervals are diagnostics only and travel with this exact image.
+        self.capture_timing = dict(
+            backend=getattr(inner, "last_backend", None),
+            lookup_ms=round(1000 * (request - lookup), 3),
+            grab_ms=round(1000 * (grabbed - request), 3),
+            verify_ms=round(1000 * (verified - grabbed), 3),
+            normalize_ms=round(1000 * (finished - verified), 3),
+            capture_ms=round(1000 * (finished - request), 3),
+            finished=finished,
+        )
+        if previous_tick is not None:
+            self.capture_timing["request_interval_ms"] = round((request - previous_tick) * 1000, 3)
+        game_view.offer(calibrated, self.capture_timing["backend"], self.profile)
         return calibrated
 
     def _report(self, status: str | None) -> None:

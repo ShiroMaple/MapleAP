@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Callable, Iterable, Mapping
+from contextlib import ExitStack
 import logging
 from functools import partial
 from math import isfinite
@@ -33,10 +34,12 @@ from src.decision.v10 import V10Pipeline, v10_settings
 from src.decision.v132 import passage_settings
 from src.safety.appearance import AppearanceWatch
 from src.safety.focus_guard import FocusGuard
+from src.safety.health_pause import add_health_options, validate_mscw_exit
 from src.safety.lie_detector import LieDetectorGuard, ProfileWarningStrategy
 from src.safety.notifier import announce_appearance, announce_stop
 from src.vision.health import HealthBarReader
 from tools.manual_jump import HeldTriggers, ManualJumpRunner, manual_jump_config
+from tools.manual_review import ManualReview, add_recording_arguments, validate_recording
 from tools.trial_context import observer_stop, trial_settings
 from tools.trial_v09 import is_window_active_front
 from tools.trial_v111 import timed_capture
@@ -229,6 +232,9 @@ def load_macro_config(
     macro_resolved["keybindings"]["attack"] = resolved_profile["keybindings"]["attack"]
     macro_resolved["keybindings"]["jump"] = resolved_profile["keybindings"]["jump"]
     cfg = manual_jump_config(macro_resolved)
+    if resolved_profile["loadout"]["attack_mode"] in ("basic", "jump_basic"):
+        # The held timing was measured for the throw skill, not a basic attack.
+        cfg["manual_low_repeat_sec"] = None
     if cfg["attack_key"] in cfg["triggers"].values() or cfg["jump_key"] in cfg["triggers"].values():
         raise ValueError("Manual jump trigger conflicts with output key")
     return cfg
@@ -385,8 +391,10 @@ def _build_parser() -> argparse.ArgumentParser:
         description="V0.15 manual assist runner (no timer, no patrol/attack automation).",
         allow_abbrev=False,
     )
+    add_health_options(parser)
     parser.add_argument("--profile", required=True)
     parser.add_argument("--job", required=True)
+    parser.add_argument("--identity-job")
     parser.add_argument("--character", required=True)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--execute", action="store_true")
@@ -395,12 +403,15 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--jump-macros", action="store_true")
     parser.add_argument("--basic-binding", action="store_true",
                         help="Follow the character's configured basic attack during manual assist")
+    add_recording_arguments(parser)
     add_binding_arguments(parser)
     return parser
 
 
 def _parse_args(argv: Iterable[str]) -> argparse.Namespace:
-    args = _build_parser().parse_args(list(argv))
+    parser = _build_parser()
+    args = parser.parse_args(list(argv))
+    validate_recording(args, parser)
     for field in ("profile", "job", "character"):
         val = getattr(args, field)
         if not isinstance(val, str) or not val.strip():
@@ -440,6 +451,7 @@ def _resolve_manual_profile(raw_profile: Mapping[str, Any], args: argparse.Names
                           attack_key=("jump+" if args.jump_macros else "") + basic)
     overrides = {field: getattr(args, field, None) for field in BINDING_FIELDS}
     profile = apply_runtime_bindings(profile, **overrides)
+    validate_mscw_exit(profile, args)
     macro_cfg = (load_macro_config(raw_profile, args.job, args.character, resolved_profile=profile)
                  if args.jump_macros and profile["loadout"]["attack_mode"] == "jump_basic"
                  else manual_jump_config(profile) if args.jump_macros else None)
@@ -479,8 +491,9 @@ def _sanitize_focus_detail(detail: Mapping[str, Any] | None) -> dict[str, int | 
 class _FeedbackLimiter:
     """Thread-safe, rate-limited macro diagnostic emitter via the existing observer."""
 
-    def __init__(self, observer: Any, clock: Callable[[], float] = monotonic) -> None:
+    def __init__(self, observer: Any, clock: Callable[[], float] = monotonic, *, monitor=None) -> None:
         self._observer = observer
+        self._monitor = monitor
         self._clock = clock
         self._lock = Lock()
         self._last_sent: dict[tuple[Any, ...], float] = {}
@@ -518,6 +531,9 @@ class _FeedbackLimiter:
             payload[field] = value
         logger.info("macro_feedback %s", payload)
         _emit_safe(self._observer, "macro_feedback", **payload)
+        if self._monitor is not None:
+            # Never forward binding details, window identifiers or trigger codes.
+            self._monitor.event("macro_feedback", status=status, reason=reason)
         return True
 
     def waiting(self, reason: str, **extra: Any) -> None:
@@ -618,6 +634,7 @@ class _GuardedKeys:
         self._state = state
         self._can_press = can_press
         self._held: set[str] = set()
+        self.last_down_at: float | None = None
 
     def key_down(self, key: str) -> None:
         with self._state.key_lock:
@@ -625,6 +642,7 @@ class _GuardedKeys:
                 raise _ActionCancelled
             self._held.add(key)
             getattr(self._raw, "checked_key_down", self._raw.key_down)(key)
+            self.last_down_at = monotonic()
 
     def key_up(self, key: str) -> None:
         with self._state.key_lock:
@@ -651,7 +669,7 @@ def _expected_frame_size(profile: Mapping[str, Any]) -> tuple[int, int]:
     return int(size[0]), int(size[1])
 
 
-def _emit_preview(observer: Any, frame_seq: int, hp: float, mp: float | None, frame: Any) -> None:
+def _emit_preview(observer: Any, frame_seq: int, hp: float, mp: float | None, frame: Any, review=None) -> None:
     if observer is None:
         return
     decision_fn = getattr(observer, "decision", None)
@@ -665,7 +683,18 @@ def _emit_preview(observer: Any, frame_seq: int, hp: float, mp: float | None, fr
     }
     if mp is not None:
         row["mp"] = mp
+    if review:
+        row["_review"] = review
     decision_fn(row, frame)
+
+
+def _observe_vitals(monitor, cap, frame_seq, at, hp, mp):
+    """Keep verified readings independent of the preview without inventing patrol actions."""
+    capture = getattr(cap, "capture_timing", None)
+    timing = {}
+    if isinstance(capture, dict):
+        timing = {k: capture[k] for k in ("backend", "capture_ms") if k in capture}
+    monitor.sample(dict(frame=frame_seq, time=at, hp=hp, mp=mp, timing=timing))
 
 
 def run_manual(argv, *, observer) -> None:
@@ -674,12 +703,13 @@ def run_manual(argv, *, observer) -> None:
     if observer is None:
         raise ValueError("Manual assist requires an observer")
 
-    with trial_settings():
+    with trial_settings(), ExitStack() as session:
         if args.profile not in config.list_profiles() or not config.switch_profile(args.profile, persist=False):
             raise ValueError("Unknown profile")
         from src.core.asset_pack import check_installation
         check_installation()
-        raw_profile = config.profile_data(args.profile)
+        from src.decision.loadout import with_identity_job
+        raw_profile = with_identity_job(config.profile_data(args.profile), args.identity_job)
         profile, macro_cfg = _resolve_manual_profile(raw_profile, args)
         bindings = executor_bindings(profile)
         buffs = bindings.get("timed_buffs")
@@ -689,10 +719,12 @@ def run_manual(argv, *, observer) -> None:
         if not _is_finite_real(strike) or strike <= 0:
             raise ValueError("Invalid input_timing down_time_mean")
         max_gap_sec = float(limits["runtime"]["max_gap_sec"])
-        # Use the same calibrated health cutoff as both V15 automatic modes.
+        # CLI callers without an override use the calibrated profile cutoff.
         hp_stop_pct = float(passage_settings(profile)["supply"]["hp_stop_pct"])
         if not 0 < hp_stop_pct < 100:
             raise ValueError("Invalid trial health stop threshold")
+        if args.hp_stop_pct is not None:
+            hp_stop_pct = args.hp_stop_pct
         expected_size = _expected_frame_size(profile)
 
         from tools import patrol_platform
@@ -761,8 +793,15 @@ def run_manual(argv, *, observer) -> None:
         # Never import or construct input backends in read-only mode.
         raw_keys = patrol_platform.create_input() if needs_input else None
 
+        from src.telemetry.runtime import observe_run
+        monitor = session.enter_context(observe_run(profile=args.profile, mode="manual", execute=needs_input))
         state = _ManualState(initial_last_cast)
-        feedback = _FeedbackLimiter(observer, clock=monotonic)
+        from src.decision.session_recovery import WaitState
+        from src.safety.lie_detector import WarningScanDelayed
+        from src.vision.player_identity import identity_ink
+        recovery = WaitState(observer, monitor) if getattr(observer, "recover_transient", False) is True else None
+        original_ink = None
+        feedback = _FeedbackLimiter(observer, clock=monotonic, monitor=monitor)
         current_epoch_box = [0]
         post_macro_echo_until = [float("-inf")]
         # Only the child main thread services AppKit. The actuator keeps its
@@ -827,6 +866,7 @@ def run_manual(argv, *, observer) -> None:
                     jump_key=macro_cfg["jump_key"],
                     attack_key=macro_cfg["attack_key"],
                     repeat_sec=float(macro_cfg["repeat_sec"]),
+                    manual_low_repeat_sec=macro_cfg.get("manual_low_repeat_sec"),
                 )
 
         def fatal_guard() -> str | None:
@@ -877,7 +917,10 @@ def run_manual(argv, *, observer) -> None:
             if stop_reason is not None or not focus_ready or (epoch is not None and focus_epoch != epoch):
                 return True
             if last_safe_at is None or monotonic() - last_safe_at > max_gap_sec:
-                state.stop("stalled")
+                if recovery:
+                    state.mark_unfocused({"focus_cause": "stalled"})
+                else:
+                    state.stop("stalled")
                 return True
             return False
 
@@ -891,31 +934,37 @@ def run_manual(argv, *, observer) -> None:
             if guarded_keys is not None:
                 guarded_keys.release_all()
 
-        def wait_interruptible(seconds: float, epoch: int) -> bool:
+        def wait_interruptible(seconds: float, epoch: int, clock=monotonic) -> bool:
             if seconds <= 0:
                 return blocked_for_epoch(epoch)
-            end = monotonic() + seconds
+            end = clock() + seconds
             while True:
                 if blocked_for_epoch(epoch):
                     return True
-                rem = end - monotonic()
+                rem = end - clock()
                 if rem <= 0:
                     return False
                 state.interrupt.wait(min(rem, _POLL_SEC))
 
         runner = None
+        # Windows Python 3.12 monotonic() can tick only every 15.6 ms.
+        # Keep precise combo deadlines separate from the session clock used
+        # for buffs, frame freshness, focus and cross-process handoff.
+        macro_clock = monotonic
+        resume_until = float("-inf")
         if needs_input and macro_cfg is not None:
+            if macro_cfg.get("manual_low_repeat_sec") and patrol_platform.is_windows():
+                macro_clock = perf_counter
             runner = ManualJumpRunner(
                 guarded_keys,
                 macro_cfg,
                 lambda: blocked_for_epoch(current_epoch_box[0]),
-                lambda sec: wait_interruptible(sec, current_epoch_box[0]),
-                clock=monotonic,
+                lambda sec: wait_interruptible(sec, current_epoch_box[0], macro_clock),
+                clock=macro_clock,
+                held_repeats=True,
             )
-            if timers is not None:
-                runner.next_due = max(runner.next_due, timers.blocked_until)
             if initial_last_cast is not None:
-                runner.next_due = max(runner.next_due, initial_last_cast + macro_cfg["repeat_sec"])
+                resume_until = initial_last_cast + macro_cfg["repeat_sec"]
 
         def cast_buff(name: str, epoch: int) -> bool:
             assert buffs is not None and timers is not None and guarded_keys is not None
@@ -928,6 +977,7 @@ def run_manual(argv, *, observer) -> None:
             try:
                 guarded_keys.key_down(key)
                 key_is_down = True
+                review.sent("buff_" + name, guarded_keys.last_down_at)
                 aborted = wait_interruptible(strike, epoch)
             except _ActionCancelled:
                 return False
@@ -938,8 +988,9 @@ def run_manual(argv, *, observer) -> None:
                 return False
             timers.sent(name, pressed_at, buffs["after_buff_sec"])
             if runner is not None:
-                runner.next_due = max(runner.next_due, timers.blocked_until)
+                runner.trigger_due(None)
             _emit_safe(observer, "assist", sent="buff_" + name)
+            monitor.event("assist", sent="buff_" + name)
             return True
 
         def fire_macro(mode: str, epoch: int) -> None:
@@ -955,9 +1006,21 @@ def run_manual(argv, *, observer) -> None:
             outcome = getattr(runner, "last_outcome", None)
             outcome_map = outcome if isinstance(outcome, Mapping) else {}
             if attack_at is not None:
-                state.set_last_cast(attack_at)
+                # The last down in a fired sequence is the attack. Never
+                # serialize a performance-counter value into resume_support.
+                state.set_last_cast(guarded_keys.last_down_at)
+                # The high-resolution Windows combo clock has a different
+                # origin. Only transfer durations to the capture timeline.
+                press = guarded_keys.last_down_at
+                jump = outcome_map.get("jump_press_time")
+                stamps = dict(attack_press_time=press, attack_pressed=True, jump_pressed=True,
+                              throw_mode=mode)
+                if _is_finite_real(jump) and jump <= attack_at:
+                    stamps["jump_press_time"] = press - (attack_at - jump)
+                review.sent("macro_" + mode, press, **stamps)
                 post_macro_echo_until[0] = monotonic() + _ECHO_GUARD_SEC
                 _emit_safe(observer, "assist", sent="macro_" + mode)
+                monitor.event("assist", sent="macro_" + mode)
                 feedback.emit(
                     "fired",
                     "ok",
@@ -965,6 +1028,10 @@ def run_manual(argv, *, observer) -> None:
                     min_interval=0.0,
                     jump_key=macro_cfg["jump_key"] if macro_cfg is not None else None,
                     attack_key=macro_cfg["attack_key"] if macro_cfg is not None else None,
+                    jump_press_time=outcome_map.get("jump_press_time"),
+                    attack_press_time=attack_at,
+                    attack_floor=outcome_map.get("attack_floor"),
+                    delay_ms=outcome_map.get("delay_ms"),
                     elapsed_ms=round(float(outcome_map["elapsed_ms"]), 1)
                     if _is_finite_real(outcome_map.get("elapsed_ms"))
                     else None,
@@ -1013,6 +1080,8 @@ def run_manual(argv, *, observer) -> None:
                         waiting_for_release = False
                         active_epoch = epoch
                         release_all_safe()
+                        if runner is not None:
+                            runner.trigger_due(None)
                         reader = read_macro
                         poll_status = None
                         if reader is not None:
@@ -1037,23 +1106,20 @@ def run_manual(argv, *, observer) -> None:
                     if waiting_for_release and not unarmed_held:
                         feedback.emit("ready", "trigger_released", min_interval=0.0)
                     waiting_for_release = bool(unarmed_held)
+                    due = runner.trigger_due(macro_mode) if runner is not None else None
                     if macro_mode is not None:
                         now = monotonic()
-                        if runner is not None and now >= runner.next_due:
+                        buff_wait = timers.blocked_until - now if timers is not None else 0.
+                        cooldown = max(resume_until - now, due - macro_clock()) if runner is not None else 0.
+                        remaining = max(buff_wait, cooldown)
+                        if runner is not None and remaining <= 0:
                             feedback.emit("pressed", "physical_key", mode=macro_mode, min_interval=0.0)
                             fire_macro(macro_mode, epoch)
                         elif runner is None:
                             feedback.emit("rejected", "macro_disabled", mode=macro_mode)
                             state.interrupt.wait(_POLL_SEC)
                         else:
-                            lock_reason = (
-                                "buff_lockout"
-                                if timers is not None
-                                and now < timers.blocked_until
-                                and runner.next_due <= timers.blocked_until
-                                else "cooldown"
-                            )
-                            remaining = max(0.0, runner.next_due - now)
+                            lock_reason = "buff_lockout" if buff_wait >= cooldown else "cooldown"
                             feedback.emit(
                                 "rejected",
                                 lock_reason,
@@ -1109,20 +1175,99 @@ def run_manual(argv, *, observer) -> None:
         unverified_focus_since: float | None = None
         verifying_frame_sent = False
         final_reason = "error"
+        health_trigger = None
+
+        def finish_health_stop(at, epoch, hp):
+            """After the actuator exits, require a second independent, safe observation."""
+            def veto(reason):
+                return dict(action=args.hp_stop_action, reason=reason, attempted=False, pressed=False,
+                            interrupted=False, confirmed=False, stop_reason="health")
+
+            if not needs_input:
+                return veto("read_only")
+            if not _is_finite_real(hp) or not 0 < hp <= hp_stop_pct:
+                return veto("health_unreadable")
+            if args.hp_stop_action == "stop":
+                return veto("stop_only")
+            if actuator_error or (thread is not None and thread.is_alive()):
+                return veto("actuator_error")
+            # stop() increments the focus epoch once. Any other change means
+            # a stop or focus loss raced the capture, even if focus returned.
+            if state.snapshot()[2] != epoch + 1:
+                return veto("focus_changed")
+            if getattr(warning, "waiting", False):
+                return veto("warning_pending")
+
+            blocked = None
+
+            def exit_guard():
+                nonlocal blocked
+                if blocked:
+                    return blocked
+                if use_main_runloop:
+                    patrol_platform.pump_events(0.0)
+                blocked = fatal_guard()
+                if not blocked:
+                    ok, _ = check_window_front("post_capture", capture_window=cap.hwnd)
+                    # Window queries can take time. A stop while checking the
+                    # foreground must invalidate the very next key-down.
+                    blocked = fatal_guard() or (None if ok else "focus")
+                return blocked
+
+            from src.decision.health_exit import run_health_exit
+            if reason := exit_guard():
+                return veto(reason)
+            if not 0 <= monotonic() - at <= max_gap_sec:
+                return veto("stale_frame")
+            stopped = SimpleNamespace(reason="health", stopped=state.done, hp_min=hp_stop_pct,
+                                      last_cast=state.get_last_cast())
+            try:
+                result = run_health_exit(
+                    profile=profile, args=args, executor=stopped, keys=raw_keys, guard=exit_guard,
+                    cap=cap, window=window, warning=warning, appearance=appearance, trigger_hp=hp,
+                    read_hp=lambda frame: V10Pipeline.read_vitals(hud, frame)[0], clock=monotonic,
+                )
+                # A stop can arrive after key-down. Keep the actual dispatch
+                # result while preserving the user's stop or emergency lock.
+                if blocked:
+                    result["interlock"] = blocked
+                return result
+            finally:
+                release_all_safe()
+
+        def suspend(reason):
+            # The actuator can only revoke an epoch. The main thread alone
+            # grants a fresh one after independent observations.
+            if state.mark_unfocused():
+                release_all_safe()
+            if recovery.reason is None:
+                warning.invalidate()
+                if accounting is not None:
+                    accounting.focus(False, monotonic())
+            recovery.enter(reason)
 
         def report_unfocused(focus_diag: Mapping[str, Any] | None) -> None:
             nonlocal reported_focus, unverified_focus_since
             unverified_focus_since = None
+            if recovery and (reported_focus is True or recovery.reason):
+                suspend("stalled" if (focus_diag or {}).get("focus_cause") == "stalled" else "focus")
             if state.mark_unfocused():
                 release_all_safe()
             if reported_focus is not False:
                 reported_focus = False
                 _emit_safe(observer, "manual", focused=False)
+                monitor.event("manual", focused=False)
+                if accounting is not None:
+                    accounting.focus(False, monotonic())
             feedback.waiting("unfocused", **_sanitize_focus_detail(focus_diag))
 
         def reject_stale_frame(at: float, now: float) -> bool:
             if now - at <= max_gap_sec:
                 return False
+            if recovery:
+                suspend("stalled")
+                wait_main(_STANDBY_POLL_SEC)
+                return True
             _, ready, _, last_safe_at = state.snapshot()
             if ready and last_safe_at is not None and now - last_safe_at > max_gap_sec:
                 state.stop("stalled")
@@ -1131,7 +1276,11 @@ def run_manual(argv, *, observer) -> None:
                 wait_main(_CAPTURE_IDLE_SEC)
             return True
 
+        review = ManualReview(args, observer, profile, monotonic(), hp_stop_pct)
         try:
+            start_accounting = getattr(monitor, "start_accounting", None)
+            accounting = start_accounting(profile, observer) if start_accounting else None
+            monitor.event("running")
             _emit_startup_feedback()
             # Start only after all session checks succeed.
             while not state.done.is_set():
@@ -1156,6 +1305,8 @@ def run_manual(argv, *, observer) -> None:
                 if not focus_ready:
                     if cap.find_window() != window:
                         # Also require a unique profile match before rearming.
+                        if recovery:
+                            suspend("window_identity")
                         feedback.waiting("window_not_unique")
                         wait_main(_STANDBY_POLL_SEC)
                         continue
@@ -1163,6 +1314,8 @@ def run_manual(argv, *, observer) -> None:
                         verifying_frame_sent = True
                         feedback.waiting("verifying_frame")
                 at, frame = timed_capture(cap, clock=monotonic)
+                if frame is not None:
+                    monitor.capture()
                 reason = fatal_guard()
                 if reason is not None:
                     state.stop(reason)
@@ -1176,6 +1329,10 @@ def run_manual(argv, *, observer) -> None:
                     continue
                 now = monotonic()
                 if frame is None:
+                    if recovery:
+                        suspend("capture")
+                        wait_main(_STANDBY_POLL_SEC)
+                        continue
                     _, focus_ready, _, last_safe_at = state.snapshot()
                     if focus_ready and last_safe_at is not None and now - last_safe_at > max_gap_sec:
                         state.stop("capture")
@@ -1191,22 +1348,38 @@ def run_manual(argv, *, observer) -> None:
                 if reject_stale_frame(at, now):
                     continue
 
-                if warning.poll(frame)[0]:
+                delayed = False
+                try:
+                    detected = warning.poll(frame)[0]
+                except WarningScanDelayed:
+                    if not recovery:
+                        raise
+                    suspend("warning_ocr_pending")
+                    delayed, detected = True, False
+                if detected:
                     state.stop("human_required")
                     break
                 if appearance.poll(frame, at):
                     state.stop("appearance_alert")
                     break
                 hp, mp = V10Pipeline.read_vitals(hud, frame)
-                if hp is None or not hp_stop_pct < hp <= 100:
+                if not _is_finite_real(hp) or not hp_stop_pct < hp <= 100:
+                    valid = _is_finite_real(hp) and 0 <= hp <= 100
+                    if recovery and not valid:
+                        suspend("health_unreadable")
+                        wait_main(_STANDBY_POLL_SEC)
+                        continue
                     state.stop("health")
-                    valid = hp is not None and isfinite(hp) and 0 <= hp <= 100
+                    _observe_vitals(monitor, cap, frame_seq + 1, at, hp if valid else None, mp)
                     feedback.emit("safety", "health_low" if valid else "health_unreadable",
                                   hp=round(hp, 1) if valid else None, cutoff=hp_stop_pct)
+                    health_trigger = at, capture_epoch, hp
                     break
-                if getattr(warning, "waiting", False):
+                if delayed or getattr(warning, "waiting", False):
+                    if recovery:
+                        recovery.last = None
                     feedback.waiting("warning_ocr_pending")
-                    wait_main(_CAPTURE_IDLE_SEC)
+                    wait_main(_STANDBY_POLL_SEC if delayed else _CAPTURE_IDLE_SEC)
                     continue
 
                 # Re-check focus right before authorizing the frame.
@@ -1219,20 +1392,46 @@ def run_manual(argv, *, observer) -> None:
                 if reject_stale_frame(at, monotonic()):
                     continue
 
+                if recovery and (original_ink is None or recovery.reason):
+                    current_ink = identity_ink(frame, profile)
+                    if not current_ink or (original_ink is not None and current_ink != original_ink):
+                        suspend("identity_mismatch")
+                        wait_main(_STANDBY_POLL_SEC)
+                        continue
+                    original_ink = current_ink
+                    if recovery.reason and not recovery.confirm(at, max_gap_sec):
+                        wait_main(_CAPTURE_IDLE_SEC)
+                        continue
+                    if (reason := fatal_guard()) is not None:
+                        state.stop(reason)
+                        break
                 unverified_focus_since = None
                 if state.mark_focused_safe(at, epoch=capture_epoch) is None:
                     continue  # A defocus observed during capture invalidates this frame.
+                if recovery and recovery.reason:
+                    recovery.resume()
+                    if accounting is not None and reported_focus is True:
+                        accounting.focus(True, at)
                 verifying_frame_sent = False
                 recovered = feedback.clear_waiting()
                 frame_seq += 1
+                if reported_focus is not True:
+                    monitor.event("manual", focused=True)
+                    if accounting is not None:
+                        accounting.focus(True, at)
+                _observe_vitals(monitor, cap, frame_seq, at, hp, mp)
+                preview = now - last_preview_at >= _PREVIEW_MIN_INTERVAL_SEC
+                evidence = review.observe(frame_seq, at, frame, hp, mp, preview=preview)
+                if accounting is not None:
+                    accounting.offer(frame, at)
                 if reported_focus is not True or recovered:
                     reported_focus = True
                     _emit_safe(observer, "manual", focused=True)
                 if thread is not None and thread.ident is None:
                     thread.start()
-                if now - last_preview_at >= _PREVIEW_MIN_INTERVAL_SEC:
+                if preview:
                     last_preview_at = now
-                    _emit_preview(observer, frame_seq, hp, mp, frame)
+                    _emit_preview(observer, frame_seq, hp, mp, frame, evidence)
 
                 if actuator_error:
                     raise actuator_error[0]
@@ -1250,18 +1449,32 @@ def run_manual(argv, *, observer) -> None:
                 thread.join(timeout=2.0)
             release_all_safe()
             final_reason = state.stop_reason or final_reason
+            ended = monotonic()
+            details = {}
             try:
+                if final_reason == "health" and health_trigger is not None and not appearance.hit:
+                    result = finish_health_stop(*health_trigger)
+                    details["health_exit"] = result
+                    cause = result.get("interlock") or result["reason"].rsplit(":", 1)[-1]
+                    if cause in ("human_required", "lie_detector"):
+                        final_reason = "human_required"
+                    elif cause == "global_stop":
+                        final_reason = "global_stop"
                 if appearance.hit:
                     final_reason = "appearance_alert"
                     announce_appearance(appearance.hit)
                 elif final_reason == "human_required":
                     LieDetectorGuard(raw_keys).trigger_alarm("manual_assist")
-                if final_reason != "paused" and (args.execute or final_reason in _EMERGENCY_REASONS):
+                if final_reason not in ("paused", "global_stop") and (args.execute or final_reason in _EMERGENCY_REASONS):
                     announce_stop("手动辅助", final_reason)
             finally:
+                # Do not drain JPEGs until input has stopped and urgent
+                # health exits have finished. Manual time stays off the auto timer.
+                details.update(review.finish(final_reason, ended))
+                monitor.finish(final_reason)
                 support = make_support(
                     args.profile, args.job, args.character, window, pid, timers, state.get_last_cast()
                 )
-                _emit_safe(observer, "final", reason=final_reason, elapsed=0, support=support)
+                _emit_safe(observer, "final", reason=final_reason, elapsed=0, support=support, **details)
         if actuator_error and final_reason == "error":
             raise actuator_error[0]

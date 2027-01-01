@@ -82,6 +82,7 @@ class _LocatorConfig:
     side_margin_width_px: int
     side_fg_threshold: int
     side_cloud_pad_px: int
+    side_sky_max_step: int
     side_max_white_pixels: int
     nms_iou: float
     nms_center_x_ratio: float
@@ -209,6 +210,8 @@ def _load_config(profile: Any) -> Optional[_LocatorConfig]:
     if cfg.glyph_dilate_px < 0 or not (0.0 <= cfg.min_glyph_recall <= 1.0 and 0.0 <= cfg.min_glyph_precision <= 1.0):
         return None
     if cfg.min_half_check_width < 2 or not (-1.0 <= cfg.min_half_score <= 1.0):
+        return None
+    if not 0 <= cfg.side_sky_max_step < cfg.anchor_min_contrast:
         return None
     if cfg.side_margin_gap_px < 0 or cfg.side_margin_width_px < 0 or cfg.side_cloud_pad_px < 0 or cfg.side_max_white_pixels < 0:
         return None
@@ -534,7 +537,18 @@ class ClassicPlayerLocator:
                 )
                 >= cfg.side_fg_threshold
             )
-            cloud_cols = above_w.all(axis=0) & below_w.all(axis=0)
+            # The edge of a cloud behind the nameplate can enter from
+            # above OR below. Ignore only a single smooth, uninterrupted
+            # transition extending through the padding. Extra glyphs have
+            # a sharp edge or are bounded above and below.
+            upper, lower = above_w.all(axis=0), below_w.all(axis=0)
+            cloud_cols = upper & lower
+            if (upper ^ lower).any():
+                bands = np.vstack((above_w, strip_white, below_w))
+                single_edge = np.count_nonzero(bands[1:] != bands[:-1], axis=0) == 1
+                colors = play[gy1-pad:gy2+pad, c1:c2].astype(np.int16)
+                steps = np.max(np.abs(np.diff(colors, axis=0)), axis=(0, 2))
+                cloud_cols |= (upper ^ lower) & single_edge & (steps <= cfg.side_sky_max_step)
             if cloud_cols.any():
                 strip_white[:, cloud_cols] = False
         return int(np.count_nonzero(strip_white))

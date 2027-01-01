@@ -217,7 +217,7 @@ def test_recent_map_memory_can_read_both_log_formats(tmp_path, sharded):
         journal.finish()
         meta.update(rows_storage=ROWS_STORAGE_FORMAT, row_shards=journal.shards, rows=[], row_count=2)
     (folder / "trial.json").write_text(json.dumps(meta))
-    setup = SimpleNamespace(profile="p", character="c", sample=object(),
+    setup = SimpleNamespace(profile="p", character="c", sample=object(), marks=None, terrain=None,
                             bounds=SimpleNamespace(y=53, height_tolerance=3, left=21, right=58),
                             reader=Mock(same_map=Mock(return_value=True)))
     assert PatrolSetup.load_reference(setup, tmp_path) == dict(record=folder.name, samples=1)

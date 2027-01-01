@@ -6,17 +6,21 @@ import codecs
 import json
 import os
 import sys
+from time import time
 from typing import Any, Callable, Sequence
+from uuid import uuid4
 
 from src.core.paths import get_bundle_root, is_frozen
 from src.gui.qt_compat import QtCore, Signal
+from src.telemetry import startup
+from tools.route_channel import MAX_ROUTE_PACKET_BYTES, ROUTE_EVENTS, reply_line
 
 HEARTBEAT_INTERVAL_MS = 500
-MAX_PROTOCOL_LINE_BYTES = 8 * 1024 * 1024
+MAX_PROTOCOL_LINE_BYTES = MAX_ROUTE_PACKET_BYTES
 MAX_STDERR_LINE_BYTES = 64 * 1024
 _LOG_PREVIEW_LIMIT = 160
 _PING_BYTES = b"ping\n"
-_CONTROL_COMMANDS = frozenset({"pause", "takeover", "close"})
+_CONTROL_COMMANDS = frozenset({"pause", "global_stop", "takeover", "close"})
 
 _ERROR_MESSAGES = {
     QtCore.QProcess.ProcessError.FailedToStart: "巡航子进程启动失败",
@@ -108,6 +112,14 @@ class PatrolTransport(QtCore.QObject):
         self._starting_process: QtCore.QProcess | None = None
         self._signal_connections: list[tuple[Any, Callable[..., Any]]] = []
         self._session_id = 0
+        self._console_id = uuid4().hex
+        self.observation_profile = ""
+        self._view_token = self._view_start = ""
+        self._startup_mode = None
+        self._startup_execute = False
+        self._startup_evidence = None
+        self.map_profile = ""
+        self.map_enabled = self._map_start_enabled = False
         self._active = False
         self._finishing = False
         self._started = False
@@ -129,6 +141,15 @@ class PatrolTransport(QtCore.QObject):
         """Return True while a subprocess session is launching, running, or winding down."""
         return self._active
 
+    def entry_failure(self, mode, execute, message, fallback):
+        """A failed preflight has no child. Reserve its own ordered segment."""
+        if self.busy or not self.observation_profile:
+            return
+        self._session_id += 1
+        startup.publish(console=self._console_id, segment=self._session_id,
+                        profile=self.observation_profile, mode=mode, execute=execute,
+                        evidence=startup.classify(message, fallback))
+
     def start(self, arguments: list[str]) -> None:
         """Start the patrol worker subprocess with the given CLI arguments."""
         if self.busy:
@@ -138,6 +159,14 @@ class PatrolTransport(QtCore.QObject):
 
         self._session_id += 1
         session_id = self._session_id
+        self._startup_mode = self._startup_evidence = None
+        self._launch_time = time()
+        if (self.observation_profile and ("--read-only" in arguments or "--execute" in arguments)
+                and not any(flag in arguments for flag in ("--annotate-only", "--edit", "--check-loadout"))):
+            self._startup_execute = "--execute" in arguments
+            self._startup_mode = ("manual" if "--manual-assist" in arguments or "--manual" in arguments
+                                  else "stationary" if "--stationary" in arguments
+                                  else "patrol")
         self._active = True
         self._finishing = False
         self._started = False
@@ -155,6 +184,23 @@ class PatrolTransport(QtCore.QObject):
         try:
             proc = self._create_process()
             self._process = proc
+            if isinstance(proc, QtCore.QProcess):
+                # An automatic/manual handoff starts a fresh process. Group the
+                # segments without exposing the character, HWND or output path.
+                env = QtCore.QProcessEnvironment.systemEnvironment()
+                env.insert("MAPLEAP_CONSOLE_ID", self._console_id)
+                self._view_start = self._view_token
+                env.insert("MAPLEAP_VIEW_TOKEN", self._view_start)
+                env.insert("MAPLEAP_VIEW_PROFILE", self.observation_profile)
+                self._map_start_enabled = bool(self.map_enabled)
+                env.insert("MAPLEAP_MAPPING_PROFILE", self.map_profile)
+                env.insert("MAPLEAP_MAPPING", "1" if self.map_enabled else "0")
+                env.insert("MAPLEAP_SEGMENT_ID", str(session_id))
+                from src.core.patrol_performance import preset
+                env.insert("MAPLEAP_PERFORMANCE", preset(getattr(self, "performance_preset", None)).name)
+                if env.value("MAPLEAP_EFFICIENCY") != "0":
+                    env.insert("MAPLEAP_EFFICIENCY", "1" if getattr(self, "track_efficiency", False) else "0")
+                proc.setProcessEnvironment(env)
             proc.setWorkingDirectory(work_dir)
             proc.setProcessChannelMode(QtCore.QProcess.ProcessChannelMode.SeparateChannels)
             self._connect_process(session_id, proc)
@@ -167,8 +213,52 @@ class PatrolTransport(QtCore.QObject):
             if self._active and session_id == self._session_id and not self._finished_emitted:
                 self._finish_session(session_id, proc, -1, error_log=f"启动巡航子进程异常：{exc}")
 
+    @property
+    def route_session(self) -> int | None:
+        """Only an actively running process can accept an editor reply."""
+        if (not self._active or not self._started or self._finishing
+                or self._stopping or self._process is None):
+            return None
+        return self._session_id
+
+    def send_route(self, session: int, editor: str, payload: dict | None) -> bool:
+        # A dialog callback can outlive its QProcess during a mode switch.
+        # Editor replies are not terminal commands: keep heartbeats running.
+        if session is None or session != self.route_session:
+            return False
+        return self._write_bytes(self._process, reply_line(editor, payload), "巡航标注")
+
+    def update_settings(self, settings) -> bool:
+        if (not self._active or not self._started or self._finishing
+                or self._stopping or self._process is None):
+            return False
+        payload = json.dumps(settings.to_dict(), allow_nan=False, separators=(",", ":"))
+        return self._write_bytes(self._process, f"settings {payload}\n".encode("ascii"), "运行设置")
+
+    def set_view(self, token):
+        """Only this console can relay a locally granted view to its child."""
+        self._view_token = token or ""
+        if self.route_session is not None:
+            line = "view " + (self._view_token or "off") + "\n"
+            self._write_bytes(self._process, line.encode("ascii"), "MCP")
+
+    def set_mapping(self, enabled):
+        self.map_enabled = bool(enabled)
+        if (self.map_profile and self._active and self._started and not self._finishing
+                and not self._stopping and self._process is not None):
+            self._write_bytes(self._process, b"mapping_on\n" if enabled else b"mapping_off\n", "地图采集")
+
+    def review(self, command: str) -> bool:
+        """A mark or view toggle must never suspend the independent heartbeat."""
+        if command not in ("review_mark", "evidence_on", "evidence_off"):
+            return False
+        if (not self._active or not self._started or self._finishing
+                or self._stopping or self._process is None):
+            return False
+        return self._write_bytes(self._process, (command + "\n").encode("ascii"), "回放")
+
     def request(self, command: str) -> bool:
-        """Request a terminal control command (``pause``, ``takeover``, or ``close``)."""
+        """Send a terminal request and stop heartbeats for this worker."""
         if not isinstance(command, str) or command not in _CONTROL_COMMANDS:
             raise ValueError(f"不支持的巡航控制指令：{command!r}")
         if not self._active or self._finishing or self._process is None:
@@ -269,6 +359,10 @@ class PatrolTransport(QtCore.QObject):
         if self._write_bytes(proc, _PING_BYTES, "心跳指令"):
             if self._is_active(session_id, proc) and self._started and not self._stopping:
                 self._heartbeat_timer.start()
+                if self.map_enabled != self._map_start_enabled:
+                    self.set_mapping(self.map_enabled)
+                if self._view_token != self._view_start:
+                    self.set_view(self._view_token)
 
     def _on_heartbeat_timeout(self) -> None:
         proc = self._process
@@ -363,6 +457,8 @@ class PatrolTransport(QtCore.QObject):
         ):
             return
 
+        if self._stopping:
+            self._startup_mode = None  # user cancellation, stop or handoff
         self._finishing = True
         self._stopping = True
         self._heartbeat_timer.stop()
@@ -384,6 +480,12 @@ class PatrolTransport(QtCore.QObject):
 
         self._emit_events(events)
 
+        if exit_code and self._startup_mode:
+            startup.publish(console=self._console_id, segment=session_id,
+                            profile=self.observation_profile, mode=self._startup_mode,
+                            execute=self._startup_execute, worker_since=self._launch_time,
+                            evidence=self._startup_evidence or ("starting", "worker_error"))
+        self._startup_mode = None
         self._active = False
         self._finishing = False
         self._started = False
@@ -521,7 +623,7 @@ class PatrolTransport(QtCore.QObject):
             return ("log", f"stdout 协议行不是有效 UTF-8：{preview}")
         try:
             payload = json.loads(text)
-        except (json.JSONDecodeError, ValueError):
+        except (json.JSONDecodeError, ValueError, RecursionError):
             return ("log", f"stdout 协议行 JSON 解析失败：{_truncate_text(text)}")
         if not isinstance(payload, dict):
             return ("log", f"stdout 协议行必须是 JSON 对象：{_truncate_text(text)}")
@@ -531,8 +633,18 @@ class PatrolTransport(QtCore.QObject):
         return ("packet", payload)
 
     def _emit_events(self, events: list[tuple[str, object]]) -> None:
+        session = self._session_id
         for channel, payload in events:
             if channel == "packet":
+                if self._startup_mode:
+                    if payload["kind"] in ("running", "classic_ready", "manual", "decision",
+                                           "execution", "waiting", "resumed", "stopping", "final", "human_required"):
+                        self._startup_mode = None
+                    elif payload["kind"] == "error":
+                        self._startup_evidence = startup.classify(
+                            payload.get("message"), ("starting", "startup_error"))
+                if payload["kind"] in ROUTE_EVENTS:
+                    payload = dict(payload, route_session=session)
                 self.packet.emit(payload)
             else:
                 self.log.emit(str(payload))

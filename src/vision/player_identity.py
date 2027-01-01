@@ -91,6 +91,23 @@ def _name_glyphs(name_line, cfg):
     return name_line, ink
 
 
+def identity_ink(frame, profile):
+    """Recheck the two original MSCW HUD lines without OCR or any image export."""
+    vision = profile["vision"]
+    cfg = vision.get("player_identity")
+    if (not cfg or cfg.get("reader") == "classic_hud" or frame is None or frame.ndim != 3
+            or list(frame.shape[:2][::-1]) != list(vision["detection"]["mob_appearance"]["frame_size"])):
+        return None
+    ink = []
+    for key in ("job_box", "name_box"):
+        gray = cv2.cvtColor(_line(frame, cfg[key]), cv2.COLOR_BGR2GRAY)
+        _, mask = _name_glyphs(gray, cfg)
+        if not mask.any():
+            return None
+        ink.append(mask.tobytes())
+    return tuple(ink)
+
+
 def identify_player(frame, profile: dict, characters, *, read_line=_read_line) -> PlayerIdentity | None:
     """OCR supplies the display name. Only same-profile glyphs can select a loadout.
 
@@ -119,6 +136,8 @@ def identify_player(frame, profile: dict, characters, *, read_line=_read_line) -
     scores = []
     bundled = {}
     for job, character in characters:
+        if character is None:  # Allow local name matching without a bundled action preset.
+            continue
         plate = _template(avatar_dir(profile["profile_name"], character) / "plate.png")
         score, coverage = _plate_score(ink, plate)
         if coverage >= cfg["min_coverage"]:

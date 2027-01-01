@@ -7,6 +7,18 @@
 system:
   language: "auto"                  # "auto" (detect from OS), "zh_CN", "zh_TW", "en_US"
 
+# Shared console choices only. Game bindings, thresholds for forced stops,
+# detection assets and mechanics are always provided by the active profile.
+patrol_desktop:
+  execute: true
+  hp_pct: 50
+  mp_pct: 50
+  hp_stop_enabled: true
+  hp_stop_pct: 10
+  hp_stop_action: stop
+  include_candidates: true
+  record_mode: final_tail
+
 desktop_profile: "mscw"      # First GUI launch without a saved profile
 # Active Target Profile (profiles in config/profiles/<active_profile>.yaml)
 active_profile: "classic_cn"        # "classic_cn" (当前怀旧服) 或 "mscw" (10月6日正式服)

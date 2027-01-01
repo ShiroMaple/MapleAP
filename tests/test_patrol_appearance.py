@@ -72,6 +72,92 @@ def console(qapp, monkeypatch, tmp_path):
     _flush(qapp)
 
 
+@pytest.mark.parametrize("profile,game", [("mscw_classic", "English"), ("mscw_modern", "English"),
+                                         ("classic_cn", "简体中文")])
+def test_game_and_interface_language_are_independent(console, profile, game, monkeypatch):
+    win = console(profile)
+    assert win.tools.text() == "更多" and "sample_player" not in win.actions_menu
+    assert win.sample_player.isVisible()
+    assert win.profile_box.currentText().endswith(game)
+    assert win.commands.getItemPosition(win.commands.indexOf(win.capture))[1] + 1 == (
+        win.commands.getItemPosition(win.commands.indexOf(win.mode_controls))[1])
+    assert not win.dashboard.identity.isVisible()
+    assert not win.findChild(QtWidgets.QLabel, "commandContext")
+    for column, widget in enumerate((win.capture, win.mode_controls, win.dashboard.authority,
+                                     win.dashboard.note, win.takeover)):
+        assert win.commands.getItemPosition(win.commands.indexOf(widget)) == (0, column, 1, 1)
+    old = win.profile_box.currentData(), win.layout_box.currentData()
+
+    def change_language(code):
+        monkeypatch.setattr(i18n, "current_language", code)
+        return True
+
+    monkeypatch.setattr(i18n, "set_language", change_language)
+    for code in ("en_US", "zh_TW", "zh_CN"):
+        win.appearance.language_actions[code].trigger()
+        assert i18n.current_language == code
+        assert win.appearance.language_actions[code].isChecked()
+        assert win.profile_box.currentText().endswith(game)
+        assert old == (win.profile_box.currentData(), win.layout_box.currentData())
+        assert win.tools.text() == tr("patrol_ui.tools")
+        assert win.actions_menu["about"].text() == tr("patrol_ui.about")
+
+
+def test_capture_preference_is_per_layout(console, monkeypatch):
+    from src.gui import patrol_entry
+    monkeypatch.setattr(patrol_entry, "capture_keys", lambda _: {"f7": 118, "pause": 19, "f13": 124})
+    win = console(remember=True)
+    assert win.capture_key == "F7" and "F7" in win.capture.text()
+    assert not QtCore.QSettings().contains(win._capture_pref)
+    win.capture_actions["pause"].trigger()
+    assert console(remember=True).capture_key == "PAUSE"
+    win.capture_actions["f13"].trigger()
+    assert "F13" in win.capture.text()
+    assert console("mscw_modern", remember=True).capture_key == "F7"
+    assert console(remember=True).capture_key == "F13"
+    win.capture_actions[""].trigger()
+    assert not console(remember=True).capture_key
+
+
+def test_cn_settings_migrate_once_without_an_existing_shared_store(console, tmp_path):
+    from src.safety.health_pause import HealthPause
+    legacy = tmp_path / "classic.json"
+    shared = tmp_path / "patrol.json"
+    legacy.write_text(json.dumps(dict(
+        hp_enabled=True, hp_key="insert", hp_pct=65, mp_enabled=False, mp_key="home",
+        attack_key="ctrl", hp_stop_enabled=True, hp_stop_pct=12,
+        hp_stop_action="town", town_key="7",
+    )))
+    assert not shared.exists()
+    win = console("classic_cn", remember=True)
+    assert shared.exists() and not win.transport.requests
+    assert win.classic.attack_key.key_name == "ctrl"
+    assert win.panel.spin_hp.value() == 65 and win.panel.spin_mp.value() == 0
+    assert win.panel.health_pause.read() == HealthPause(True, 12, "town", "7")
+    assert win.panel.radio_read_only.isChecked()
+    win.close()
+    legacy.write_text(json.dumps(dict(hp_pct=97, attack_key="x")))
+    reopened = console("classic_cn", remember=True)
+    assert reopened.panel.spin_hp.value() == 65
+    assert reopened.classic.attack_key.key_name == "ctrl"
+    assert reopened.panel.health_pause.read() == HealthPause(True, 12, "town", "7")
+    assert reopened.panel.radio_read_only.isChecked() and not reopened.transport.requests
+
+
+def test_about_identifies_project_and_build(console, monkeypatch):
+    from src.version import __version__
+    win = console()
+    texts = []
+    def inspect(dialog):
+        texts.extend(label.text() for label in dialog.findChildren(QtWidgets.QLabel))
+    monkeypatch.setattr(QtWidgets.QDialog, "exec", inspect)
+    win.actions_menu["about"].trigger()
+    assert any(__version__ in s for s in texts)
+    assert any("作者" in s and "ShiroMaple" in s for s in texts)
+    assert any("©" in s and "ShiroMaple" in s for s in texts)
+    assert any("https://github.com/ShiroMaple/MapleAP" in s for s in texts)
+
+
 def test_explicit_fallback_for_invalid_preferences(tmp_path):
     path = tmp_path / "appearance.json"
     assert Appearance.read(path) == Appearance()
@@ -86,21 +172,19 @@ def test_explicit_fallback_for_invalid_preferences(tmp_path):
 def test_shared_layout_and_no_selection_side_effects(qapp, console, tmp_path, profile):
     win = console(profile)
     bar, dash = win.appearance, win.dashboard
-    controls = win.classic if win._cn else win.panel
+    controls = win.panel
     assert isinstance(controls.form, PatrolForm)
-    assert controls.form.routes.count() == (1 if win._cn else 4)
+    assert controls.form.routes.count() == 4
     assert win.mode_controls.isVisible()
     assert win.mode_switch.isVisible() and win.panel.isVisible()
     assert win.panel.run_mode_box.isVisible() and win.mode_controls is win.mode_switch
+    controls.cb_timer.setChecked(True)
+    controls.spin_seconds.setValue(75)
+    controls.radio_read_only.setChecked(True)
+    controls.env_tabs.setCurrentIndex(controls._env_order.index("same"))
     if win._cn:
-        controls.seconds.setValue(75)
-        assert dash.clock.text() == controls.seconds.text()
+        assert win.classic.seconds is controls.spin_seconds
         assert not win.run.isEnabled() and not win.manual.isEnabled()
-    else:
-        controls.cb_timer.setChecked(True)
-        controls.spin_seconds.setValue(75)
-        controls.radio_read_only.setChecked(True)
-        controls.env_tabs.setCurrentIndex(controls._env_order.index("same"))
     before = deepcopy(controls.export_preferences())
     active = config.get("active_profile")
     assert bar.state == Appearance()
@@ -203,16 +287,15 @@ def test_compact_retains_session_lock_and_stop(qapp, console, profile):
     assert win.takeover.isVisible() and win.takeover.isEnabled()
     assert not win.profile_box.isEnabled()
     assert not win.capture.isVisible()
+    assert not win.panel.run_mode_box.isEnabled()
+    assert not win.panel.job_picker.isEnabled()
     if win._cn:
-        assert not win.classic.isEnabled() and not win.panel.run_mode_box.isEnabled()
+        assert not win.classic.attack_key.isEnabled()
         assert not win.run.isEnabled() and not win.classic.edit.isEnabled()
-    else:
-        assert not win.panel.run_mode_box.isEnabled()
-        assert not win.panel.job_picker.isEnabled()
     assert win.transport.requests == []
     win.takeover.click()
-    assert win.transport.requests == ["takeover"]
-    assert win._locked and win.state == "stopping"
+    assert win.transport.requests == ["global_stop"]
+    assert win._global_stopping and not win._locked and win.state == "stopping"
     win.appearance.fold.click()
     _flush(qapp)
     assert not win.profile_box.isEnabled()
@@ -230,7 +313,7 @@ def test_classic_stop_reason_visible_when_folded(qapp, console, exit_code):
     _flush(qapp)
     assert win.dashboard.note.isVisible()
     assert "hold_expired" in win.dashboard.note.text()
-    assert win.dashboard.note.text() == win.classic.status.text()
+    assert win.dashboard.note.text() == win.classic.status.toolTip()
     assert win.dashboard.note.property("tone") == "warn"
 
 

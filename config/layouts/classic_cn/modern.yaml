@@ -1,0 +1,13 @@
+# Optional desktop preset. Verify these suggestions against in-game bindings.
+game_version: classic_cn
+keyboard_layout: modern
+keybindings:
+  left: a
+  right: d
+  up: w
+  down: s
+  jump: space
+  attack: q
+character_fields:
+- attack
+- jump

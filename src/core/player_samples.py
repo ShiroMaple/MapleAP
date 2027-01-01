@@ -115,16 +115,30 @@ def read_portrait(profile_name: str, character: str, revision: str | None = None
     return result
 
 
-def available_portraits(profile, jobs):
+def available_portraits(profile, jobs, *, skip_invalid=False):
     """Enumerate registered identities, never construct a sample path from OCR text."""
-    cfg = profile.get("vision", {}).get("player_identity", {}).get("local_calibration", {})
-    allowed = set(cfg.get("jobs", ())).intersection(jobs)
+    vision = profile.get("vision", {})
+    identity = vision.get("player_identity", {})
+    if identity.get("reader") == "classic_hud":
+        if not vision.get("classic_player", {}).get("local_calibration"):
+            return
+        supported = identity.get("job_labels", {})
+    else:
+        supported = identity.get("local_calibration", {}).get("jobs", ())
+    allowed = set(supported).intersection(jobs)
     if not allowed:
         return
     base = profile["profile_name"]
     for folder in sorted(_location(base).glob("local_*")):
         if local_id(folder.name) and (folder / "current").is_file():
-            portrait = read_portrait(base, folder.name)
+            try:
+                portrait = read_portrait(base, folder.name)
+            except (ValueError, OSError):
+                # Browsing can skip damaged records. Identity matching must
+                # still reject the entire list if ambiguity cannot be ruled out.
+                if not skip_invalid:
+                    raise
+                continue
             if portrait.album.job in allowed:
                 yield portrait
 

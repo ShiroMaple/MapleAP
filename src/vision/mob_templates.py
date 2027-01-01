@@ -70,6 +70,95 @@ def _dedupe_proposals(proposals, counts_buf):
     return emitted[0] if len(emitted) == 1 else np.concatenate(emitted)
 
 
+def _index_colors(image, colors, tolerance, depths, min_bottom, cache):
+    """Locate up to eight BGR ranges in one pass. A bit represents one range;
+    intersections keep each color's own three-channel test even for overlaps.
+    """
+    height, width = image.shape[:2]
+    for start in range(0, len(colors), 8):
+        group = colors[start:start + 8]
+        tops = [max(0, min_bottom - depths.get(c, 0)) for c in group]
+        top = min(tops)
+        if len(group) < 3 or top >= height:
+            continue
+        lut = np.zeros((256, 1, 3), np.uint8)
+        for i, color in enumerate(group):
+            for channel, v in enumerate(color):
+                v = int(v)
+                lut[max(0, v-tolerance):v+tolerance+1, 0, channel] |= 1 << i
+        blue, green, red = cv2.split(cv2.LUT(image[top:], lut))
+        both = cv2.bitwise_and(blue, green, dst=blue)
+        codes = cv2.bitwise_and(both, red, dst=blue)
+        points = cv2.findNonZero(codes)
+        if points is None:
+            cache.update(dict.fromkeys(group))
+            continue
+        xs, ys = points.reshape(-1, 2).T
+        bits = codes[ys, xs]
+        ys += top
+        for i, (color, first) in enumerate(zip(group, tops)):
+            keep = ((bits & (1 << i)) != 0) & (ys >= first)
+            if not keep.any():
+                cache[color] = None
+                continue
+            x, y = xs[keep], ys[keep]
+            cache[color] = (x, y, y*width + x)
+
+
+def _gate_positions(gray, key, cache, image, gate, anchors, dx, dy, colors,
+                    tw, th, min_y, pixel_tol):
+    """Vote before checking the two luminance landmarks, once per unique origin."""
+    h, w = gray.shape
+    if min_y + th > h or len(anchors) < 2:
+        return np.empty(0, np.int32)
+    if key not in cache:
+        mask = cv2.inRange(image[min_y:], tuple(gate["lower_bgr"]), tuple(gate["upper_bgr"]))
+        points = cv2.findNonZero(mask)
+        if points is None:
+            cache[key] = None
+        else:
+            xs, ys = points.reshape(-1, 2).T
+            cache[key] = (mask, (ys + min_y) * w + xs)
+    if cache[key] is None:
+        return np.empty(0, np.int32)
+    mask, flat = cache[key]
+    tol = gate.get("landmark_tolerance", pixel_tol)
+    landmarks = (colors.argmax(), colors.argmin())
+    if len(flat) * len(anchors) > w * (h - min_y) // 8:
+        # Dense fills can produce millions of votes. Use one byte per legal
+        # origin and saturating addition; only a second vote matters.
+        shape = (h - th + 1 - min_y, w - tw + 1)
+        votes = np.zeros(shape, np.uint8)
+        unit = cv2.threshold(mask, 0, 1, cv2.THRESH_BINARY)[1]
+        for _, ax, ay in anchors:
+            cv2.add(votes, unit[ay:ay+shape[0], ax:ax+shape[1]], dst=votes)
+        hits = cv2.inRange(votes, 2, 255)
+        for j in landmarks:
+            y, x = min_y + dy[j], dx[j]
+            view = gray[y:y+shape[0], x:x+shape[1]]
+            value = int(colors[j, 0])
+            cv2.bitwise_and(hits, cv2.inRange(view, value-tol, value+tol), dst=hits)
+        pts = cv2.findNonZero(hits)
+        if pts is None:
+            return np.empty(0, np.int32)
+        xs, ys = pts.reshape(-1, 2).T
+        return (ys + min_y) * w + xs
+
+    offsets = np.array([int(ay)*w + int(ax) for _, ax, ay in anchors], np.int32)
+    votes = (flat[None, :] - offsets[:, None]).ravel()
+    votes.sort()
+    repeated = votes[1:] == votes[:-1]
+    repeated[1:] &= ~repeated[:-1]
+    pos = votes[:-1][repeated]
+    # An anchor that crosses a row start lands beyond the last legal column.
+    pos = pos[(pos >= min_y*w) & (pos < (h-th+1)*w) & (pos % w <= w-tw)]
+    pixels = gray.ravel()
+    for j in landmarks:
+        offset = int(dy[j])*w + int(dx[j])
+        pos = pos[np.abs(pixels[pos+offset] - colors[j, 0]) <= tol]
+    return pos
+
+
 def _stage_groups(indices, best_ch, offsets, lo, span):
     if best_ch is None:
         return ((0, offsets[indices], lo[indices, 0], span[indices, 0]),)
@@ -420,6 +509,9 @@ class TemplateProbe:
 
     def match_poses(self, image, poses, minimum, *, min_bottom=0, include_occluded=False):
         """Read-only matching of an explicit selection. No rotation or history updates."""
+        # The color index and verification both visit this selection.
+        if poses is not None and not isinstance(poses, (tuple, list)):
+            poses = tuple(poses)
         if not poses:
             return [], []
         h, w = image.shape[:2]
@@ -442,6 +534,13 @@ class TemplateProbe:
             for _, _, _, _, th, anchors, *_ in poses:
                 for color, _, ay in anchors:
                     depths[color] = max(depths.get(color, 0), th - ay)
+        if can_prune_bgr and isinstance(tol, int) and tol >= 0:
+            palette = list(dict.fromkeys(
+                color for species, _, _, tw, th, anchors, *_ in poses
+                if tw <= w and th <= h and species not in self.luma
+                for color, _, _ in anchors
+            ))
+            _index_colors(image, palette, tol, depths, min_bottom, cache)
         for species, name, flip, tw, th, anchors, dx, dy, colors in poses:
             if tw > w or th > h:
                 continue
@@ -460,55 +559,45 @@ class TemplateProbe:
                     predictions.append(dict(box=[l, t, l+tw, t+th], score=score, source="external",
                                             species=species, pose=name, mirrored=flip))
             min_y = max(0, min_bottom - th)
-            for color, ax, ay in anchors:
-                ax, ay = int(ax), int(ay)
-                top = min_y if gate else max(0, min_bottom - depths.get(color, 0))
-                key = (species, top) if gate else color
-                if key not in cache:
-                    if gate:
-                        low, high = tuple(gate["lower_bgr"]), tuple(gate["upper_bgr"])
-                    else:
+            if gate:
+                positions = _gate_positions(gray, (species, min_y), cache, image, gate,
+                                            anchors, dx, dy, colors, tw, th, min_y, pixel_tol)
+            else:
+                for color, ax, ay in anchors:
+                    ax, ay = int(ax), int(ay)
+                    top = max(0, min_bottom - depths.get(color, 0))
+                    key = color
+                    if key not in cache:
                         low = tuple(max(0, v - tol) for v in color)
                         high = tuple(min(255, v + tol) for v in color)
-                    points = cv2.findNonZero(cv2.inRange(image[top:], low, high))
-                    if points is None:
-                        cache[key] = None
+                        points = cv2.findNonZero(cv2.inRange(image[top:], low, high))
+                        if points is None:
+                            cache[key] = None
+                        else:
+                            xs, ys = points.reshape(-1, 2).T
+                            if top:
+                                ys += top
+                            flat = (ys * w + xs) if use_fast_index else None
+                            cache[key] = (xs, ys, flat)
+                    if cache[key] is None:
+                        continue
+                    xs, ys, flat = cache[key]
+                    if use_fast_index:
+                        valid = (xs >= ax) & (xs <= w - tw + ax) & (ys >= min_y + ay) & (ys <= h - th + ay)
+                        proposals.append(flat[valid] - (ay * w + ax))
                     else:
-                        xs, ys = points.reshape(-1, 2).T
-                        if top:
-                            ys += top
-                        flat = (ys * w + xs) if (use_fast_index and not gate) else None
-                        cache[key] = (xs, ys, flat)
-                if cache[key] is None:
+                        x, y = xs - ax, ys - ay
+                        valid = (x >= 0) & (y >= min_y) & (x + tw <= w) & (y + th <= h)
+                        proposals.append(y[valid] * w + x[valid])
+                if len(proposals) < 2:
                     continue
-                xs, ys, flat = cache[key]
-                if gate:
-                    x, y = xs - ax, ys - ay
-                    valid = (x >= 0) & (y >= min_y) & (x + tw <= w) & (y + th <= h)
-                    # The broad color gate also finds UI fills. Check bright and
-                    # dark landmarks before expanding to the full silhouette.
-                    x, y = x[valid], y[valid]
-                    valid = np.ones(len(x), dtype=bool)
-                    landmark_tol = gate.get("landmark_tolerance", pixel_tol)
-                    for j in (colors.argmax(), colors.argmin()):
-                        valid &= np.abs(gray[y+dy[j], x+dx[j]] - colors[j, 0]) <= landmark_tol
-                    proposals.append(y[valid] * w + x[valid])
-                elif use_fast_index:
-                    valid = (xs >= ax) & (xs <= w - tw + ax) & (ys >= min_y + ay) & (ys <= h - th + ay)
-                    proposals.append(flat[valid] - (ay * w + ax))
+                if use_fast_index:
+                    if counts_buf is None:
+                        counts_buf = np.zeros(h * w, dtype=np.uint8)
+                    positions = _dedupe_proposals(proposals, counts_buf)
                 else:
-                    x, y = xs - ax, ys - ay
-                    valid = (x >= 0) & (y >= min_y) & (x + tw <= w) & (y + th <= h)
-                    proposals.append(y[valid] * w + x[valid])
-            if len(proposals) < 2:
-                continue
-            if use_fast_index:
-                if counts_buf is None:
-                    counts_buf = np.zeros(h * w, dtype=np.uint8)
-                positions = _dedupe_proposals(proposals, counts_buf)
-            else:
-                ids, counts = np.unique(np.concatenate(proposals), return_counts=True)
-                positions = ids[counts >= 2]
+                    ids, counts = np.unique(np.concatenate(proposals), return_counts=True)
+                    positions = ids[counts >= 2]
             if not len(positions):
                 continue
             cutoff = (max(threshold, self.settings["candidate_min_fraction"])
@@ -526,7 +615,7 @@ class TemplateProbe:
                 positions = _prune_positions(positions, bgr_channels, bgr_cdfs, dx, dy, colors, w, pixel_tol, cutoff)
             if not len(positions):
                 continue
-            if use_fast_index:
+            if use_fast_index and not gate:
                 # Preserve ascending coordinate order for deterministic NMS tie-breaking.
                 positions.sort()
             for start in range(0, len(positions), 512):

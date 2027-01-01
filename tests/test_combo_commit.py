@@ -352,8 +352,11 @@ def test_high_jump_stale_perception_records_reason():
     assert keys.mock_calls == [call.key_down("alt"), call.key_up("alt")]
 
 
-def test_non_combo_behavior_and_expired_walk_unchanged():
+@pytest.mark.parametrize("with_selection", [False, True])
+def test_non_combo_behavior_and_expired_walk_unchanged(with_selection):
     ex, keys = make_actor("jump+a")
+    if not with_selection:
+        ex.throw_selection = None
     stationary = _combat_row(at=3.0, stationary=True)
     ex.latest = ex.processing = stationary
     ex.clock.return_value = 3.05
@@ -361,7 +364,12 @@ def test_non_combo_behavior_and_expired_walk_unchanged():
     assert ex.tap("attack", 0.05, 3.0) == "attack"
     assert keys.mock_calls == [call.key_down("a"), call.key_up("a")]
     assert "jump_press_time" not in stationary
-    assert "attack_press_time" not in stationary
+    if with_selection:
+        assert stationary["throw_choice"]["pressed"] == "attack"
+        assert stationary["attack_press_time"] == ex.last_press == 3.05
+    else:
+        assert "throw_choice" not in stationary
+        assert "attack_press_time" not in stationary
     assert "combo_cancel_reason" not in stationary
     assert "jump_delay_ms" not in stationary
 

@@ -72,6 +72,8 @@ config/classic_preferences.json
 config/appearance.json
 config/characters/
 config/local_characters/
+/config/wallet/
+/config/classic_cn/hide_*.json
 screenshots/
 
 # Local read-only incident exports

@@ -246,6 +246,37 @@ def test_windows_admin_elevation_state_machine(tmp_path):
 
 
 @pytest.mark.windows
+def test_native_loader_error_does_not_break_vision_import(tmp_path):
+    model = tmp_path / "probe.onnx"
+    model.touch()
+    script = """
+import sys
+class BlockRuntime:
+    calls = 0
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname == "onnxruntime":
+            self.calls += 1
+            raise ImportError("DLL load failed while importing onnxruntime_pybind11_state")
+
+block = BlockRuntime()
+sys.meta_path.insert(0, block)
+from src.vision import OnnxYoloDetector
+assert block.calls == 0
+detector = OnnxYoloDetector(model_path=sys.argv[1])
+assert block.calls == 1
+assert detector.session is None and detector.detect(None) == []
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script, str(model)],
+        cwd=os.path.abspath(os.path.join(os.path.dirname(__file__), "..")),
+        env={**os.environ, "PYTHONUTF8": "1"},
+        capture_output=True, text=True, encoding="utf-8", timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "onnxruntime_pybind11_state" in result.stderr
+    assert "Object detection is inactive" in result.stderr
+
+
 def test_standalone_buff_app_imports_without_heavy_vision_deps():
     """Run in a clean child process blocking OpenCV/NumPy/ONNX/Pillow/PyAutoGUI to match trimmed EXE runtime."""
     script = """

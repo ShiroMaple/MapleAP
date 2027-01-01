@@ -7,16 +7,18 @@ from dataclasses import dataclass
 import logging
 import os
 import time
-from typing import Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Dict, List, Optional, Tuple
 import cv2
 import numpy as np
-import onnxruntime as ort
 
 from src.core.config import config
 from src.core.context import context, DetectionBox
 from src.core.paths import resolve_resource_path
 from src.vision.health import scan_combat_zone_mob_hp_bars
 from src.vision.mob_appearance import MobAppearance
+
+if TYPE_CHECKING:
+    import onnxruntime as ort
 
 logger = logging.getLogger("MSAP.Vision.Detector")
 
@@ -77,6 +79,10 @@ class OnnxYoloDetector:
             return
 
         try:
+            # Import here so a native loader failure takes the same safe path
+            # as an unavailable model, without breaking unrelated GUI imports.
+            import onnxruntime as ort
+
             available_providers = ort.get_available_providers()
             providers = []
             device_pref = config.get("vision.detection.device", "auto")
@@ -117,8 +123,8 @@ class OnnxYoloDetector:
                         logger.debug(f"Failed to parse class names from metadata: {e}")
 
             logger.info(f"Loaded ONNX model: {self.model_path} (classes: {self.class_names}) with providers: {self.session.get_providers()}")
-        except Exception as e:
-            logger.error(f"Failed to initialize ONNX Runtime session: {e}")
+        except Exception:
+            logger.exception("Failed to initialize ONNX Runtime session. Object detection is inactive.")
             self.session = None
 
     def detect(self, frame: np.ndarray, *, direct_only: bool = False) -> List[DetectionBox]:
